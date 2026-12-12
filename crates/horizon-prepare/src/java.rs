@@ -94,10 +94,15 @@ fn path_homes(path: &OsStr, tool: &str) -> Vec<PathBuf> {
 }
 
 /// The major version `javac -version` or `java -version` reports, including Java 8's `1.8`.
+/// The probe's stdin is a dropped pipe, not the null device: on Windows
+/// installs whose null driver is stopped, opening NUL for the child fails
+/// the spawn outright (`failed to open NUL device for child stdin`), so a
+/// working Java read as missing (#20719). A pipe the parent drops reads
+/// as EOF, like NUL.
 fn tool_major(program: &Path, name: &str) -> Result<u32, String> {
     let output = command(program)
         .arg("-version")
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .output()
         .map_err(|e| format!("{}: {e}", program.display()))?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned()
@@ -425,11 +430,14 @@ fn run(mut command: Command, log: &fs::File) -> Result<(), String> {
         .to_string_lossy()
         .into_owned();
     let mut child = command
-        .stdin(Stdio::null())
+        // A dropped pipe, not the null device, for the same reason as
+        // `tool_major`'s probe (#20719).
+        .stdin(Stdio::piped())
         .stdout(out)
         .stderr(err)
         .spawn()
         .map_err(|e| format!("Cannot start {program}: {e}"))?;
+    drop(child.stdin.take());
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
