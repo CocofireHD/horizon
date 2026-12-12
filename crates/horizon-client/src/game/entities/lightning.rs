@@ -19,7 +19,7 @@ use horizon_client::random_source;
 use horizon_core::{
     geometry::{Aabb, Vec3},
     position::BlockPos,
-    random::{EntityRandom, LevelRandom, RandomSource},
+    random::{EntityRandom, RandomSource},
 };
 use horizon_world::level::Ticks;
 
@@ -139,15 +139,14 @@ impl Game<'_> {
     }
     /// `ServerChunkCache.tickSpawningChunk`'s thunder rolls over `chunks`
     /// (the spawning pass's shuffled candidates, already filtered to
-    /// random-ticking chunks), drawing from the pass's own level random
-    /// (`random`, held by `spawn_natural` for the shuffle and the chunk
-    /// attempts) in chunk order, so a strike and its trap draw take their
-    /// vanilla place in that stream and land before the pass's spawns.
-    /// The per-chunk interleave with spawning itself stays grouped: the
-    /// pass's spawns run as one loop after every chunk's roll here.
-    pub(super) fn thunder_pass(&mut self, random: &mut LevelRandom, chunks: &[(i32, i32)]) {
+    /// random-ticking chunks), drawing from the level random in chunk
+    /// order, so a strike and its trap draw take their vanilla place in
+    /// that stream and land before the pass's spawns. The per-chunk
+    /// interleave with spawning itself stays grouped: the pass's spawns
+    /// run as one loop after every chunk's roll here.
+    pub(super) fn thunder_pass(&mut self, chunks: &[(i32, i32)]) {
         for &(cx, cz) in chunks {
-            if random.next_int_bound(100_000).unwrap_or(1) != 0 {
+            if self.world.random.next_int_bound(100_000).unwrap_or(1) != 0 {
                 continue;
             }
             // getBlockRandomPos(minX, 0, minZ, 15)
@@ -174,7 +173,7 @@ impl Game<'_> {
                 .ui
                 .rules
                 .bool_at(horizon_client::gamerules::vanilla::SPAWN_MOBS)
-                && random.next_double() < difficulty * 0.01
+                && self.world.random.next_double() < difficulty * 0.01
                 && !below.ends_with("lightning_rod");
             if !self.lightning_strike_allowed(None, pos, "weather") {
                 continue;
@@ -1373,9 +1372,9 @@ mod tests {
         let mut reference = LevelRandom::for_level(LegacyRandom::new(seed));
         assert_eq!(reference.next_int_bound(100_000), Ok(0));
         assert_ne!(reference.next_int_bound(100_000), Ok(0));
-        let mut random = LevelRandom::for_level(LegacyRandom::new(seed));
+        game.world.random = LevelRandom::for_level(LegacyRandom::new(seed));
         let before = game.block_ticks.random_tick_value;
-        game.thunder_pass(&mut random, &[(0, 0), (1, 0)]);
+        game.thunder_pass(&[(0, 0), (1, 0)]);
         assert_eq!(
             game.block_ticks.random_tick_value,
             before
@@ -1384,9 +1383,9 @@ mod tests {
             "one strike column drawn, for the hit chunk only"
         );
         assert_eq!(
-            random.next_int_bound(1 << 30),
+            game.world.random.next_int_bound(1 << 30),
             reference.next_int_bound(1 << 30),
-            "the pass random advanced by exactly the two rolls"
+            "the level random advanced by exactly the two rolls"
         );
     }
     /// `Pig.thunderHit`: striking a pig with lightning converts it to a zombified

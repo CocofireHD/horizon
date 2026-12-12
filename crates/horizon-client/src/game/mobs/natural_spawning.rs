@@ -1702,8 +1702,18 @@ impl<'a> Game<'a> {
                 .copied()
                 .filter(|&(x, z)| levels.random_ticking(x, z))
                 .collect();
-            self.thunder_pass(&mut random, &chunks);
+            // The stream goes back in for the rolls: a strike's target
+            // pick and its trap horse's yaw draw from `world.random`
+            // themselves, and those draws must land in the level stream
+            // (the placeholder taken out for the attempts would lose
+            // them). The attempts retake it right after.
+            self.world.random = random;
+            self.thunder_pass(&chunks);
             laps.lap("sn_thunder");
+            random = std::mem::replace(
+                &mut self.world.random,
+                horizon_core::random::LevelRandom::for_level(LegacyRandom::new(0)),
+            );
         }
         let extras = {
             let level = self.natural_level();
