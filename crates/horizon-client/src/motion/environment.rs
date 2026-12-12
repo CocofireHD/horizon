@@ -38,6 +38,7 @@ impl MotionWorld<'_, '_, '_> {
             rules,
             id,
             damage,
+            false,
         )?;
         Ok(hurt)
     }
@@ -181,6 +182,7 @@ impl MotionWorld<'_, '_, '_> {
                 rules,
                 id,
                 4.0,
+                false,
             )?;
         }
         if in_wall {

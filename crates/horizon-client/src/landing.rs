@@ -757,6 +757,7 @@ impl LivingFallWorld for FallCall<'_, '_, '_, '_> {
             rules,
             resources.landing_source(self.source),
             amount,
+            false,
         )?;
         Ok(())
     }

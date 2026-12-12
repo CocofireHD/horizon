@@ -1264,6 +1264,10 @@ impl Game<'_> {
             self.combat.forget_noted(false);
             return;
         };
+        // `hurtServer` stops a sleeper's sleep; the wake itself is the
+        // game's, applied below once the hit is done (the hit has already
+        // been reduced as the pipeline reduced it).
+        let mut wake = false;
         match action {
             EffectAction::Heal(amount) => {
                 let max = p.attribute("minecraft:max_health").unwrap_or(20.0) as f32;
@@ -1282,9 +1286,11 @@ impl Game<'_> {
                         id,
                         amount,
                         None,
+                        self.sleeping.is_some(),
                     )
                 {
                     canceled = o.canceled;
+                    wake = o.wake_sleeping;
                 }
 
                 self.combat.forget_noted(canceled);
@@ -1292,14 +1298,17 @@ impl Game<'_> {
             EffectAction::Poison => {
                 if p.health.health() > 1.0
                     && let Some(id) = self.health_resources.damage.id("minecraft:magic")
-                {
-                    let _ = p.hurt(
+                    && let Ok(o) = p.hurt_blocking(
                         crate::game::entity::damage_level_of!(self, scoped),
                         &self.motion.health,
                         rules,
                         id,
                         1.0,
-                    );
+                        None,
+                        self.sleeping.is_some(),
+                    )
+                {
+                    wake = o.wake_sleeping;
                 }
             }
             EffectAction::Exhaust(amount) => {
@@ -1311,6 +1320,9 @@ impl Game<'_> {
                 food.saturation = (food.saturation + nutrition as f32 * saturation * 2.0)
                     .clamp(0.0, food.food as f32);
             }
+        }
+        if wake {
+            self.wake_up(true, true);
         }
     }
     /// The local player's effects (`tick_mob_effects`), then the potions

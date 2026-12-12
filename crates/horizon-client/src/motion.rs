@@ -1986,6 +1986,7 @@ impl MotionWorld<'_, '_, '_> {
             rules,
             id,
             1.0,
+            false,
         )?;
         Ok(())
     }
@@ -2581,6 +2582,7 @@ impl MotionWorld<'_, '_, '_> {
                 rules,
                 id,
                 1.0,
+                false,
             )?;
         }
         Ok(())
@@ -2695,6 +2697,7 @@ impl MotionWorld<'_, '_, '_> {
                         rules,
                         id,
                         dmg,
+                        false,
                     )?;
                     if self.player.server_copy {
                         self.player.wall_hit_events = Some(first..self.player.events.len());

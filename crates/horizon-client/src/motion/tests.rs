@@ -1605,7 +1605,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
             .unwrap();
         assert!(
             player
-                .hurt(level, &resources.health, Default::default(), source, 1.0)
+                .hurt(
+                    level,
+                    &resources.health,
+                    Default::default(),
+                    source,
+                    1.0,
+                    false
+                )
                 .unwrap()
         );
         assert_eq!(
@@ -1624,7 +1631,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
         player.events.clear();
         assert!(
             !player
-                .hurt(level, &resources.health, Default::default(), source, 1.0)
+                .hurt(
+                    level,
+                    &resources.health,
+                    Default::default(),
+                    source,
+                    1.0,
+                    false
+                )
                 .unwrap()
         );
         assert!(
@@ -1645,7 +1659,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
         player.events.clear();
         assert!(
             !player
-                .hurt(level, &resources.health, Default::default(), source, 1.0)
+                .hurt(
+                    level,
+                    &resources.health,
+                    Default::default(),
+                    source,
+                    1.0,
+                    false
+                )
                 .unwrap()
         );
         assert!(
@@ -1665,7 +1686,8 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
                 Default::default(),
                 source,
                 2.0,
-                None
+                None,
+                false
             )
             .unwrap()
             .hurt
@@ -1682,7 +1704,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
     let mut dying = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5)).unwrap();
     assert!(
         dying
-            .hurt(level, &resources.health, Default::default(), source, 100.0)
+            .hurt(
+                level,
+                &resources.health,
+                Default::default(),
+                source,
+                100.0,
+                false
+            )
             .unwrap()
     );
     assert!(dying.health.dead_or_dying());
@@ -1725,6 +1754,7 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
             source,
             4.0,
             Some(shield.clone()),
+            false,
         )
         .unwrap();
     assert!(!outcome.hurt && outcome.sound && outcome.blocked == 4.0);
@@ -1748,7 +1778,14 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
     }
     assert!(
         player
-            .hurt(level, &resources.health, Default::default(), source, 4.0)
+            .hurt(
+                level,
+                &resources.health,
+                Default::default(),
+                source,
+                4.0,
+                false
+            )
             .unwrap()
     );
     assert_eq!(player.health.hurt_animation_time, 10);
@@ -1761,7 +1798,8 @@ fn player_fire_damage_queues_hurt_sound_only_for_fresh_hits() {
                 Default::default(),
                 source,
                 4.0,
-                Some(shield)
+                Some(shield),
+                false
             )
             .unwrap()
             .hurt
