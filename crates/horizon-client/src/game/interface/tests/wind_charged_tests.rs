@@ -246,7 +246,7 @@ fn a_breeze_killed_by_its_deflected_charge_records_the_charge_as_direct() {
     use horizon_client::mobs::{Species, Who};
     use horizon_client::projectiles::{Hit, Projectile, ProjectileKind};
     use horizon_core::geometry::Vec3;
-    let Some(()) = with_game(|game| {
+    with_game(|game| {
         game.summon_with_nbt("minecraft:breeze", [4.5, 64.0, 4.5], "{}")
             .unwrap()
             .expect("summoned breeze");
@@ -272,7 +272,6 @@ fn a_breeze_killed_by_its_deflected_charge_records_the_charge_as_direct() {
             dead.last_direct.as_ref().and_then(|d| d.as_deref()),
             Some("minecraft:breeze_wind_charge")
         );
-    }) else {
-        return;
-    };
+    })
+    .expect("prepared resources (HORIZON_TEST_RESOURCES)");
 }
