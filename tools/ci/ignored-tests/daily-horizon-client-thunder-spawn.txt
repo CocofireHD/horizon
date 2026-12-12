@@ -1,0 +1,2 @@
+# Thunder/spawn interleave (#11375 remainder): thunder rolls draw from the spawning pass's shuffled level random.
+horizon-client game::lightning::tests::thunder_rolls_draw_from_the_pass_random_in_chunk_order lib daily resources
