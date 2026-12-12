@@ -594,4 +594,37 @@ mod game_tests {
             );
         });
     }
+
+    /// #20506: `LivingEntity.kill` runs `die` inside the command, so the
+    /// death message precedes `/kill`'s feedback, and the death is applied
+    /// before the command returns (not on the next tick).
+    #[test]
+    #[ignore = "daily"]
+    fn killing_a_guest_sends_the_death_message_before_the_kill_feedback() {
+        use crate::game::native_player_death::tests::add_guest;
+        with_game(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            add_guest(game);
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .guests
+                .update(0, |g| g.loaded = true);
+            let (ok, said) = run(game, "kill guest");
+            assert!(ok, "{said}");
+            assert!(
+                game.lan.as_ref().unwrap().hub.guests[0].dead,
+                "the death applied inside the command"
+            );
+            let death = said
+                .find("death.attack.genericKill")
+                .expect("the death message precedes the feedback");
+            let feedback = said
+                .find("commands.kill.success.single")
+                .expect("the kill feedback");
+            assert!(death < feedback, "death message first: {said}");
+        });
+    }
 }
