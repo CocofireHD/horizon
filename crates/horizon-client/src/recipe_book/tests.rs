@@ -1184,10 +1184,7 @@ fn a_remote_book_knows_only_its_confirmed_recipes() {
         stacks: Vec::new(),
     };
     let mut book = Book {
-        entries: vec![
-            entry("minecraft:stick", 0),
-            entry("minecraft:torch", 1),
-        ],
+        entries: vec![entry("minecraft:stick", 0), entry("minecraft:torch", 1)],
         confirmed: [0].into_iter().collect(),
         ..Default::default()
     };

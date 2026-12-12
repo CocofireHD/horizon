@@ -339,7 +339,9 @@ impl crate::menu::KnownRecipes for Book {
     /// (`remote_recipe_book_add` updates this book, not the settings).
     fn knows(&self, recipe_id: &str) -> bool {
         !self.confirmed_ids(recipe_id).is_empty()
-            || !self.confirmed_ids(&crate::crafting::qualified(recipe_id)).is_empty()
+            || !self
+                .confirmed_ids(&crate::crafting::qualified(recipe_id))
+                .is_empty()
     }
 }
 
