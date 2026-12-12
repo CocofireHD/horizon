@@ -68,6 +68,7 @@ impl CartHit {
 
 /// The tail of a cart's `hurtServer`.
 impl Game<'_> {
+<<<<<<< HEAD
     /// `DamageSource.getEntity()` as a cart ignition (`MinecartTNT.primeFuse`'s
     /// `explosion(this, source.getEntity())`): the player or mob that lit the
     /// cart, with its id, name and (for a mob) species as they are now. A
@@ -128,6 +129,54 @@ impl Game<'_> {
         })
     }
 
+=======
+    /// `MinecartTNT.ignitionSource` of a hit: its causing entity
+    /// (`DamageSource.getEntity()`), which the cart's blast names when it
+    /// goes off. A player in place acts; a guest's hit names the guest.
+    pub(super) fn cart_ignition(&self, hit: CartHit) -> Option<Ignition> {
+        match hit.by? {
+            Target::Player => {
+                let (entity, name, guest) = match self.lan_acting {
+                    Some(conn) => {
+                        let (id, name) = self.player_attacker(Some(conn))?;
+                        (id, name, Some(conn))
+                    }
+                    None => (self.own_entity_id() as u32, self.player_display_text(), None),
+                };
+                Some(Ignition {
+                    entity,
+                    name,
+                    player: true,
+                    guest,
+                    species: None,
+                })
+            }
+            Target::Guest(conn) => self.player_attacker(Some(conn)).map(|(entity, name)| Ignition {
+                entity,
+                name,
+                player: true,
+                guest: Some(conn),
+                species: None,
+            }),
+            Target::Mob(id) => {
+                let name = self.mob_display_name(id)?;
+                let species = self
+                    .mobs
+                    .iter()
+                    .find(|m| m.id == id)
+                    .map(|m| m.species());
+                Some(Ignition {
+                    entity: id,
+                    name,
+                    player: false,
+                    guest: None,
+                    species,
+                })
+            }
+            _ => None,
+        }
+    }
+>>>>>>> 31bc3e5c87 (fix(explosions): crystals and TNT carts carry their causing entity into the blast (#11334))
     /// `VehicleEntity.hurtServer`: shake, add the damage, break past 40 (at
     /// once for creative players); TNT minecarts prime instead when moving
     /// or hurt by fire or an explosion (`damageSourceIgnitesTnt`).
