@@ -86,7 +86,7 @@ pub(super) struct RecipeUi {
     custom: mod_screen::ModRecipeUi,
     /// The last authoritative property-set and stonecutter generation.
     pub(super) server_properties: crate::recipe_book::ServerRecipeProperties,
-    book: Option<Book>,
+    pub(in crate::game) book: Option<Book>,
     tab: Option<Tab>,
     pub(super) search: Option<EditBox>,
     page: usize,
@@ -1733,6 +1733,11 @@ impl Game<'_> {
             return;
         };
         if self.remote.is_some() {
+            // No server number for this entry yet: a vanilla client sends
+            // no placement it cannot name (#21435).
+            if entry.display_id < 0 {
+                return;
+            }
             // The server places it and answers with the slots, or a ghost.
             let container = self.remote_menu_id();
             self.send(horizon_protocol::packets::play::Serverbound::PlaceRecipe(
