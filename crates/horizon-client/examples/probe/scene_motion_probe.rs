@@ -444,6 +444,7 @@ pub fn main() -> Result<()> {
                         world.scene.health_rules,
                         source,
                         amount,
+                        false,
                     )?;
                 }
                 "seed" => world.scene.random.set_seed(op["value"].as_i64().unwrap()),
