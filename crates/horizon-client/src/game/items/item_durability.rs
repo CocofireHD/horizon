@@ -39,8 +39,14 @@ impl Game<'_> {
                 creative_source,
                 helmet,
                 !self.combat.refuse_player_hit,
+                self.sleeping.is_some(),
                 armor_weapon,
             )?;
+        // `LivingEntity.hurtServer` stops sleep before the damage lands:
+        // the hit's first half asked for it past its guards.
+        if hit.wake_sleeping() {
+            self.wake_up(true, true);
+        }
         if let Some(damage) = hit.helmet_damage() {
             let hit_source = hit.source(attack);
             self.hurt_helmet(&hit_source, damage);

@@ -8299,6 +8299,34 @@ impl Game<'_> {
                 self.wake_up(wake_immediately, true);
                 return;
             }
+            // Player.tick: a bed rule that no longer lets them sleep (the
+            // day has come) wakes them, unless a mod's CanContinueSleeping
+            // lets them stay.
+            if !self.bed_can_sleep_now() {
+                let mut may_continue = None;
+                if !mod_api::__private::mods().is_empty() {
+                    let uuid = self
+                        .lan_acting_uuid
+                        .or_else(|| {
+                            self.player_uuid_of(None)
+                                .map(horizon_client::lan::playerdata::ints_uuid)
+                        })
+                        .unwrap_or(0);
+                    let name = self.acting_player_name().to_owned();
+                    self.native_can_continue_sleeping(
+                        uuid,
+                        &name,
+                        "minecraft:player",
+                        head,
+                        Some(native_hooks::SleepProblem::NotPossibleNow),
+                        &mut may_continue,
+                    );
+                }
+                if may_continue != Some(true) {
+                    self.wake_up(false, true);
+                    return;
+                }
+            }
             // setPosToBed: the bed's top (`getSleepHeight`) and 0.125 above
             // it. A sleeper whose bed no longer gives a shape to lie on stays
             // where it is: vanilla only ever places a sleeper when it starts.

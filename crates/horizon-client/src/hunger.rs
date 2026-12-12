@@ -289,6 +289,11 @@ impl FoodWorld for TickWorld<'_> {
             totem_fired: false,
             canceled: false,
             dealt: 0.0,
+            // The hunger copy carries no sleeping snapshot (and so cannot
+            // wake a sleeper for starvation damage yet); the main damage
+            // pipeline snapshots it from the game instead.
+            sleeping: false,
+            wake_sleeping: false,
         };
         if ServerPlayerCombat::new(self.attributes, self.data, food, self.ids, &mut environment)?
             .hurt(self.hurt, amount)?

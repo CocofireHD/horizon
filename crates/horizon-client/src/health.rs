@@ -1035,6 +1035,7 @@ impl PlayerMotion {
             creative_source,
             false,
             true,
+            false,
             None,
         )?;
         self.finish_hurt(level, resources, rules, hit)
@@ -1058,12 +1059,15 @@ impl PlayerMotion {
         creative_source: bool,
         helmet: bool,
         can_harm_player: bool,
+        sleeping: bool,
         armor_weapon: Option<ArmorWeapon>,
     ) -> Result<PausedHurt> {
         let mut hit = PausedHurt {
             pending: None,
             invulnerability_checked: None,
             can_harm_player,
+            sleeping,
+            wake_sleeping: false,
             selected: None,
             inner: None,
             source,
@@ -1293,6 +1297,8 @@ impl PlayerMotion {
             totem_fired: hit.totem_fired,
             canceled: hit.canceled,
             dealt: hit.dealt,
+            sleeping: hit.sleeping,
+            wake_sleeping: hit.wake_sleeping,
         };
         let result = run(
             &mut ServerPlayerCombat::new(
@@ -1315,6 +1321,7 @@ impl PlayerMotion {
         hit.totem_fired = environment.totem_fired;
         hit.canceled = environment.canceled;
         hit.dealt = environment.dealt;
+        hit.wake_sleeping = environment.wake_sleeping;
         Ok(result)
     }
     /// Whether `set_health(value, false)` would change nothing: the health already holds exactly `value`
@@ -1424,6 +1431,12 @@ pub(crate) struct Environment<'a> {
     pub(crate) canceled: bool,
     /// The damage `ENTITY_HURT_PLAYER` is told of.
     pub(crate) dealt: f32,
+    /// The victim sleeps (`LivingEntity.isSleeping`), snapshotted at the
+    /// hit's start for `hurtServer`'s stop-sleeping.
+    pub(crate) sleeping: bool,
+    /// `hurtServer` stopped the sleeper's sleep: the game wakes them
+    /// before the damage lands.
+    pub(crate) wake_sleeping: bool,
 }
 /// A hit on a player stopped at `hurtHelmet` ([`PlayerMotion::start_hurt`]): the hit's own
 /// state, which borrows nothing, so the game can run the helmet's wear on its real host.
@@ -1465,11 +1478,22 @@ pub struct PausedHurt {
     totem_fired: bool,
     canceled: bool,
     dealt: f32,
+    /// The sleeper's snapshot at the hit's start, for the pipeline's
+    /// `hurtServer` stop-sleeping.
+    sleeping: bool,
+    /// The pipeline stopped the sleeper's sleep: the game wakes them
+    /// before the damage lands.
+    wake_sleeping: bool,
 }
 impl PausedHurt {
     /// What `hurtHelmet` is given, if this hit wears the helmet.
     pub fn helmet_damage(&self) -> Option<f32> {
         self.pending.as_ref()?.helmet_damage()
+    }
+    /// `LivingEntity.hurtServer` stopped the sleeper's sleep for this hit:
+    /// the game wakes them before the damage lands.
+    pub fn wake_sleeping(&self) -> bool {
+        self.wake_sleeping
     }
 }
 /// `LivingEntity.applyItemBlocking` inputs for a raised `BlocksAttacks` item:
@@ -1808,9 +1832,10 @@ impl HurtWorld for Environment<'_> {
         Ok(canceled)
     }
     fn sleeping(&mut self, _: &mut State) -> io::Result<bool> {
-        Ok(false)
+        Ok(self.sleeping)
     }
     fn stop_sleeping(&mut self, _: &mut State) -> io::Result<()> {
+        self.wake_sleeping = true;
         Ok(())
     }
     fn use_item(&mut self, _: &mut State) -> io::Result<()> {
