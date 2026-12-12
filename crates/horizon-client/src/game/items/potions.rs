@@ -2575,14 +2575,35 @@ impl Game<'_> {
     /// `Projectile.getOwner` of a thrown potion, as [`splash`](Self::splash)
     /// names it: a player's, a mob's (a witch keeps the kill credit), or
     /// nobody's (a dispenser's, a summoned potion's).
-    pub(super) fn potion_owner(&self, owner: Option<Who>) -> PotionOwner {
+    pub(super) fn potion_owner(&self, owner: Option<Who>, guest: Option<u32>) -> PotionOwner {
         match owner {
-            Some(Who::Player) => PotionOwner {
-                name: Some(self.player_display_text()),
-                attacker: None,
-                player: true,
-                guest: self.lan_acting,
-            },
+            Some(Who::Player) => {
+                // `guest` is the projectile's recorded thrower: a hit can
+                // land in the victim's turn, where the acting player is the
+                // victim, not the thrower the splash must name and credit.
+                let (name, guest) = match guest {
+                    Some(conn) => (
+                        self.player_attacker(Some(conn)).map(|(_, text)| text),
+                        Some(conn),
+                    ),
+                    // The host's potion in a guest victim's turn: name the host.
+                    None if self.lan_acting.is_some() => {
+                        let host = self.options.player_name();
+                        let text = match self.score.board.players_team(&host) {
+                            Some(team) => team.formatted_name(Text::literal(&host)),
+                            None => Text::literal(&host),
+                        };
+                        (Some(text), None)
+                    }
+                    None => (Some(self.player_display_text()), None),
+                };
+                PotionOwner {
+                    name,
+                    attacker: None,
+                    player: true,
+                    guest,
+                }
+            }
             Some(Who::Mob(id)) => PotionOwner {
                 name: self.mob_display_name(id),
                 attacker: Some(id),
