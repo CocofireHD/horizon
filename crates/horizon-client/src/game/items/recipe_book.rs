@@ -1821,6 +1821,10 @@ impl Game<'_> {
             self.server_entries_over(&mut book, p.entries.iter());
             self.recipe_ui.book = Some(book);
         }
+        // A replacing packet cleared the book above: rebuild it now, so
+        // remote crafting prediction reads the confirmed set instead of
+        // the empty fallback until the book panel next opens (#21435).
+        self.ensure_book();
         self.recipe_toast(&toast);
     }
     /// ClientboundRecipeBookRemovePacket.
