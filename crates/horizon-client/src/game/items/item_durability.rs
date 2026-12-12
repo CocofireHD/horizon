@@ -43,9 +43,12 @@ impl Game<'_> {
                 armor_weapon,
             )?;
         // `LivingEntity.hurtServer` stops sleep before the damage lands:
-        // the hit's first half asked for it past its guards.
+        // the hit's first half asked for it past its guards. Waking stands
+        // the player up, so location-gated protection is refreshed at the
+        // stand position before the hit is reduced below.
         if hit.wake_sleeping() {
             self.wake_up(true, true);
+            self.refresh_armor_protection();
         }
         if let Some(damage) = hit.helmet_damage() {
             let hit_source = hit.source(attack);
