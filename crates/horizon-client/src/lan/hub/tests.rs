@@ -1011,6 +1011,29 @@ fn a_second_join_with_the_same_profile_replaces_the_participating_ghost() {
         events.iter().any(|e| matches!(e, HostEvent::Joined(2))),
         "the new login joined"
     );
+    // The kick is published before the leave that ends the connection,
+    // and the removed guest carries the duplicate-login reason.
+    let kicked = events
+        .iter()
+        .position(|e| matches!(e, HostEvent::Kicked { conn: 1, .. }));
+    let left = events
+        .iter()
+        .position(|e| matches!(e, HostEvent::Left(g) if g.conn == 1));
+    let joined = events
+        .iter()
+        .position(|e| matches!(e, HostEvent::Joined(2)));
+    assert!(
+        kicked < left && left < joined,
+        "kick before leave before join: {kicked:?} {left:?} {joined:?}"
+    );
+    let gone = events.iter().find_map(|e| match e {
+        HostEvent::Left(g) if g.conn == 1 => Some(g),
+        _ => None,
+    });
+    assert!(
+        gone.is_some_and(|g| !g.left_reason.is_empty()),
+        "the replaced guest kept the disconnect reason"
+    );
     assert!(
         rx.try_iter()
             .any(|out| matches!(out, crate::lan::Out::Disconnect(_))),
