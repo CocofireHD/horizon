@@ -1125,12 +1125,23 @@ fn rewrite_block_predicate(r: &mut Reader, w: &mut Writer) -> Result<()> {
     skip::block_properties_and_nbt(r)?;
     w.bytes(r.since(start));
     let n = r.count(r.remaining())?;
-    let mut entries: Vec<(i32, Vec<u8>)> = Vec::with_capacity(n.min(64));
+    let mut entries: Vec<(i32, Vec<u8>)> = r.vec_for(n)?;
     for _ in 0..n {
+        Reader::grow_charged(&mut entries, n);
         // `read_added` guards the nesting itself.
         let raw = r.varint()?;
-        if let Some((kind, _value, bytes)) = read_added(raw, r)? {
-            entries.push((kind, bytes.into_owned()));
+        if let Some((kind, value, _bytes)) = read_added(raw, r)? {
+            // Serialize the normalized value: read_added's bytes are the
+            // sender's where the pinned layout gained fields (a pre-1.21.6
+            // attribute modifier gains its Display.Default here).
+            let mut bytes = Writer::new();
+            {
+                let _pinned = ids::pinned();
+                write_value(kind, &value, &mut bytes);
+            }
+            let bytes = bytes.data;
+            r.charge(bytes.len())?;
+            entries.push((kind, bytes));
         }
     }
     w.varint(entries.len() as i32);
@@ -1963,6 +1974,64 @@ mod tests {
         assert_eq!(
             read.added[1],
             (component::TOOL, Component::Raw(want_tool.data))
+        );
+    }
+
+    #[test]
+    fn an_older_servers_attribute_matcher_gains_its_display_default() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let old = ServerVersion::V1_21_5.ids().unwrap();
+        // can_place_on with one exact ATTRIBUTE_MODIFIERS matcher in 1.21.5 layout
+        // (no Display field yet): attribute 0 (1 pinned), name "x", amount 1.5, operation 0, slot 0.
+        let mut value = Writer::new();
+        value.varint(1);
+        value.varint(0);
+        value.string("x");
+        value.f64(1.5);
+        value.varint(0);
+        value.varint(0);
+        let mut stored = Writer::new();
+        stored.varint(1); // one predicate
+        stored.bool(false); // no blocks holder set
+        stored.bool(false); // no properties
+        stored.bool(false); // no NBT
+        stored.varint(1); // one exact matcher
+        stored.varint(13); // attribute_modifiers in 1.21.5's numbering (16 pinned)
+        stored.bytes(&value.data);
+        stored.varint(0); // no partial matchers
+        let mut stack = Stack::new(1, 1);
+        // Written with 1.21.5's kind ids (can_place_on is 11 there, 14 pinned).
+        stack.added.push((11, Component::Raw(stored.data)));
+        let mut wire = Writer::new();
+        Template::write(&stack, &mut wire);
+        let pinned = {
+            let _up = ids::renumbering(old, Way::Up);
+            Template::read(&mut Reader::new(&wire.data)).unwrap()
+        };
+        // The pinned encoding renumbers the attribute and gains Display.Default (0).
+        let mut want_value = Writer::new();
+        want_value.varint(1);
+        want_value.varint(1);
+        want_value.string("x");
+        want_value.f64(1.5);
+        want_value.varint(0);
+        want_value.varint(0);
+        want_value.varint(0);
+        let mut want = Writer::new();
+        want.varint(1);
+        want.bool(false);
+        want.bool(false);
+        want.bool(false);
+        want.varint(1);
+        want.varint(component::ATTRIBUTE_MODIFIERS);
+        want.bytes(&want_value.data);
+        want.varint(0);
+        assert_eq!(
+            pinned.added,
+            vec![(component::CAN_PLACE_ON, Component::Raw(want.data))]
         );
     }
 
