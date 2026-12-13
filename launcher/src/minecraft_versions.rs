@@ -113,16 +113,21 @@ fn load_with(
 ) -> Result<Versions, String> {
     match fetch(MANIFEST).and_then(|text| Versions::parse(&text).map(|v| (v, text))) {
         Ok((versions, text)) => {
-            // Beside the cache, flush, rename: a torn write must not take the good
-            // cached list with it (the offline fallback reads the same file).
-            let _ = (|| {
-                fs::create_dir_all(cache.parent().unwrap())?;
-                let partial = cache.with_extension("json.tmp");
-                let mut file = fs::File::create(&partial)?;
-                std::io::Write::write_all(&mut file, text.as_bytes())?;
-                file.sync_all()?;
-                drop(file);
-                fs::rename(&partial, cache)
+            // Beside the cache under a name only this publication owns, flush, rename:
+            // a torn write must not take the good cached list with it (the offline
+            // fallback reads the same file), and overlapping loads cannot truncate
+            // each other's temp file.
+            let _ = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let dir = cache.parent().unwrap();
+                fs::create_dir_all(dir)?;
+                let mut temp = tempfile::Builder::new()
+                    .prefix("version_manifest_v2.json.tmp-")
+                    .tempfile_in(dir)?;
+                temp.write_all(text.as_bytes())?;
+                temp.as_file().sync_all()?;
+                temp.persist(cache).map_err(|e| e.error)?;
+                Ok(())
             })();
             Ok(versions)
         }
