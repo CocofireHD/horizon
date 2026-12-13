@@ -178,9 +178,15 @@ mod tests {
             Ok(LIST.into())
         };
         assert_eq!(load_with(&cache, &online).unwrap().latest_release, "1.21.4");
+        let leftovers: Vec<String> = fs::read_dir(cache.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("version_manifest_v2.json.tmp-"))
+            .collect();
         assert!(
-            !cache.with_extension("json.tmp").exists(),
-            "published by rename, no temp file left"
+            leftovers.is_empty(),
+            "published by rename, no temp file left: {leftovers:?}"
         );
         assert_eq!(load_with(&cache, &offline).unwrap().all.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
