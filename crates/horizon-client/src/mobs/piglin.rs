@@ -2070,6 +2070,9 @@ pub fn register_piglin(m: &mut Mob) {
     g.add(4, NotRiding(PiglinAvoidRepellent));
     g.add(4, GoToWantedItem);
     g.add(4, Celebrate);
+    // `triggerIf(doesntSeeAnyPlayerHoldingLovedItem, SetWalkTargetFromLookTarget.create(0.6, 3))`
+    // ahead of the plain stroll.
+    g.add(5, NotRiding(WalkToLookTarget::new(0.6, true)));
     g.add(5, NotRiding(Stroll::avoiding_water(0.6)));
     g.add(5, LookAtLoved);
     g.add(6, LookAtPlayer::new(8.0));
@@ -2242,6 +2245,91 @@ pub fn register_brute(m: &mut Mob) {
 const HOME_CLOSE_ENOUGH: i32 = 2;
 /// `PiglinBruteAi.HOME_TOO_FAR_DISTANCE`: past this the memory is no help.
 const HOME_TOO_FAR: f64 = 100.0;
+/// `SetWalkTargetFromLookTarget.create(speed, 3)` of the piglin and hoglin
+/// idle movement behaviours: walk toward the nearest visible entity within
+/// 8 blocks (the look target `SetEntityLookTarget` / `...Sometimes` picks),
+/// unless already within 3 of it. The piglin form is gated on not seeing a
+/// player holding a loved item; the hoglin form is not.
+#[derive(Clone, Debug)]
+struct WalkToLookTarget {
+    speed: f64,
+    loved_gate: bool,
+    target: Option<Who>,
+}
+impl WalkToLookTarget {
+    fn new(speed: f64, loved_gate: bool) -> Self {
+        Self {
+            speed,
+            loved_gate,
+            target: None,
+        }
+    }
+}
+impl Goal for WalkToLookTarget {
+    goal_clone!();
+    fn flags(&self) -> u8 {
+        MOVE
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        let (idle, sees_loved) = {
+            let b = &m.extra.piglin;
+            (b.activity == Activity::Idle, b.sees_loved)
+        };
+        if !idle || (self.loved_gate && sees_loved) {
+            self.target = None;
+            return false;
+        }
+        // `living_near` is nearest-first; the look target is its first visible
+        // entry beyond the close-enough distance.
+        let mut found = None;
+        for who in living_near(m, cx.w) {
+            let at = match who {
+                Who::Player => cx.w.selected_player().map(|p| p.position),
+                Who::Mob(id) => cx.w.seen(id).map(|s| s.position),
+            };
+            let Some(at) = at else { continue };
+            let distance = m.distance_sqr(at);
+            if distance > 3.0 * 3.0 && distance <= 8.0 * 8.0 && visible(m, cx.w, who) {
+                found = Some((who, at));
+                break;
+            }
+        }
+        let Some((who, at)) = found else {
+            self.target = None;
+            return false;
+        };
+        let block = [
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        ];
+        m.ai.pending_path = m.create_path_to(cx.w, block, 3);
+        if m.ai.pending_path.is_none() {
+            return false;
+        }
+        self.target = Some(who);
+        true
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        !m.ai.nav.is_done()
+            && self.target.is_some_and(|who| {
+                let at = match who {
+                    Who::Player => cx.w.selected_player().map(|p| p.position),
+                    Who::Mob(id) => cx.w.seen(id).map(|s| s.position),
+                };
+                at.is_some_and(|at| m.distance_sqr(at) <= 8.0 * 8.0)
+            })
+    }
+    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let path = m.ai.pending_path.take();
+        m.nav_move_to_path(cx.w, path, self.speed);
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        self.target = None;
+        m.nav_stop();
+    }
+}
+
 /// `StrollToPoi(HOME, 0.6F, 2, 100)` of `PiglinBruteAi.createIdleMovementBehaviors`:
 /// a brute more than a hundred blocks from the spot it was spawned at gives up
 /// on it, and one that has wandered off walks back to within two blocks of it.
@@ -2312,6 +2400,8 @@ pub fn register_hoglin(m: &mut Mob) {
     // piglin it sees, `SetWalkTargetAwayFrom.entity(NEAREST_VISIBLE_ADULT_PIGLIN, 0.4, 8, false)`.
     g.add(3, WalkAway::adult_piglin(0.4, 8.0, false));
     g.add(4, NotRetreating(super::goals::FollowParent::new(1.1)));
+    // `HoglinAi.createIdleMovementBehaviors`: `SetWalkTargetFromLookTarget.create(0.4, 3)`.
+    g.add(5, WalkToLookTarget::new(0.4, false));
     g.add(5, Stroll::avoiding_water(0.4));
     g.add(6, LookAtPlayer::new(8.0));
     // The retaliation's broadcast is `hoglin_hurt`'s (`HoglinAi.broadcastAttackTarget`), not an alert.
@@ -4886,6 +4976,91 @@ mod brute_home_tests {
             "vanilla data is missing"
         );
     }
+    /// `SetWalkTargetFromLookTarget.create(speed, 3)`: a hoglin walks toward
+    /// what it looks at within 8, a piglin does the same unless it sees a
+    /// loved item, and neither walks to what is already within 3 or past 8.
+    #[test]
+    #[ignore = "daily"]
+    fn a_piglin_and_hoglin_walk_toward_what_they_look_at() {
+        let items = crate::items::Items::empty();
+        let other = |id: u32, species: Species, x: f64| {
+            let mut kind = kind();
+            Arc::make_mut(&mut kind).species = species;
+            Mob::new(id, kind, Vec3::new(x, 0.0, 0.5), 0.0).seen(None, &items)
+        };
+        let walker = |species: Species, sees_loved: bool| {
+            let mut kind = kind();
+            Arc::make_mut(&mut kind).species = species;
+            let mut m = Mob::new(1, kind, Vec3::new(0.5, 0.0, 0.5), 0.0);
+            m.on_ground = true;
+            m.extra.piglin.activity = Activity::Idle;
+            m.extra.piglin.sees_loved = sees_loved;
+            m
+        };
+        let near = [other(2, Species::Piglin, 5.5)];
+        assert!(
+            with_built_test_world(&near, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut hoglin_goal = WalkToLookTarget::new(0.4, false);
+                let mut hoglin = walker(Species::Hoglin, false);
+                assert!(hoglin_goal.can_use(&mut hoglin, &mut cx), "hoglin at 5");
+                hoglin_goal.start(&mut hoglin, &mut cx);
+                assert_eq!(hoglin.ai.nav.speed_modifier, 0.4);
+                let mut piglin_goal = WalkToLookTarget::new(0.6, true);
+                let mut piglin = walker(Species::Piglin, false);
+                assert!(piglin_goal.can_use(&mut piglin, &mut cx), "piglin at 5");
+                let mut admiring = walker(Species::Piglin, true);
+                let mut loved_goal = WalkToLookTarget::new(0.6, true);
+                assert!(
+                    !loved_goal.can_use(&mut admiring, &mut cx),
+                    "seeing a loved item gates the walk off"
+                );
+            }),
+            "vanilla data is missing"
+        );
+        let close = [other(2, Species::Piglin, 2.0)];
+        assert!(
+            with_built_test_world(&close, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = walker(Species::Hoglin, false);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = WalkToLookTarget::new(0.4, false);
+                assert!(
+                    !goal.can_use(&mut m, &mut cx),
+                    "already within the close-enough distance"
+                );
+            }),
+            "vanilla data is missing"
+        );
+        let far = [other(2, Species::Piglin, 20.5)];
+        assert!(
+            with_built_test_world(&far, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = walker(Species::Hoglin, false);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = WalkToLookTarget::new(0.4, false);
+                assert!(!goal.can_use(&mut m, &mut cx), "past the look range");
+            }),
+            "vanilla data is missing"
+        );
+    }
+
     /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
     /// the home it walks back to. `PiglinAi.wasHurtBy` erases
     /// CELEBRATE_LOCATION, which is the same field for a piglin.
