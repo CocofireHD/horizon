@@ -4,6 +4,13 @@ use super::*;
 use crate::Error;
 
 pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    if matches!(kind, component::CONSUMABLE | component::DEATH_PROTECTION)
+        && matches!(ids::active(), Some((_, ids::Way::Up)))
+    {
+        // Stored raw values are in the pinned numbering, so an older sender's
+        // sound and mob-effect ids are renumbered into it here.
+        return consume_rewrite(kind, r, true).map(Some);
+    }
     if ids::quirks().components_before_1_21_6 {
         rewrite(kind, r, true)
     } else {
@@ -20,7 +27,7 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     if matches!(ids::active(), Some((_, ids::Way::Down)))
         && matches!(kind, component::CONSUMABLE | component::DEATH_PROTECTION)
     {
-        return consume_down(kind, &mut Reader::new(bytes)).ok();
+        return consume_rewrite(kind, &mut Reader::new(bytes), false).ok();
     }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
@@ -29,22 +36,24 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// A consumable or death-protection value written for an older client:
+/// A consumable or death-protection value renumbered for the other side:
 /// mob effects it lacks drop out of apply/remove lists; other effect
-/// kinds pass through with their fields restated.
-fn consume_down(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
+/// kinds pass through with their fields restated, and sounds are
+/// renumbered (a sound written down that the client lacks stands in as
+/// its first sound event instead of losing the whole component).
+fn consume_rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     if kind == component::CONSUMABLE {
         w.f32(r.f32()?);
         w.varint(r.varint()?);
-        sound(r, &mut w)?;
+        sound(r, &mut w, true)?;
         w.bool(r.bool()?);
     }
     let n = r.count(r.remaining())?;
     let mut effects: Vec<Vec<u8>> = r.vec_for(n)?;
     for _ in 0..n {
         Reader::grow_charged(&mut effects, n);
-        let effect = consume_effect_down(r)?;
+        let effect = consume_effect_rewrite(r, up)?;
         r.charge(effect.len())?;
         effects.push(effect);
     }
@@ -55,7 +64,16 @@ fn consume_down(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
     Ok(w.data)
 }
 
-fn consume_effect_down(r: &mut Reader) -> Result<Vec<u8>> {
+fn remap_effect(id: i32, up: bool) -> Option<i32> {
+    let (ids, _) = ids::active()?;
+    if up {
+        ids.mob_effect.up(id)
+    } else {
+        ids.mob_effect.down(id)
+    }
+}
+
+fn consume_effect_rewrite(r: &mut Reader, up: bool) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     match r.varint()? {
         // apply_effects: effects, probability.
@@ -68,8 +86,7 @@ fn consume_effect_down(r: &mut Reader) -> Result<Vec<u8>> {
                 let effect = r.varint()?;
                 let start = r.position();
                 effect_details_down(r)?;
-                if let Some(mapped) = ids::active().and_then(|(ids, _)| ids.mob_effect.down(effect))
-                {
+                if let Some(mapped) = remap_effect(effect, up) {
                     let mut entry = Writer::new();
                     entry.varint(mapped);
                     entry.bytes(r.since(start));
@@ -99,11 +116,7 @@ fn consume_effect_down(r: &mut Reader) -> Result<Vec<u8>> {
                         return Err(Error::new("holder set past the end"));
                     }
                     let types: Vec<i32> = (0..n)
-                        .map(|_| {
-                            r.varint().map(|id| {
-                                ids::active().and_then(|(ids, _)| ids.mob_effect.down(id))
-                            })
-                        })
+                        .map(|_| r.varint().map(|id| remap_effect(id, up)))
                         .collect::<Result<Vec<_>>>()?
                         .into_iter()
                         .flatten()
@@ -128,7 +141,7 @@ fn consume_effect_down(r: &mut Reader) -> Result<Vec<u8>> {
         // play_sound.
         4 => {
             w.varint(4);
-            sound(r, &mut w)?;
+            sound(r, &mut w, true)?;
         }
         other => return Err(Error::new(format!("unknown consume effect type {other}"))),
     }
@@ -182,7 +195,7 @@ fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
         }
         component::EQUIPPABLE => {
             w.varint(r.varint()?);
-            sound(r, &mut w)?;
+            sound(r, &mut w, false)?;
             for _ in 0..2 {
                 let present = r.bool()?;
                 w.bool(present);
@@ -252,7 +265,7 @@ fn skip_sound(r: &mut Reader) -> Result<()> {
     Ok(())
 }
 
-fn sound(r: &mut Reader, w: &mut Writer) -> Result<()> {
+fn sound(r: &mut Reader, w: &mut Writer, stand_in: bool) -> Result<()> {
     let holder = r.varint()?;
     if holder == 0 {
         w.varint(0);
@@ -263,13 +276,30 @@ fn sound(r: &mut Reader, w: &mut Writer) -> Result<()> {
             w.f32(r.f32()?);
         }
     } else {
-        // 0 would say a direct sound follows: an event the other side lacks is refused instead.
-        let id = holder
-            .checked_sub(1)
-            .map(ids::sound_event)
-            .filter(|id| *id >= 0)
-            .ok_or_else(|| Error::new("equip sound absent from the other side's registry"))?;
-        w.varint(id + 1);
+        // 0 would say a direct sound follows: an event the other side lacks is refused
+        // instead, except where `stand_in` (a consumable's sounds): there the other
+        // side's first sound event stands in, so the rest of the component (its
+        // filtered effects) is not lost with the sound.
+        let mapped = match ids::active() {
+            None => holder.checked_sub(1),
+            Some((ids, ids::Way::Down)) => holder.checked_sub(1).and_then(|id| {
+                ids::down_or_substitute(ids.sound_event, ids.substitutes.sound_event, id)
+            }),
+            Some((ids, ids::Way::Up)) => {
+                holder.checked_sub(1).and_then(|id| ids.sound_event.up(id))
+            }
+        };
+        match mapped {
+            Some(id) => w.varint(id + 1),
+            None if stand_in && matches!(ids::active(), Some((_, ids::Way::Down))) => {
+                w.varint(1);
+            }
+            None => {
+                return Err(Error::new(
+                    "equip sound absent from the other side's registry",
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -282,21 +312,143 @@ mod tests {
     #[test]
     fn an_equip_sound_the_other_side_lacks_is_refused_not_written_as_direct() {
         let _down = ids::renumbering(ServerVersion::V1_21_5.ids().unwrap(), Way::Down);
-        let missing = (0..4000).find(|&id| ids::sound_event(id) < 0).unwrap();
+        let missing = (0..4000)
+            .find(|&id| {
+                let (ids, _) = ids::active().unwrap();
+                ids::down_or_substitute(ids.sound_event, ids.substitutes.sound_event, id).is_none()
+            })
+            .unwrap();
         let mut w = Writer::new();
         w.varint(missing + 1);
         let mut out = Writer::new();
-        assert!(sound(&mut Reader::new(&w.data), &mut out).is_err());
+        assert!(sound(&mut Reader::new(&w.data), &mut out, false).is_err());
         // A sound it has is written in its id.
         let known = (0..4000).find(|&id| ids::sound_event(id) >= 0).unwrap();
         let mut w = Writer::new();
         w.varint(known + 1);
         let mut out = Writer::new();
-        sound(&mut Reader::new(&w.data), &mut out).unwrap();
+        sound(&mut Reader::new(&w.data), &mut out, false).unwrap();
         assert_eq!(
             Reader::new(&out.data).varint().unwrap(),
             ids::sound_event(known) + 1
         );
+    }
+
+    fn effect_details(w: &mut Writer) {
+        w.varint(0);
+        w.varint(100);
+        w.bool(false);
+        w.bool(false);
+        w.bool(false);
+        w.bool(false);
+    }
+
+    /// Pinned sound event 74 (holder 75) has no 1.21.8 counterpart and no
+    /// stand-in: a consumable using it keeps its effect filtering when
+    /// written down, the sound going as 1.21.8's first sound event.
+    #[test]
+    fn a_consumable_sound_the_older_client_lacks_stands_in_so_its_effects_still_filter() {
+        let old = ServerVersion::V1_21_8.ids().unwrap();
+        let mut consumable = Writer::new();
+        consumable.f32(1.0);
+        consumable.varint(0);
+        consumable.varint(75);
+        consumable.bool(true);
+        consumable.varint(2);
+        consumable.varint(0);
+        consumable.varint(2);
+        consumable.varint(5);
+        effect_details(&mut consumable);
+        consumable.varint(39);
+        effect_details(&mut consumable);
+        consumable.f32(0.5);
+        consumable.varint(1);
+        consumable.varint(3);
+        consumable.varint(39);
+        consumable.varint(5);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(old, Way::Down);
+            Component::Raw(consumable.data).write(component::CONSUMABLE, &mut w);
+        }
+        let mut expected = Writer::new();
+        expected.f32(1.0);
+        expected.varint(0);
+        expected.varint(1);
+        expected.bool(true);
+        expected.varint(2);
+        expected.varint(0);
+        expected.varint(1);
+        expected.varint(5);
+        effect_details(&mut expected);
+        expected.f32(0.5);
+        expected.varint(1);
+        expected.varint(2);
+        expected.varint(5);
+        assert_eq!(w.data, expected.data);
+    }
+
+    /// The same, through death protection's play_sound, after an apply
+    /// entry whose only effect the older client lacks.
+    #[test]
+    fn a_death_protection_sound_the_older_client_lacks_stands_in_after_filtering() {
+        let old = ServerVersion::V1_21_8.ids().unwrap();
+        let mut death = Writer::new();
+        death.varint(2);
+        death.varint(0);
+        death.varint(1);
+        death.varint(39);
+        effect_details(&mut death);
+        death.f32(0.5);
+        death.varint(4);
+        death.varint(75);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(old, Way::Down);
+            Component::Raw(death.data).write(component::DEATH_PROTECTION, &mut w);
+        }
+        let mut expected = Writer::new();
+        expected.varint(2);
+        expected.varint(0);
+        expected.varint(0);
+        expected.f32(0.5);
+        expected.varint(4);
+        expected.varint(1);
+        assert_eq!(w.data, expected.data);
+    }
+
+    /// A 1.21.8 consumable's sound holder (76: event 75, pinned 76) is
+    /// renumbered into the pinned numbering on read (holder 77) and back
+    /// down to 76, not shifted twice.
+    #[test]
+    fn an_older_consumable_sound_round_trips_through_the_pinned_numbering() {
+        let old = ServerVersion::V1_21_8.ids().unwrap();
+        let mut sender = Writer::new();
+        sender.f32(1.0);
+        sender.varint(0);
+        sender.varint(76);
+        sender.bool(true);
+        sender.varint(0);
+        let pinned = {
+            let _up = ids::renumbering(old, Way::Up);
+            match Component::read(component::CONSUMABLE, &mut Reader::new(&sender.data)).unwrap() {
+                Component::Raw(bytes) => bytes,
+                _ => panic!("a consumable reads raw"),
+            }
+        };
+        let mut want = Writer::new();
+        want.f32(1.0);
+        want.varint(0);
+        want.varint(77);
+        want.bool(true);
+        want.varint(0);
+        assert_eq!(pinned, want.data);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(old, Way::Down);
+            Component::Raw(pinned).write(component::CONSUMABLE, &mut w);
+        }
+        assert_eq!(w.data, sender.data);
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
