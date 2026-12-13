@@ -3434,8 +3434,31 @@ pub fn server_command(tag: &str, folder: &Path) -> Result<Command, String> {
 }
 
 pub fn eula_agreed(folder: &Path) -> bool {
-    fs::read_to_string(folder.join("eula.txt"))
-        .is_ok_and(|s| s.lines().any(|l| l.trim() == "eula=true"))
+    // Java properties, as the game reads it: ISO-8859-1 bytes, comments skipped,
+    // the last occurrence wins, `=`/`:`/whitespace separators, and `true` in any case.
+    let Ok(bytes) = fs::read(folder.join("eula.txt")) else {
+        return false;
+    };
+    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+    let mut agreed = false;
+    for line in text.lines() {
+        let line = line.trim_start();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+            continue;
+        }
+        let Some(sep) = line.find(|c: char| c == '=' || c == ':' || c.is_whitespace()) else {
+            continue;
+        };
+        let (key, mut value) = line.split_at(sep);
+        value = value.trim_start();
+        if let Some(rest) = value.strip_prefix(['=', ':']) {
+            value = rest.trim_start();
+        }
+        if key.trim() == "eula" {
+            agreed = value.trim().eq_ignore_ascii_case("true");
+        }
+    }
+    agreed
 }
 
 /// Writes eula.txt as vanilla's server expects it, once the player agreed in the launcher.
@@ -9349,6 +9372,33 @@ pub fn {f}("
             .is_ok());
         // Reaped above, so killing it signals nothing.
         logged.running.kill();
+    }
+
+    #[test]
+    fn eula_agreed_follows_java_properties_semantics() {
+        let dir = std::env::temp_dir().join(format!("horizon-eula-parse-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let check = |text: &[u8]| {
+            fs::write(dir.join("eula.txt"), text).unwrap();
+            eula_agreed(&dir)
+        };
+        assert!(check(b"eula=true\n"));
+        assert!(check(b"eula = true\n"));
+        assert!(check(b"eula:true\n"));
+        assert!(check(b"eula TRUE\n"));
+        assert!(check(b"# comment\neula=true\n"));
+        assert!(
+            !check(b"eula=true\neula=false\n"),
+            "the last occurrence wins"
+        );
+        assert!(!check(b"eula=false\n"));
+        assert!(!check(b"#eula=true\n"));
+        assert!(!check(b"eula=yes\n"));
+        assert!(!check(b"other=true\n"));
+        // Latin-1 bytes the UTF-8 reader refused are fine here.
+        assert!(check(b"eula=true\n# caf\xe9\n"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
