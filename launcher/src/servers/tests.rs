@@ -9,6 +9,18 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 #[test]
+fn free_port_wraps_and_finds_65535() {
+    // 65535 itself is searched (the range is inclusive).
+    assert_eq!(free_port(65535, &[]), 65535);
+    // With 65535 taken the search wraps to the unprivileged range, never 0.
+    let wrapped = free_port(65535, &[65535]);
+    assert!((1024..65535).contains(&wrapped), "{wrapped}");
+    // A taken start moves up one.
+    let p = free_port(25565, &[25565]);
+    assert!(p > 25565, "{p}");
+}
+
+#[test]
 fn folder_names_are_plain() {
     assert_eq!(slug("Ludo's Survival!"), "ludo-s-survival");
     assert_eq!(slug("  "), "server");

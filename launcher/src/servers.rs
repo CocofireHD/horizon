@@ -881,7 +881,10 @@ impl Problem {
                     "Port {port} is already used by another program (maybe another server). Use a free \
                      port instead: friends then add it to the address."
                 ),
-                fix: Some(Fix::UsePort(free_port(port + 1, &[]))),
+                fix: Some(Fix::UsePort(free_port(
+                    port.checked_add(1).unwrap_or(1024),
+                    &[],
+                ))),
             };
         }
         if has("no prepared game files") || has("not found next to the resources") {
@@ -986,7 +989,8 @@ pub fn free_port(from: u16, taken: &[u16]) -> u16 {
     } else {
         "0.0.0.0"
     };
-    (from..u16::MAX)
+    (from..=u16::MAX)
+        .chain(1024..from)
         .find(|p| !taken.contains(p) && std::net::TcpListener::bind((bind, *p)).is_ok())
         .unwrap_or(from)
 }
