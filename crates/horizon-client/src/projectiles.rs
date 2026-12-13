@@ -4003,7 +4003,10 @@ mod render_light_tests {
         // item) is drawn as that stack, as a pearl is (#23301).
         for kind in [ProjectileKind::Snowball, ProjectileKind::Egg] {
             let mut carried = Projectile::new(kind.clone(), Vec3::ZERO, None);
-            assert!(carried.drawn_item().is_none(), "{kind:?} starts carried-less");
+            assert!(
+                carried.drawn_item().is_none(),
+                "{kind:?} starts carried-less"
+            );
             carried.set_thrown_stack(&ItemStack::new("minecraft:diamond", 16));
             assert_eq!(
                 carried.drawn_item().map(|s| (s.item.to_string(), s.count)),
