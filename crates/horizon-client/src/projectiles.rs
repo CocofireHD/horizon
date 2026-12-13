@@ -503,18 +503,9 @@ pub trait ProjectileWorld {
     fn stuck_speed(&self, _p: [i32; 3]) -> Option<Vec3> {
         None
     }
-    /// `Level.isClientSide`, as `AbstractHurtingProjectile.tick`'s discard
-    /// reads it: a client's copy never discards here.
-    fn client_side(&self) -> bool {
-        false
-    }
-    /// `Level.hasChunkAt` at a block position.
+    /// `Level.hasChunkAt` at a block position: the hurting-projectile
+    /// discard's chunk condition (`AbstractHurtingProjectile.tick`).
     fn has_chunk_at(&self, _p: [i32; 3]) -> bool {
-        true
-    }
-    /// Whether `getOwner()` would return this entity: present in the level
-    /// and not removed (a removed owner reads as no owner).
-    fn owner_present(&self, _owner: Who) -> bool {
         true
     }
 }
@@ -1907,7 +1898,7 @@ impl Projectile {
             self.first_tick_bubble_column(w);
         }
         let from = self.position;
-        let mut result = self.tick_inner(w, impact);
+        let mut result = self.tick_inner(w, impact, client_side);
         if self.applies_block_effects() {
             self.bubble_columns_along(w, from);
         }
@@ -2002,15 +1993,19 @@ impl Projectile {
     fn target_allowed(&self, who: Who) -> bool {
         self.can_hit_entity(who, |_, _| true)
     }
-    fn tick_inner(&mut self, w: &impl ProjectileWorld, impact: bool) -> (bool, Hit) {
-        // `AbstractHurtingProjectile.tick`: on the server, a hurting
-        // projectile ticks only while its owner reads present (or absent)
-        // and its chunk is loaded; otherwise it is discarded. A removed
-        // owner reads as no owner, so in practice the chunk decides.
-        if self.is_hurting() && !w.client_side() {
-            let owner_ok = self.owner.is_none_or(|o| w.owner_present(o));
+    fn tick_inner(
+        &mut self,
+        w: &impl ProjectileWorld,
+        impact: bool,
+        client_side: bool,
+    ) -> (bool, Hit) {
+        // `AbstractHurtingProjectile.tick`: on the server a hurting
+        // projectile in a chunk that is gone is discarded. (Its owner
+        // clause never fires: `getOwner()` reads a removed owner as no
+        // owner, so the chunk check alone decides, as in vanilla.)
+        if self.is_hurting() && !client_side {
             let at = horizon_core::position::BlockPos::containing(self.position);
-            if !(owner_ok && w.has_chunk_at([at.x, at.y, at.z])) {
+            if !w.has_chunk_at([at.x, at.y, at.z]) {
                 return (false, Hit::None);
             }
         }
@@ -2187,11 +2182,8 @@ impl Projectile {
         self.touching_water = w.in_water(self.bounds());
         self.velocity = w.pushed_by_currents(self.bounds(), self.velocity);
         // No kind counts its age: a projectile that meets nothing lives as long
-        // as its chunk does. `Entity.onBelowWorld` is the only removal here.
-        // Vanilla's `AbstractHurtingProjectile.tick` also discards when the
-        // owner is removed or the chunk is unloaded; `ProjectileWorld` offers no
-        // owner-alive or chunk-loaded answer to build that branch from, so the
-        // divergence is intended until #21117 carries it.
+        // as its chunk does. `Entity.onBelowWorld` is the only removal here
+        // (the hurting-projectile chunk discard ran at this tick's head).
         let alive = self.position.y >= w.below_world_y();
         (alive, Hit::None)
     }
@@ -2314,11 +2306,8 @@ mod tests {
             &self.0
         }
     }
-    /// A world whose chunk is gone: the server discard reads it, a client's
-    /// copy never discards.
-    struct Chunkless {
-        client: bool,
-    }
+    /// A world whose chunk is gone: the server discard reads it.
+    struct Chunkless;
     impl ProjectileWorld for Chunkless {
         fn clip(&self, _: Vec3, _: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])> {
             None
@@ -2328,9 +2317,6 @@ mod tests {
         }
         fn targets(&self) -> &[(Who, Aabb)] {
             &[]
-        }
-        fn client_side(&self) -> bool {
-            self.client
         }
         fn has_chunk_at(&self, _: [i32; 3]) -> bool {
             false
@@ -2343,9 +2329,9 @@ mod tests {
     fn a_hurting_projectile_in_a_gone_chunk_is_discarded_on_the_server_only() {
         let at = Vec3::new(0.5, 64.0, 0.5);
         let mut server = Projectile::new(ProjectileKind::SmallFireball, at, None);
-        assert!(!server.tick(&Chunkless { client: false }).0);
+        assert!(!server.tick(&Chunkless).0);
         let mut client = Projectile::new(ProjectileKind::SmallFireball, at, None);
-        assert!(client.tick(&Chunkless { client: true }).0);
+        assert!(client.tick_remote(&Chunkless).0);
         let mut arrow = Projectile::new(
             ProjectileKind::Arrow {
                 base_damage: 2.0,
@@ -2355,7 +2341,7 @@ mod tests {
             at,
             None,
         );
-        assert!(arrow.tick(&Chunkless { client: false }).0);
+        assert!(arrow.tick(&Chunkless).0);
     }
     /// Water filled with one kind of bubble column, as in a stasis chamber.
     struct Column {
