@@ -42,10 +42,15 @@ pub fn slug(name: &str) -> String {
         .filter(|w| !w.is_empty())
         .map(str::to_ascii_lowercase)
         .collect();
-    if words.is_empty() {
-        "pack".into()
+    let slug = if words.is_empty() {
+        "pack".to_string()
     } else {
         words.join("-")
+    };
+    if crate::servers::device_slug(&slug) {
+        format!("{slug}-1")
+    } else {
+        slug
     }
 }
 
@@ -737,6 +742,10 @@ pub(crate) mod tests {
         assert_eq!(slug("All the Mods 10"), "all-the-mods-10");
         assert_eq!(slug("Create: Above & Beyond!"), "create-above-beyond");
         assert_eq!(slug("  "), "pack");
+        assert_eq!(slug("CON"), "con-1");
+        assert_eq!(slug("Com1"), "com1-1");
+        assert_eq!(slug("console"), "console");
+        assert_eq!(slug("com10"), "com10");
     }
 
     #[test]
