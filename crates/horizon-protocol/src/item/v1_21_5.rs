@@ -183,6 +183,18 @@ fn map_decorations_down(bytes: &[u8]) -> Result<Vec<u8>> {
             }
         }
     }
+    // The whole map must still serialize: a name near the depth limit can pass its own
+    // check yet push the enclosing compound over it, and `Writer::nbt` would silently
+    // replace the map with `End` instead of failing.
+    if horizon_core::nbt::write_network_into(
+        &tag,
+        horizon_core::nbt::Limits::default(),
+        &mut Vec::new(),
+    )
+    .is_err()
+    {
+        return Err(Error::new("map decorations too deep to write"));
+    }
     let mut w = Writer::new();
     w.nbt(&tag);
     Ok(w.data)
