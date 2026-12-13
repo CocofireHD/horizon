@@ -3483,6 +3483,17 @@ pub fn eula_agreed(folder: &Path) -> bool {
     let mut entries: Vec<Vec<char>> = Vec::new();
     for &c in text.iter().chain(std::iter::once(&'\n')) {
         if c == '\n' {
+            // A comment physical line is dropped whole: like Java's reader, it never
+            // continues onto the next line, so `# ...\\` cannot swallow the next entry.
+            if !continuing
+                && physical
+                    .iter()
+                    .find(|c| !matches!(c, ' ' | '\t' | '\u{c}'))
+                    .is_some_and(|c| matches!(c, '#' | '!'))
+            {
+                physical.clear();
+                continue;
+            }
             // A continued segment's leading whitespace goes, its trailing backslash too.
             let mut piece: Vec<char> = if continuing {
                 physical
@@ -9487,6 +9498,12 @@ pub fn {f}("
         assert!(check(b"eula:true\n"));
         assert!(check(b"eula TRUE\n"));
         assert!(check(b"# comment\neula=true\n"));
+        // A comment ending in a backslash does not continue: the next line still counts.
+        assert!(check(b"# comment\\\neula=true\n"), "comment continuation");
+        assert!(
+            check(b"! comment\\\neula=true\n"),
+            "bang comment continuation"
+        );
         assert!(
             !check(b"eula=true\neula=false\n"),
             "the last occurrence wins"
