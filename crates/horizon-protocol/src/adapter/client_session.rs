@@ -1254,6 +1254,7 @@ fn registry_entry_text_down(version: ServerVersion, payload: &[u8]) -> Result<Ve
         let Some(Tag::Compound(compound)) = &mut entry.data else {
             continue;
         };
+        let before = compound.clone();
         for key in keys {
             if let Some(value) = compound.get_mut(&JavaString::from(*key)) {
                 *value = text_down::json_text(value);
@@ -1267,6 +1268,20 @@ fn registry_entry_text_down(version: ServerVersion, payload: &[u8]) -> Result<Ve
                     *style = text_down::json_text(style);
                 }
             }
+        }
+        if *compound != before
+            && horizon_core::nbt::write_network_into(
+                entry.data.as_ref().unwrap(),
+                horizon_core::nbt::Limits::default(),
+                &mut Vec::new(),
+            )
+            .is_err()
+        {
+            // The JSON expansion passes the NBT string limit: refuse the packet
+            // rather than letting the writer replace the entry with `End`.
+            return Err(crate::Error::new(
+                "registry entry text too large to write for the older client",
+            ));
         }
     }
     let mut w = Writer::new();
@@ -1848,6 +1863,26 @@ fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
 mod tests {
     use super::*;
     use crate::buf::Codec;
+
+    #[test]
+    fn an_oversized_registry_entry_text_refuses_instead_of_vanishing() {
+        use horizon_core::nbt::Tag;
+        let s = ClientSession::new(ServerVersion::V1_21_4);
+        s.writing
+            .store(to_u8(State::Configuration), Ordering::Release);
+        let quotes = "\"".repeat(40000);
+        let packet = configuration::Clientbound::RegistryData(configuration::RegistryData {
+            registry: "minecraft:trim_material".into(),
+            entries: vec![configuration::RegistryEntry {
+                data: Some(Tag::compound([(
+                    "description",
+                    Tag::compound([("text", Tag::String(quotes.as_str().into()))]),
+                )])),
+                id: "minecraft:iron".into(),
+            }],
+        });
+        assert!(s.clientbound(&packet.encode()).is_err());
+    }
 
     #[test]
     fn registry_entry_text_takes_the_json_form_for_a_1_21_4_client() {
