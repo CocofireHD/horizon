@@ -577,7 +577,8 @@ impl Launcher {
     }
 
     pub(crate) fn launcher_download_available(&self) -> bool {
-        !backend::package_managed_launcher()
+        // A blank website is "hide the link" (see `Links`): no page to offer.
+        !backend::package_managed_launcher() && !self.links.website.trim().is_empty()
     }
 
     pub(crate) fn update_launcher(&mut self, release: Release) {
