@@ -246,6 +246,7 @@ horizon-client-lib mobs::fox::seek_shelter_tests::a_village_fox_does_not_look_fo
 horizon-client-lib mobs::frog::tests::a_hurt_frog_panics_at_vanillas_two_times_speed lib daily resources
 horizon-client-lib mobs::frog::tests::laying_frogspawn_posts_block_place_from_the_frog lib daily resources
 horizon-client-lib mobs::frog::tests::water_travel_uses_get_speed_and_scales_by_nine_tenths lib daily resources
+horizon-client-lib mobs::frog::tests::try_find_land_takes_the_nearest_shore_after_its_cooldown lib daily resources
 horizon-client-lib mobs::goals::avoid_entity_targeting_tests::a_rabbit_does_not_flee_a_player_behind_a_wall lib daily resources
 horizon-client-lib mobs::goals::avoid_entity_targeting_tests::a_rabbit_does_not_flee_in_peaceful lib daily resources
 horizon-client-lib mobs::goals::avoid_entity_targeting_tests::a_rabbit_flees_a_player_it_can_see lib daily resources
