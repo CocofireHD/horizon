@@ -2212,9 +2212,11 @@ pub fn register_brute(m: &mut Mob) {
     // `PiglinBrute` (only `Piglin` overrides it), so no weapon test applies
     // to a brute, crossbow in hand or not.
     g.add(2, FightMelee::default());
-    // `PiglinBruteAi.createIdleMovementBehaviors`: `StrollToPoi(HOME, 0.6, 2,
-    // 100)` ahead of the plain stroll, so a brute that drifts off walks back to
-    // the spot `PiglinBruteAi.initMemories` remembered for it.
+    // `PiglinBruteAi.createIdleMovementBehaviors`: `InteractWith` visits to a
+    // piglin and to a brute ahead of `StrollToPoi(HOME, 0.6, 2, 100)`, so a brute
+    // that drifts off walks back to the spot `initMemories` remembered for it.
+    g.add(5, BruteVisit::new(Species::Piglin));
+    g.add(5, BruteVisit::new(Species::PiglinBrute));
     g.add(5, BruteStrollHome { next_ok: 0 });
     g.add(5, Stroll::avoiding_water(0.6));
     g.add(6, LookAtPlayer::new(8.0));
@@ -2242,6 +2244,79 @@ pub fn register_brute(m: &mut Mob) {
 const HOME_CLOSE_ENOUGH: i32 = 2;
 /// `PiglinBruteAi.HOME_TOO_FAR_DISTANCE`: past this the memory is no help.
 const HOME_TOO_FAR: f64 = 100.0;
+/// `InteractWith.of(type, 8, INTERACTION_TARGET, 0.6, 2)` of
+/// `PiglinBruteAi.createIdleMovementBehaviors`: the brute walks over to the
+/// nearest visible mob of the given kind within 8 blocks, at speed 0.6, and
+/// counts itself arrived within 2 blocks of it. (Vanilla also remembers the
+/// target in `INTERACTION_TARGET` for the look behaviour; stopping at
+/// arrival is the movement this goal drives.)
+#[derive(Clone, Debug)]
+struct BruteVisit {
+    species: Species,
+    target: Option<u32>,
+}
+impl BruteVisit {
+    fn new(species: Species) -> Self {
+        Self {
+            species,
+            target: None,
+        }
+    }
+}
+impl Goal for BruteVisit {
+    goal_clone!();
+    fn flags(&self) -> u8 {
+        MOVE
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        // `living_near` is nearest-first, as the behaviour's search is.
+        let mut found = None;
+        for who in living_near(m, cx.w) {
+            let Who::Mob(id) = who else { continue };
+            let Some(seen) = cx.w.seen(id) else { continue };
+            let distance = m.distance_sqr(seen.position);
+            if seen.species == self.species
+                && distance > 2.0 * 2.0
+                && distance <= 8.0 * 8.0
+                && visible(m, cx.w, who)
+            {
+                found = Some((id, seen.position));
+                break;
+            }
+        }
+        let Some((id, at)) = found else {
+            self.target = None;
+            return false;
+        };
+        let block = [
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        ];
+        m.ai.pending_path = m.create_path_to(cx.w, block, HOME_CLOSE_ENOUGH);
+        if m.ai.pending_path.is_none() {
+            return false;
+        }
+        self.target = Some(id);
+        true
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        !m.ai.nav.is_done()
+            && self.target.is_some_and(|id| {
+                cx.w
+                    .seen(id)
+                    .is_some_and(|s| m.distance_sqr(s.position) > 2.0 * 2.0)
+            })
+    }
+    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let path = m.ai.pending_path.take();
+        m.nav_move_to_path(cx.w, path, 0.6);
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        m.nav_stop();
+    }
+}
+
 /// `StrollToPoi(HOME, 0.6F, 2, 100)` of `PiglinBruteAi.createIdleMovementBehaviors`:
 /// a brute more than a hundred blocks from the spot it was spawned at gives up
 /// on it, and one that has wandered off walks back to within two blocks of it.
@@ -4886,6 +4961,83 @@ mod brute_home_tests {
             "vanilla data is missing"
         );
     }
+    /// `InteractWith.of(PIGLIN, 8, ..., 0.6, 2)` and its `PIGLIN_BRUTE` twin:
+    /// a brute walks to the nearest visible piglin or brute within 8 blocks
+    /// at 0.6, and goes to neither one already within 2 nor one past 8.
+    #[test]
+    #[ignore = "daily"]
+    fn a_brute_visits_a_nearby_piglin_or_brute() {
+        let items = crate::items::Items::empty();
+        let other = |id: u32, species: Species, x: f64| {
+            let mut kind = kind();
+            Arc::make_mut(&mut kind).species = species;
+            Mob::new(id, kind, Vec3::new(x, 0.0, 0.5), 0.0).seen(None, &items)
+        };
+        let near_piglin = [other(2, Species::Piglin, 5.5)];
+        assert!(
+            with_built_test_world(&near_piglin, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), None);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = BruteVisit::new(Species::Piglin);
+                assert!(goal.can_use(&mut m, &mut cx), "a piglin 5 blocks away");
+                goal.start(&mut m, &mut cx);
+                assert_eq!(m.ai.nav.speed_modifier, 0.6, "InteractWith walks at 0.6");
+                let mut brute_goal = BruteVisit::new(Species::PiglinBrute);
+                assert!(!brute_goal.can_use(&mut m, &mut cx), "no brute is near");
+            }),
+            "vanilla data is missing"
+        );
+        let far_piglin_near_brute = [
+            other(2, Species::Piglin, 20.5),
+            other(3, Species::PiglinBrute, 5.5),
+        ];
+        assert!(
+            with_built_test_world(&far_piglin_near_brute, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), None);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut piglin_goal = BruteVisit::new(Species::Piglin);
+                assert!(
+                    !piglin_goal.can_use(&mut m, &mut cx),
+                    "the piglin is past 8 blocks"
+                );
+                let mut brute_goal = BruteVisit::new(Species::PiglinBrute);
+                assert!(brute_goal.can_use(&mut m, &mut cx), "a brute 5 blocks away");
+            }),
+            "vanilla data is missing"
+        );
+        let close_piglin = [other(2, Species::Piglin, 2.0)];
+        assert!(
+            with_built_test_world(&close_piglin, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), None);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = BruteVisit::new(Species::Piglin);
+                assert!(
+                    !goal.can_use(&mut m, &mut cx),
+                    "already within the close-enough distance"
+                );
+            }),
+            "vanilla data is missing"
+        );
+    }
+
     /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
     /// the home it walks back to. `PiglinAi.wasHurtBy` erases
     /// CELEBRATE_LOCATION, which is the same field for a piglin.
