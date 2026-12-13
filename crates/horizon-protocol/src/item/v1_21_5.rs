@@ -11,6 +11,7 @@ pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
             | component::BLOCK_ENTITY_DATA
             | component::BEES
     ) && matches!(ids::active(), Some((_, ids::Way::Up)))
+        && ids::quirks().components_before_1_21_5
     {
         // An older sender's embedded sign lines and custom names are JSON strings;
         // stored raw values are pinned, so they become components here (the mirror
@@ -397,6 +398,31 @@ mod tests {
             tag.get("CustomName"),
             Some(&Tag::String("\"Bob\"".into())),
             "encoded once, as a JSON string: {tag:?}"
+        );
+    }
+
+    /// From 1.21.5 the embedded text is a component already: a literal name that merely
+    /// looks like JSON keeps its quotation marks (no normalization).
+    #[test]
+    fn a_1_21_5_literal_quoted_name_is_not_parsed_as_json() {
+        let mut sender = Writer::new();
+        sender.varint(54);
+        sender.nbt(&Tag::compound([(
+            "CustomName",
+            Tag::String("\"Bob\"".into()),
+        )]));
+        let read = {
+            let _up = ids::renumbering(ServerVersion::V1_21_5.ids().unwrap(), Way::Up);
+            Component::read(component::ENTITY_DATA, &mut Reader::new(&sender.data)).unwrap()
+        };
+        let Component::Raw(bytes) = read else {
+            panic!("entity data reads raw");
+        };
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.varint().unwrap(), 54);
+        assert_eq!(
+            r.nbt().unwrap().get("CustomName"),
+            Some(&Tag::String("\"Bob\"".into()))
         );
     }
 
