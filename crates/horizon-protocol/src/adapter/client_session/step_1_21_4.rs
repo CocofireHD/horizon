@@ -82,8 +82,7 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
             }
         }
         cb::SET_PLAYER_TEAM => team_down(payload)?,
-        // The show flag is the last field; 1.21.4 has none.
-        cb::UPDATE_ADVANCEMENTS => payload[..payload.len().saturating_sub(1)].to_vec(),
+        cb::UPDATE_ADVANCEMENTS => advancements_down(payload)?,
         cb::LEVEL_CHUNK_WITH_LIGHT => chunk_down(payload)?,
         cb::BLOCK_ENTITY_DATA => block_entity_data_down(payload)?,
         cb::CHUNKS_BIOMES => chunks_biomes_down(payload)?,
@@ -99,6 +98,25 @@ fn chat_type_styles_down(holder: &mut play::ChatTypeHolder) {
         text::component_down(&mut inline.narration.style);
     }
 }
+
+/// An advancement update in 1.21.4's form: display titles and descriptions in its event
+/// spelling, and no trailing show flag (1.21.4 has none). A packet this step cannot read
+/// keeps the raw flag strip.
+fn advancements_down(payload: &[u8]) -> Result<Vec<u8>> {
+    let raw_strip = || payload[..payload.len().saturating_sub(1)].to_vec();
+    match play::UpdateAdvancements::read(&mut Reader::new(payload)) {
+        Ok(mut p) => {
+            for advancement in &mut p.added {
+                if let Some(display) = &mut advancement.display {
+                    text::component_down(&mut display.title);
+                    text::component_down(&mut display.description);
+                }
+            }
+            let mut w = Writer::new();
+            play::UpdateAdvancements::write(&p, &mut w);
+            Ok(w.data[..w.data.len().saturating_sub(1)].to_vec())
+        }
+        Err(_) => Ok(raw_strip()),
 
 /// A packet that carries text components, with their click and hover events in 1.21.4's form: `None` for any
 /// other packet. Not converted yet: books, server links and the item components of a `show_item` hover.
@@ -617,6 +635,57 @@ mod tests {
         let up = read_back_clientbound(id, &older);
         assert_eq!(up.last(), Some(&0));
         assert_eq!(clientbound(State::Play, id, &up).unwrap().unwrap(), older);
+    }
+
+    #[test]
+    fn an_advancement_title_takes_the_older_event_spelling() {
+        use horizon_core::nbt::Tag;
+        let id = packet_ids::play::clientbound::UPDATE_ADVANCEMENTS;
+        let click = Tag::compound([
+            ("text", Tag::String("goal".into())),
+            (
+                "click_event",
+                Tag::compound([
+                    ("action", Tag::String("open_url".into())),
+                    ("url", Tag::String("https://example.com".into())),
+                ]),
+            ),
+        ]);
+        let pinned = play::UpdateAdvancements {
+            reset: false,
+            added: vec![play::Advancement {
+                id: "minecraft:story/goal".into(),
+                parent: None,
+                display: Some(play::AdvancementDisplay {
+                    title: click,
+                    description: Tag::String("desc".into()),
+                    icon: crate::item::Stack::new(1, 1),
+                    frame: 2,
+                    show_toast: true,
+                    hidden: false,
+                    background: None,
+                }),
+                requirements: vec![vec!["crit".into()]],
+                telemetry: false,
+                x: 0.0,
+                y: 0.0,
+            }],
+            removed: Vec::new(),
+            progress: Vec::new(),
+            show: true,
+        };
+        let mut w = Writer::new();
+        play::UpdateAdvancements::write(&pinned, &mut w);
+        let down = clientbound(State::Play, id, &w.data).unwrap().unwrap();
+        let written = String::from_utf8_lossy(&down);
+        assert!(written.contains("clickEvent"), "{written}");
+        assert!(!written.contains("click_event"), "{written}");
+        // The show flag is gone: the down bytes plus a flag byte read back as the pinned packet.
+        let mut back = down;
+        back.push(1);
+        let p = play::UpdateAdvancements::read(&mut Reader::new(&back)).unwrap();
+        assert!(p.show);
+        assert_eq!(p.added.len(), 1);
     }
 
     #[test]
