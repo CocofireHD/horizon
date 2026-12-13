@@ -160,7 +160,20 @@ fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
                 down(prompt);
             }
         }
-        P::TagQuery(q) => block_entity_text_down(&mut q.tag),
+        P::TagQuery(q) => {
+            block_entity_text_down(&mut q.tag);
+            // A converted reply the writer cannot serialize (a JSON expansion past the
+            // NBT string limit) goes as it was instead of losing the whole tag to `End`.
+            if horizon_core::nbt::write_network_into(
+                &q.tag,
+                horizon_core::nbt::Limits::default(),
+                &mut Vec::new(),
+            )
+            .is_err()
+            {
+                return Ok(None);
+            }
+        }
         _ => return Ok(None),
     }
     let encoded = p.encode();
@@ -1030,6 +1043,34 @@ mod tests {
             panic!("a JSON string line: {:?}", lines[0]);
         };
         assert!(json.to_string_lossy().contains("clickEvent"), "{json:?}");
+    }
+
+    /// A CustomName whose JSON form would pass the NBT string limit leaves the whole
+    /// tag_query reply untouched instead of replacing the tag with `End`.
+    #[test]
+    fn an_oversized_tag_query_custom_name_leaves_the_reply_untouched() {
+        // {"CustomName":{"text":"<40000 quotes>"}} by hand: writing it through
+        // `Writer::nbt` would already refuse the string.
+        let mut payload = Writer::new();
+        payload.varint(7);
+        payload.u8(10);
+        payload.u16(0);
+        payload.u8(10);
+        payload.u16(10);
+        payload.bytes(b"CustomName");
+        payload.u8(8);
+        payload.u16(4);
+        payload.bytes(b"text");
+        payload.u16(40000);
+        payload.bytes(&vec![b'"'; 40000]);
+        payload.u8(0);
+        payload.u8(0);
+        let id = packet_ids::play::clientbound::TAG_QUERY;
+        assert_eq!(
+            clientbound(State::Play, id, &payload.data).unwrap(),
+            None,
+            "the reply passes as it was"
+        );
     }
 
     #[test]
