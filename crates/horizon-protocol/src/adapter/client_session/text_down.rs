@@ -256,6 +256,8 @@ pub(crate) fn sign_text_up(tag: &mut Tag) {
 }
 
 /// The text-bearing components of a `show_item`'s contents in 1.21.4's event spelling:
+/// The text-bearing components of a `show_item`'s contents in 1.21.4's form: JSON strings
+/// (the persistent codec a hover uses), events in 1.21.4's spelling:
 /// names, lore lines, written-book pages, sign messages and map-decoration names. Every
 /// other component (nested stacks, custom data, ...) passes as it is.
 fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
@@ -264,10 +266,10 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
     };
     for (kind, value) in components.iter_mut() {
         match kind.to_string_lossy().as_str() {
-            "minecraft:custom_name" | "minecraft:item_name" => events_down(value),
+            "minecraft:custom_name" | "minecraft:item_name" => *value = json_text(value),
             "minecraft:lore" => {
                 if let Tag::List(lines) = value {
-                    lines.iter_mut().for_each(events_down);
+                    lines.iter_mut().for_each(|line| *line = json_text(line));
                 }
             }
             "minecraft:written_book_content" => {
@@ -281,12 +283,12 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
                             if let Tag::Compound(page) = slot {
                                 for key in ["raw", "filtered"] {
                                     if let Some(text) = page.get_mut(&JavaString::from(key)) {
-                                        events_down(text);
+                                        *text = json_text(text);
                                     }
                                 }
                             }
                         } else {
-                            events_down(slot);
+                            *slot = json_text(slot);
                         }
                     }
                     if let Some(title) = book.get_mut(&JavaString::from("title")) {
@@ -301,7 +303,7 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
                 if let Tag::Compound(sign) = value {
                     for list in ["messages", "filtered_messages"] {
                         if let Some(Tag::List(lines)) = sign.get_mut(&JavaString::from(list)) {
-                            lines.iter_mut().for_each(events_down);
+                            lines.iter_mut().for_each(|line| *line = json_text(line));
                         }
                     }
                 }
@@ -312,13 +314,53 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
                         if let Tag::Compound(entry) = entry
                             && let Some(name) = entry.get_mut(&JavaString::from("name"))
                         {
-                            events_down(name);
+                            *name = json_text(name);
                         }
                     }
                 }
             }
             _ => {}
         }
+    }
+}
+
+/// A text component in NBT form as a string of its JSON.
+pub(crate) fn json_text(tag: &Tag) -> Tag {
+    let mut tag = tag.clone();
+    component_down(&mut tag);
+    Tag::String(JavaString(json::to_stable_string(&text_json(&tag))))
+}
+
+fn text_json(tag: &Tag) -> Json {
+    match tag {
+        Tag::String(s) => Json::Str(s.0.clone()),
+        Tag::List(items) => Json::Arr(items.iter().map(text_json).collect()),
+        Tag::Compound(c) => {
+            // A list of mixed elements wraps each of them: `{"": element}`.
+            if let (1, Some(wrapped)) = (c.len(), c.get(&JavaString::from(""))) {
+                return text_json(wrapped);
+            }
+            Json::Obj(
+                c.iter()
+                    .map(|(key, value)| {
+                        let flag = [
+                            "bold",
+                            "italic",
+                            "underlined",
+                            "strikethrough",
+                            "obfuscated",
+                        ]
+                        .contains(&key.to_string_lossy().as_str());
+                        let value = match value {
+                            Tag::Byte(b) if flag => Json::Bool(*b != 0),
+                            value => text_json(value),
+                        };
+                        (key.0.clone(), value)
+                    })
+                    .collect(),
+            )
+        }
+        other => json::from_nbt(other),
     }
 }
 
@@ -512,8 +554,12 @@ mod tests {
             .unwrap()
             .clone();
         let converted = |value: &Tag| {
-            assert!(value.get("clickEvent").is_some(), "{value:?}");
-            assert!(value.get("click_event").is_none(), "{value:?}");
+            let Tag::String(json) = value else {
+                panic!("a JSON string text value: {value:?}");
+            };
+            let json = json.to_string_lossy();
+            assert!(json.contains("clickEvent"), "{json}");
+            assert!(!json.contains("click_event"), "{json}");
         };
         let components = contents.get("components").unwrap();
         converted(components.get("minecraft:custom_name").unwrap());
