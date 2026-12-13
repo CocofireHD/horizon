@@ -474,7 +474,17 @@ impl Settings {
             drop_bad::<Option<String>>(fields, "background");
             drop_bad::<Option<bool>>(fields, "mods_auto_update");
             drop_bad::<Option<u64>>(fields, "native_mods_allowed_at");
-            drop_bad::<bool>(fields, "native_consents_migrated");
+            // A malformed migration flag counts as migrated: dropping it would re-run the
+            // migration and grant consent to enabled mods the player never approved.
+            if fields
+                .get("native_consents_migrated")
+                .is_some_and(|v| !v.is_boolean())
+            {
+                fields.insert(
+                    "native_consents_migrated".into(),
+                    serde_json::Value::Bool(true),
+                );
+            }
             drop_bad::<Option<u64>>(fields, "cache_limit_gib");
             // Consents keep the entries that are digest lists; a map that isn't one goes whole.
             match fields.get_mut("native_mod_consents") {
@@ -600,6 +610,11 @@ mod tests {
         assert_eq!(s.theme.as_deref(), Some("nord"));
         assert_eq!(s.native_mod_consents.len(), 1);
         assert!(s.native_mod_consents["maps"].contains("aaa"));
+        // A mistyped migration flag counts as migrated, never as not-yet-migrated.
+        let s =
+            Settings::parse(r##"{"native_mods_allowed_at":1,"native_consents_migrated":"true"}"##);
+        assert!(s.native_consents_migrated);
+        assert_eq!(s.native_mods_allowed_at, Some(1));
     }
 
     #[test]
