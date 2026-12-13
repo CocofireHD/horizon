@@ -1050,10 +1050,6 @@ impl Codec<Vec<(i32, i32, i32)>> for StatList {
         ) {
             return Ok(raw);
         }
-        const MINED: i32 = 0;
-        const KILLED: i32 = 6;
-        const KILLED_BY: i32 = 7;
-        const CUSTOM: i32 = 8;
         let mut out = Vec::with_capacity(raw.len());
         for (kind, value, count) in raw {
             let kind = crate::adapter::ids::stat_type(kind);
@@ -1061,9 +1057,11 @@ impl Codec<Vec<(i32, i32, i32)>> for StatList {
                 continue;
             }
             let value = match kind {
-                MINED => crate::adapter::ids::block(value),
-                KILLED | KILLED_BY => crate::adapter::ids::entity_type(value),
-                CUSTOM => crate::adapter::ids::custom_stat(value),
+                crate::adapter::ids::STAT_MINED => crate::adapter::ids::block(value),
+                crate::adapter::ids::STAT_KILLED | crate::adapter::ids::STAT_KILLED_BY => {
+                    crate::adapter::ids::entity_type(value)
+                }
+                crate::adapter::ids::STAT_CUSTOM => crate::adapter::ids::custom_stat(value),
                 _ => crate::adapter::ids::item(value),
             };
             if value >= 0 {

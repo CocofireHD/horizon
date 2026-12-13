@@ -111,14 +111,21 @@ fn an_older_servers_award_stats_are_renumbered() {
     // 1.21.11 numbers: crafted emerald 899 (1013 pinned), custom bell_ring 70 (71),
     // killed zombie 150 (154); stat types and mined stone keep their ids there.
     let mut w = Writer::new();
-    w.varint(4);
-    for (kind, value, count) in [(1, 899, 3), (8, 70, 5), (6, 150, 2), (0, 1, 7)] {
+    w.varint(5);
+    for (kind, value, count) in [
+        (1, 899, 3),
+        (8, 70, 5),
+        (6, 150, 2),
+        (0, 1, 7),
+        (1, 99999, 7),
+    ] {
         w.varint(kind);
         w.varint(value);
         w.varint(count);
     }
     let _up = ids::renumbering(ServerVersion::V1_21_11.ids().unwrap(), Way::Up);
     let read = StatList::read(&mut Reader::new(&w.data)).unwrap();
+    // The crafted stat for item 99999 has no pinned counterpart and drops out.
     assert_eq!(read, vec![(1, 1013, 3), (8, 71, 5), (6, 154, 2), (0, 1, 7)]);
 }
 
