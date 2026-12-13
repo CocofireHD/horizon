@@ -273,12 +273,20 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
             "minecraft:written_book_content" => {
                 if let Tag::Compound(book) = value {
                     fn page(slot: &mut Tag) {
-                        if let Tag::Compound(page) = slot {
-                            for key in ["raw", "filtered"] {
-                                if let Some(text) = page.get_mut(&JavaString::from(key)) {
-                                    events_down(text);
+                        // A page is either a direct component or a {raw, filtered} pair.
+                        let wrapped = matches!(slot, Tag::Compound(page)
+                            if page.contains_key(&JavaString::from("raw"))
+                                || page.contains_key(&JavaString::from("filtered")));
+                        if wrapped {
+                            if let Tag::Compound(page) = slot {
+                                for key in ["raw", "filtered"] {
+                                    if let Some(text) = page.get_mut(&JavaString::from(key)) {
+                                        events_down(text);
+                                    }
                                 }
                             }
+                        } else {
+                            events_down(slot);
                         }
                     }
                     if let Some(title) = book.get_mut(&JavaString::from("title")) {
@@ -470,7 +478,7 @@ mod tests {
                                 "minecraft:written_book_content",
                                 Tag::compound([(
                                     "pages",
-                                    Tag::List(vec![Tag::compound([("raw", styled())])]),
+                                    Tag::List(vec![Tag::compound([("raw", styled())]), styled()]),
                                 )]),
                             ),
                             (
@@ -503,13 +511,29 @@ mod tests {
             .get("contents")
             .unwrap()
             .clone();
-        let name = contents
-            .get("components")
-            .unwrap()
-            .get("minecraft:custom_name")
-            .unwrap();
-        assert!(name.get("clickEvent").is_some(), "{name:?}");
-        assert!(name.get("click_event").is_none(), "{name:?}");
+        let converted = |value: &Tag| {
+            assert!(value.get("clickEvent").is_some(), "{value:?}");
+            assert!(value.get("click_event").is_none(), "{value:?}");
+        };
+        let components = contents.get("components").unwrap();
+        converted(components.get("minecraft:custom_name").unwrap());
+        let Tag::List(lore) = components.get("minecraft:lore").unwrap() else {
+            panic!("lore list");
+        };
+        converted(&lore[0]);
+        let book = components.get("minecraft:written_book_content").unwrap();
+        let Tag::List(pages) = book.get("pages").unwrap() else {
+            panic!("pages list");
+        };
+        converted(pages[0].get("raw").unwrap());
+        converted(&pages[1]);
+        let sign = components.get("minecraft:sign_text_front").unwrap();
+        let Tag::List(messages) = sign.get("messages").unwrap() else {
+            panic!("sign messages");
+        };
+        converted(&messages[0]);
+        let decorations = components.get("minecraft:map_decorations").unwrap();
+        converted(decorations.get("marker").unwrap().get("name").unwrap());
         // Custom data is not text: its coincidental click_event key is untouched.
         let custom = contents
             .get("components")
