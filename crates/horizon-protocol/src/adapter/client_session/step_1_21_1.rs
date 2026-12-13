@@ -138,7 +138,7 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
         cb::PLAYER_POSITION => player_position(payload)?,
         cb::PLAYER_INFO_UPDATE => player_info(payload, false)?,
         cb::EXPLODE => explode(payload)?,
-        cb::COOLDOWN => return cooldown(payload),
+
         _ => return Ok(None),
     }))
 }
@@ -146,7 +146,7 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
 /// 26.3's cooldown (the group as an identifier) in 1.21.1's (the group as an item id):
 /// the name is looked up in the client's own item table, as the up-conversion in
 /// `translate::v1_21_1` selects it. A group it has no item for is not sent.
-fn cooldown(payload: &[u8]) -> Result<Option<Vec<u8>>> {
+pub(super) fn cooldown(payload: &[u8]) -> Result<Option<Vec<u8>>> {
     use crate::adapter::ServerVersion;
     let p = play::Cooldown::read(&mut Reader::new(payload))?;
     let Some(ids) = super::CLIENT_IDS.get() else {
@@ -655,13 +655,7 @@ mod tests {
             },
             &mut body,
         );
-        let down = clientbound(
-            State::Play,
-            packet_ids::play::clientbound::COOLDOWN,
-            &body.data,
-        )
-        .unwrap()
-        .unwrap();
+        let down = cooldown(&body.data).unwrap().unwrap();
         let mut want = Writer::new();
         want.varint(993);
         want.varint(20);
@@ -675,15 +669,7 @@ mod tests {
             },
             &mut body,
         );
-        assert!(
-            clientbound(
-                State::Play,
-                packet_ids::play::clientbound::COOLDOWN,
-                &body.data,
-            )
-            .unwrap()
-            .is_none()
-        );
+        assert!(cooldown(&body.data).unwrap().is_none());
     }
 
     #[test]

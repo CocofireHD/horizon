@@ -951,6 +951,13 @@ impl ClientSession {
         {
             return Ok(None);
         }
+        // 1.21.2's cooldown names its group by item id; a group this client has no item for is not sent.
+        if v.at_most(ServerVersion::V1_21_1)
+            && state == State::Play
+            && id == packet_ids::play::clientbound::COOLDOWN
+        {
+            return step_1_21_1::cooldown(&payload);
+        }
         // 1.21.11 has world clocks in no registry (26.1 synced them): its client is not sent that one.
         if v.at_most(ServerVersion::V1_21_11)
             && (state, id)
@@ -2489,6 +2496,28 @@ mod tests {
         s.clientbound(&body(3, &[])).unwrap();
         s.serverbound(3, Vec::new()).unwrap();
         assert_eq!((s.reading(), s.writing()), (State::Play, State::Play));
+    }
+
+    #[test]
+    fn a_cooldown_for_a_1_21_1_client_takes_its_item_id_or_is_omitted() {
+        let s = ClientSession::new(ServerVersion::V1_21_1);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let send = |group: &str| {
+            let packet = play::Clientbound::Cooldown(play::Cooldown {
+                group: group.into(),
+                duration: 20,
+            });
+            s.clientbound(&packet.encode()).unwrap()
+        };
+        let sent = send("minecraft:ender_pearl").unwrap();
+        let mut r = Reader::new(&sent);
+        r.varint().unwrap(); // the packet id, in 1.21.1's numbering
+        assert_eq!(r.varint().unwrap(), 993);
+        assert_eq!(r.varint().unwrap(), 20);
+        assert_eq!(r.remaining(), 0);
+        // A group the client has no item for is omitted, not sent in the wrong layout.
+        assert!(send("minecraft:no_such_item").is_none());
     }
 
     #[test]
