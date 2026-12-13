@@ -113,8 +113,17 @@ fn load_with(
 ) -> Result<Versions, String> {
     match fetch(MANIFEST).and_then(|text| Versions::parse(&text).map(|v| (v, text))) {
         Ok((versions, text)) => {
-            let _ =
-                fs::create_dir_all(cache.parent().unwrap()).and_then(|_| fs::write(cache, text));
+            // Beside the cache, flush, rename: a torn write must not take the good
+            // cached list with it (the offline fallback reads the same file).
+            let _ = (|| {
+                fs::create_dir_all(cache.parent().unwrap())?;
+                let partial = cache.with_extension("json.tmp");
+                let mut file = fs::File::create(&partial)?;
+                std::io::Write::write_all(&mut file, text.as_bytes())?;
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&partial, cache)
+            })();
             Ok(versions)
         }
         Err(e) => fs::read_to_string(cache)
@@ -164,6 +173,10 @@ mod tests {
             Ok(LIST.into())
         };
         assert_eq!(load_with(&cache, &online).unwrap().latest_release, "1.21.4");
+        assert!(
+            !cache.with_extension("json.tmp").exists(),
+            "published by rename, no temp file left"
+        );
         assert_eq!(load_with(&cache, &offline).unwrap().all.len(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
