@@ -39,6 +39,13 @@ fn short_names_collected_from_player_files_are_scrubbed() {
 }
 
 #[test]
+fn exotic_case_mappings_do_not_panic_the_scrubber() {
+    // 'İ' grows and the Kelvin sign shrinks under lowercasing, so the two
+    // strings share a byte length while their boundaries disagree.
+    assert_eq!(private("İİaK", None, &["a".to_string()]), "İİ<player>K");
+}
+
+#[test]
 fn search_matches_every_word_in_any_case() {
     assert!(matches(
         "[12:00:01] [Render thread/WARN]: Missing texture",

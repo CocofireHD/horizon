@@ -80,8 +80,16 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
     if find.is_empty() {
         return text.to_owned();
     }
-    if lower.len() != text.len() {
-        // A case change that moves bytes (rare scripts): exact matches only.
+    // Byte offsets in the lowercase copy line up with the original only when
+    // every character lowercases to the same byte length (rare scripts break
+    // that: 'İ' grows, the Kelvin sign shrinks; equal totals can still hide
+    // disagreeing boundaries): exact matches only there.
+    let aligned = text.chars().count() == lower.chars().count()
+        && text
+            .chars()
+            .zip(lower.chars())
+            .all(|(a, b)| a.len_utf8() == b.len_utf8());
+    if !aligned {
         return text.replace(word, with);
     }
     let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
