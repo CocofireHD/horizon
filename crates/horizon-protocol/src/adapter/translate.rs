@@ -100,7 +100,8 @@ pub fn clientbound(
         }
         *session.legacy_items.lock().unwrap() = Default::default();
         let mut bodies = Vec::new();
-        for packet in packets {
+        for mut packet in packets {
+            registry_entry_text_up(&mut packet);
             super::legacy::remember(session, &packet);
             let mut w = Writer::new();
             configuration::RegistryData::write(&packet, &mut w);
@@ -149,12 +150,15 @@ pub fn clientbound(
             return v1_21_1::explosion(session, payload).map(|body| Some((id, Some(body))));
         }
     }
+    let mut registry_text: Option<Vec<u8>> = None;
     if session.version.at_most(ServerVersion::V1_21_4)
         && state == State::Configuration
         && id == packet_ids::configuration::clientbound::REGISTRY_DATA
     {
         v1_21_4::registry_data(session, payload)?;
+        registry_text = registry_text_up_payload(payload);
     }
+    let payload = registry_text.as_deref().unwrap_or(payload);
     let _trims = (session.version.at_most(ServerVersion::V1_21_4)
         && state == State::Play
         && matches!(id, cb::RECIPE_BOOK_ADD | cb::PLACE_GHOST_RECIPE))
@@ -398,7 +402,12 @@ pub fn clientbound(
             | cb::COMMANDS
             | cb::AWARD_STATS,
         ) => redecode(ids, id, payload)?,
-        _ => return Ok(Some((id, before.or(normalized_text)))),
+        _ => {
+            return Ok(Some((
+                id,
+                before.or(normalized_text).or_else(|| registry_text.clone()),
+            )));
+        }
     };
     Ok(Some((id, Some(out))))
 }
@@ -706,6 +715,68 @@ fn strip_id(body: Vec<u8>) -> Vec<u8> {
 
 /// Before 1.21 these registries were static. Keep their old ids and provide the names the native
 /// client resolves through RegistryData, without pretending to synchronize newer custom definitions.
+/// One registry entry's known text fields, from a <=1.21.4 server's JSON strings to
+/// components (`None` when the packet held no such field or would not decode: it then
+/// passes as it was). The mirror of the session's down-conversion.
+fn registry_text_up_payload(payload: &[u8]) -> Option<Vec<u8>> {
+    let mut data = configuration::RegistryData::read(&mut Reader::new(payload)).ok()?;
+    if !registry_entry_text_up(&mut data) {
+        return None;
+    }
+    let mut w = Writer::new();
+    configuration::RegistryData::write(&data, &mut w);
+    Some(w.data)
+}
+
+/// The known text fields of one registry's entries as components; whether any changed.
+fn registry_entry_text_up(data: &mut configuration::RegistryData) -> bool {
+    use horizon_core::nbt::Tag;
+    let keys: &[&str] = match data.registry.as_str() {
+        "minecraft:enchantment"
+        | "minecraft:trim_material"
+        | "minecraft:trim_pattern"
+        | "minecraft:instrument"
+        | "minecraft:jukebox_song" => &["description"],
+        "minecraft:painting_variant" => &["title", "author"],
+        _ => &[],
+    };
+    let mut changed = false;
+    let mut parse = |value: &mut Tag| {
+        if let Tag::String(s) = &*value {
+            let mut w = Writer::new();
+            w.string(&s.to_string_lossy());
+            if let Ok(tag) =
+                crate::adapter::translate::v1_20_2::text::read_component(&mut Reader::new(&w.data))
+            {
+                *value = tag;
+                changed = true;
+            }
+        }
+    };
+    for entry in &mut data.entries {
+        let Some(Tag::Compound(compound)) = &mut entry.data else {
+            continue;
+        };
+        for key in keys {
+            if let Some(value) = compound.get_mut(&horizon_core::nbt::JavaString::from(*key)) {
+                parse(value);
+            }
+        }
+        if data.registry == "minecraft:chat_type" {
+            for side in ["chat", "narration"] {
+                if let Some(Tag::Compound(decoration)) =
+                    compound.get_mut(&horizon_core::nbt::JavaString::from(side))
+                    && let Some(style) =
+                        decoration.get_mut(&horizon_core::nbt::JavaString::from("style"))
+                {
+                    parse(style);
+                }
+            }
+        }
+    }
+    changed
+}
+
 fn legacy_registries(session: &Session) -> Vec<Vec<u8>> {
     let version = session.version;
     use super::client_session::{CAT_VARIANTS_1_20_5, FROG_VARIANTS_1_20_5};
@@ -2762,6 +2833,73 @@ mod tests {
         }
         // From 1.21.5 the server syncs these registries itself.
         assert!(names(ServerVersion::V1_21_5, "minecraft:cat_variant").is_none());
+    }
+
+    #[test]
+    fn registry_entry_json_text_becomes_components_from_a_1_21_4_server() {
+        use horizon_core::nbt::Tag;
+        let entry = |registry: &str, data: Tag| configuration::RegistryData {
+            registry: registry.into(),
+            entries: vec![configuration::RegistryEntry {
+                id: "minecraft:x".into(),
+                data: Some(data),
+            }],
+        };
+        let send = |version: ServerVersion, packet: &configuration::RegistryData| {
+            let session = Session::new(version);
+            let mut w = Writer::new();
+            configuration::RegistryData::write(packet, &mut w);
+            let (_, body) = clientbound(
+                &session,
+                State::Configuration,
+                packet_ids::configuration::clientbound::REGISTRY_DATA,
+                &w.data,
+            )
+            .unwrap()
+            .unwrap();
+            configuration::RegistryData::read(&mut Reader::new(body.as_deref().unwrap_or(&w.data)))
+                .unwrap()
+        };
+        let styled_json =
+            "{\"text\":\"x\",\"click_event\":{\"action\":\"run_command\",\"command\":\"/a\"}}";
+        let trim = entry(
+            "minecraft:trim_material",
+            Tag::compound([("description", Tag::String(styled_json.into()))]),
+        );
+        let down = send(ServerVersion::V1_21_4, &trim);
+        let description = down.entries[0]
+            .data
+            .as_ref()
+            .unwrap()
+            .get("description")
+            .unwrap();
+        assert!(
+            matches!(description, Tag::Compound(_)),
+            "a component, not the JSON string: {description:?}"
+        );
+        assert_eq!(description.get("text"), Some(&Tag::String("x".into())));
+        // From 1.21.5 the server sends components already: untouched.
+        let pinned = entry(
+            "minecraft:trim_material",
+            Tag::compound([("description", Tag::String("plain".into()))]),
+        );
+        let up = send(ServerVersion::V1_21_5, &pinned);
+        assert_eq!(
+            up.entries[0].data.as_ref().unwrap().get("description"),
+            Some(&Tag::String("plain".into()))
+        );
+        // Painting title/author convert the same way.
+        let painting = entry(
+            "minecraft:painting_variant",
+            Tag::compound([
+                ("title", Tag::String(styled_json.into())),
+                ("author", Tag::String(styled_json.into())),
+            ]),
+        );
+        let down = send(ServerVersion::V1_21_4, &painting);
+        let data = down.entries[0].data.as_ref().unwrap();
+        assert!(matches!(data.get("title"), Some(Tag::Compound(_))));
+        assert!(matches!(data.get("author"), Some(Tag::Compound(_))));
     }
 
     #[test]
