@@ -1776,12 +1776,23 @@ mod tests {
         ] {
             w.string(name);
         }
-        let (id, body) = s.serverbound(old_id, w.data).unwrap().unwrap();
+        let (id, body) = s.serverbound(old_id, w.data.clone()).unwrap().unwrap();
         assert_eq!(id, sb::SET_JIGSAW_BLOCK);
         let p = play::SetJigsawBlock::read(&mut Reader::new(&body)).unwrap();
         assert_eq!(p.name, "minecraft:jigsaw");
         assert_eq!(p.joint, "aligned");
         assert_eq!((p.selection_priority, p.placement_priority), (0, 0));
+        // Down again through the existing arm: the original legacy bytes.
+        let legacy_session = crate::adapter::session::Session::new(ServerVersion::V1_20_2);
+        let (_, back) = crate::adapter::translate::serverbound(
+            &legacy_session,
+            State::Play,
+            sb::SET_JIGSAW_BLOCK,
+            &body,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(back, w.data);
     }
     #[test]
     fn an_older_clients_sign_update_reaches_26_3_with_the_side_after_the_lines() {
