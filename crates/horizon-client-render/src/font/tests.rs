@@ -1863,6 +1863,9 @@ fn compact_unihex_table_lookup_overrides_and_memory_savings() {
     assert_eq!((c.left, c.right), (10, 300));
     assert_eq!(table.advance(0x43), Some(146.0));
     assert_eq!(table.advance(0x43), Some(hex_advance(&c)));
+    // Rasterizing it touches only the glyph's real columns, however wide
+    // the override claims it is (#18568): 32 columns of pixels, not 291.
+    assert_eq!(hex_pixels(&c, 291).len(), 32 * 16 * 4);
 
     // 'D' had a >255 override replaced by a normal override (1, 9), clearing wide_bounds.
     let d = table.get(0x44).unwrap();
