@@ -17,7 +17,9 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return super::skip::blocks_attacks_bypass(bytes, false).ok();
     }
-    if kind == component::DAMAGE_RESISTANT && matches!(ids::active(), Some((_, ids::Way::Down))) {
+    if kind == component::DAMAGE_RESISTANT
+        && matches!(ids::active(), Some((ids, ids::Way::Down)) if !ids.quirks.either_holders_and_tag_resistance)
+    {
         return renumber_damage_holder_set(&mut Reader::new(bytes)).ok();
     }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
@@ -31,7 +33,8 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
 /// its entries are damage types — a synchronised registry — read in the
 /// sender's synced numbering, written in the pinned version's on the way
 /// up and the older client's on the way down. A named tag passes through;
-/// a type the client lacks drops out of the set.
+/// a type the client lacks becomes its generic stand-in, as `synced_down`
+/// maps it.
 fn renumber_damage_holder_set(r: &mut Reader) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     match r.varint()? {
