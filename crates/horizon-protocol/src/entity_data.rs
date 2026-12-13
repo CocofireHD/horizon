@@ -926,7 +926,11 @@ mod tests {
         w.varint(0);
         w.varint(3);
         w.u8(0xFF);
-        assert!(EntityData::read(&mut Reader::new(&w.data)).is_err());
+        let mut r = Reader::new(&w.data);
+        assert!(EntityData::read(&mut r).is_err());
+        // Rejected at the holder itself (the old path read on into the payload):
+        // the trailing bytes are still unread.
+        assert_eq!(r.remaining(), 2);
     }
     #[test]
     fn an_old_particle_with_no_pinned_counterpart_is_refused() {
