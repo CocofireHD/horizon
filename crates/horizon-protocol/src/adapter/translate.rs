@@ -312,6 +312,17 @@ pub fn clientbound(
             }
             strip_id(p.encode())
         }
+        (State::Play, cb::GAME_EVENT) => {
+            let mut p = decode_play(ids, id, payload)?;
+            if let play::Clientbound::GameEvent(e) = &mut p {
+                e.event = ids
+                    .game_event
+                    .up(i32::from(e.event))
+                    .and_then(|v| u8::try_from(v).ok())
+                    .unwrap_or(0);
+            }
+            strip_id(p.encode())
+        }
         (State::Play, cb::SECTION_BLOCKS_UPDATE) => {
             let mut p = decode_play(ids, id, payload)?;
             if let play::Clientbound::SectionBlocksUpdate(s) = &mut p {
@@ -2657,6 +2668,31 @@ pub(crate) mod client_layout_v1_21_1 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_event_takes_the_pinned_id_through_translate() {
+        let session = Session::new(ServerVersion::V1_21_11);
+        // 1.21.11 numbers this event 9 (10 pinned).
+        let packet = play::Clientbound::GameEvent(play::GameEvent {
+            event: 9,
+            param: 1.5,
+        });
+        let body = strip_id(packet.encode());
+        let (id, body) = clientbound(
+            &session,
+            State::Play,
+            packet_ids::play::clientbound::GAME_EVENT,
+            &body,
+        )
+        .unwrap()
+        .unwrap();
+        let p = play::Clientbound::decode(id, &body.unwrap()).unwrap();
+        let play::Clientbound::GameEvent(e) = p else {
+            panic!("{p:?}");
+        };
+        assert_eq!(e.event, 10);
+        assert_eq!(e.param, 1.5);
+    }
 
     #[test]
     fn a_1_21_11_unknown_entity_is_dropped_and_vanilla_entities_are_remapped() {
