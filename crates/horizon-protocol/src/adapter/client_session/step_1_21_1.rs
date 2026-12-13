@@ -138,8 +138,36 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
         cb::PLAYER_POSITION => player_position(payload)?,
         cb::PLAYER_INFO_UPDATE => player_info(payload, false)?,
         cb::EXPLODE => explode(payload)?,
+        cb::COOLDOWN => return cooldown(payload),
         _ => return Ok(None),
     }))
+}
+
+/// 26.3's cooldown (the group as an identifier) in 1.21.1's (the group as an item id):
+/// the name is looked up in the client's own item table, as the up-conversion in
+/// `translate::v1_21_1` selects it. A group it has no item for is not sent.
+fn cooldown(payload: &[u8]) -> Result<Option<Vec<u8>>> {
+    use crate::adapter::ServerVersion;
+    let p = play::Cooldown::read(&mut Reader::new(payload))?;
+    let Some(ids) = super::CLIENT_IDS.get() else {
+        return Ok(None);
+    };
+    let names: &[&str] = if std::ptr::eq(ids, ServerVersion::V1_20_2.ids().unwrap()) {
+        crate::adapter::v1_20_2_ids::ITEM_NAMES
+    } else if std::ptr::eq(ids, ServerVersion::V1_20_3.ids().unwrap()) {
+        crate::adapter::v1_20_3_ids::ITEM_NAMES
+    } else if std::ptr::eq(ids, ServerVersion::V1_20_6.ids().unwrap()) {
+        crate::adapter::v1_20_6_ids::ITEM_NAMES
+    } else {
+        crate::adapter::v1_21_1_ids::ITEM_NAMES
+    };
+    let Some(item) = names.iter().position(|name| *name == p.group) else {
+        return Ok(None);
+    };
+    let mut w = Writer::new();
+    w.varint(item as i32);
+    w.varint(p.duration);
+    Ok(Some(w.data))
 }
 
 /// A VarInt window id as 1.21.1's byte (`signed`: container_set_slot's signed one); the rest passes.
@@ -613,6 +641,49 @@ mod tests {
             .unwrap()
             .expect("the writer changes it");
         assert_eq!(down, payload, "packet {id}");
+    }
+
+    #[test]
+    fn a_cooldown_group_takes_the_clients_item_id() {
+        let _ids =
+            super::super::ClientIds(super::super::CLIENT_IDS.replace(ServerVersion::V1_21_1.ids()));
+        let mut body = Writer::new();
+        play::Cooldown::write(
+            &play::Cooldown {
+                group: "minecraft:ender_pearl".into(),
+                duration: 20,
+            },
+            &mut body,
+        );
+        let down = clientbound(
+            State::Play,
+            packet_ids::play::clientbound::COOLDOWN,
+            &body.data,
+        )
+        .unwrap()
+        .unwrap();
+        let mut want = Writer::new();
+        want.varint(993);
+        want.varint(20);
+        assert_eq!(down, want.data);
+        // A group the client has no item for is not sent.
+        let mut body = Writer::new();
+        play::Cooldown::write(
+            &play::Cooldown {
+                group: "minecraft:no_such_item".into(),
+                duration: 5,
+            },
+            &mut body,
+        );
+        assert!(
+            clientbound(
+                State::Play,
+                packet_ids::play::clientbound::COOLDOWN,
+                &body.data,
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 
     #[test]
