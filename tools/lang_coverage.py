@@ -447,6 +447,8 @@ def launcher_rows(directory: Path, codes: set[str], review: Path | None = None) 
     the entries no person checked. Its key set is the code's job (`i18n/tests.rs`)."""
     rows = []
     for path in sorted(directory.glob("*.json")):
+        if path.name == "en.json":
+            continue  # the English source catalog Crowdin translates from, not a language
         if codes and path.stem not in codes:
             continue
         lang = LangFile(path)
