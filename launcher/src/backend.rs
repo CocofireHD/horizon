@@ -3481,8 +3481,18 @@ pub fn eula_agreed(folder: &Path) -> bool {
     let mut continuing = false;
     let mut physical: Vec<char> = Vec::new();
     let mut entries: Vec<Vec<char>> = Vec::new();
+    let mut skip_lf = false;
     for &c in text.iter().chain(std::iter::once(&'\n')) {
-        if c == '\n' {
+        if skip_lf {
+            skip_lf = false;
+            if c == '\n' {
+                continue;
+            }
+        }
+        if c == '\r' {
+            skip_lf = true;
+        }
+        if c == '\n' || c == '\r' {
             // A comment physical line is dropped whole: like Java's reader, it never
             // continues onto the next line, so `# ...\\` cannot swallow the next entry.
             if !continuing
@@ -9518,6 +9528,14 @@ pub fn {f}("
             check(b"eula=tr\\\n u\\\n e\n"),
             "multi-segment continuation"
         );
+        // CRLF line endings: a continuation before CRLF still joins, and plain CRLF
+        // entries parse like LF ones.
+        assert!(
+            !check(b"other=x\\\r\neula:true\r\n"),
+            "CRLF continuation joins"
+        );
+        assert!(check(b"eula=true\r\n"), "CRLF entry");
+        assert!(check(b"# comment\\\r\neula=true\r\n"), "CRLF comment");
         // A bare key overrides with an empty value.
         assert!(!check(b"eula:true\neula\n"));
         assert!(check(b"eula\neula=true\n"));
