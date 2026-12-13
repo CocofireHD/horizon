@@ -421,11 +421,11 @@ mod tests {
         use crate::adapter::pinned_ids::entity_type as entity;
         use crate::entity_data::{Value, serializer};
         let session = Session::new(ServerVersion::V1_21_1);
-        // Arrow: colour at 11 in 1.21.1 lands at 12, in-ground flag synthesized at 10.
+        // Arrow: colour at 10 in 1.21.1 lands at 11, in-ground flag synthesized at 10.
         session.kinds.lock().unwrap().insert(1, entity::ARROW);
         let mut arrow = play::SetEntityData {
             id: 1,
-            values: vec![(11, serializer::INT, Value::Int(5))],
+            values: vec![(10, serializer::INT, Value::Int(5))],
         };
         entity_data(&session, &mut arrow);
         assert!(
@@ -433,7 +433,7 @@ mod tests {
                 .values
                 .contains(&(10, serializer::BOOLEAN, Value::Bool(false)))
         );
-        assert!(arrow.values.contains(&(12, serializer::INT, Value::Int(5))));
+        assert!(arrow.values.contains(&(11, serializer::INT, Value::Int(5))));
         // Squid: dark ticks at 16 in 1.21.1 land at 17, baby flag synthesized at 16.
         session.kinds.lock().unwrap().insert(2, entity::GLOW_SQUID);
         let mut squid = play::SetEntityData {
