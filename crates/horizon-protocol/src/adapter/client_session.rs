@@ -1738,6 +1738,21 @@ mod tests {
     use crate::buf::Codec;
 
     #[test]
+    fn a_1_21_1_container_close_window_id_200_reaches_the_pinned_server() {
+        use packet_ids::play::serverbound as sb;
+        let s = ClientSession::new(ServerVersion::V1_21_1);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        let old_id = (0..512)
+            .find(|&id| {
+                ServerVersion::V1_21_1.serverbound_id_up(State::Play, id)
+                    == Some(sb::CONTAINER_CLOSE)
+            })
+            .unwrap();
+        let (id, body) = s.serverbound(old_id, vec![200]).unwrap().unwrap();
+        assert_eq!(id, sb::CONTAINER_CLOSE);
+        assert_eq!(body, vec![0xc8, 0x01]);
+    }
+    #[test]
     fn an_older_clients_sign_update_reaches_26_3_with_the_side_after_the_lines() {
         let mut w = Writer::new();
         w.i64(0x1234);
