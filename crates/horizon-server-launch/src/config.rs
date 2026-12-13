@@ -1408,6 +1408,23 @@ fn set(doc: &mut toml_edit::DocumentMut, section: &str, key: &str, value: &toml:
     {
         properties.remove(untyped);
     }
+    // An inline section (`server = { port = 25565 }`) has no table to set into: expand
+    // it to a standard table first, so the write lands (and can be reported as copied).
+    if let Some(item) = doc.get_mut(section) {
+        let entries = item.as_inline_table().map(|inline| {
+            inline
+                .iter()
+                .map(|(k, v)| (k.to_owned(), v.clone()))
+                .collect::<Vec<_>>()
+        });
+        if let Some(entries) = entries {
+            let mut table = toml_edit::Table::new();
+            for (k, v) in entries {
+                table.insert(&k, toml_edit::Item::Value(v));
+            }
+            *item = toml_edit::Item::Table(table);
+        }
+    }
     let Some(table) = doc
         .entry(section)
         .or_insert_with(toml_edit::table)
@@ -2114,6 +2131,22 @@ words_file = \"../a.txt\"
             let text = format!("[world]\nname = \"{folder}\"\n");
             assert!(Config::parse(&text).is_err(), "{folder}");
         }
+    }
+
+    #[test]
+    fn an_inline_section_syncs_back_instead_of_reporting_unwritten() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-config-inline-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "server = { port = 25565 }\n").unwrap();
+        std::fs::write(dir.join(PROPERTIES), "server-port=25566\n").unwrap();
+        let copied = sync_back(&dir, &[("server-port".into(), "25565".into())]).unwrap();
+        assert_eq!(copied, ["server-port"]);
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().server.port, 25566, "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
