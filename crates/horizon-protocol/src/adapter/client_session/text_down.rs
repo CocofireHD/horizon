@@ -16,7 +16,7 @@ use horizon_core::nbt::{JavaString, Tag};
 /// A tag the rewrite leaves too deep for the writer (it would go out as "no tag") falls
 /// back per event: only its click events (which gain no depth) are converted, its hovers
 /// stay as they were; a tag still unwritable then is kept as it was.
-pub(super) fn component_down(tag: &mut Tag) {
+pub(crate) fn component_down(tag: &mut Tag) {
     let writable = |tag: &Tag| {
         horizon_core::nbt::write_network_into(
             tag,
