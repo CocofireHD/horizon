@@ -2272,22 +2272,24 @@ impl Goal for BruteVisit {
         MOVE
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        // `living_near` is nearest-first, as the behaviour's search is.
-        let mut found = None;
+        // `living_near` is nearest-first, as the behaviour's search is: the
+        // nearest visible mob of the kind within 8 blocks is the target, and
+        // the arrival gates below apply to it alone.
+        let mut nearest = None;
         for who in living_near(m, cx.w) {
             let Who::Mob(id) = who else { continue };
             let Some(seen) = cx.w.seen(id) else { continue };
-            let distance = m.distance_sqr(seen.position);
-            if seen.species == self.species
-                && distance > 2.0 * 2.0
-                && distance <= 8.0 * 8.0
-                && visible(m, cx.w, who)
+            if seen.species != self.species
+                || m.distance_sqr(seen.position) > 8.0 * 8.0
             {
-                found = Some((id, seen.position));
+                continue;
+            }
+            if visible(m, cx.w, who) {
+                nearest = Some((id, seen.position));
                 break;
             }
         }
-        let Some((id, at)) = found else {
+        let Some((id, at)) = nearest else {
             self.target = None;
             return false;
         };
@@ -2296,6 +2298,21 @@ impl Goal for BruteVisit {
             at.y.floor() as i32,
             at.z.floor() as i32,
         ];
+        // Already within 2 blocks, or within the path's arrival tolerance
+        // (block-Manhattan, as the pathfinder measures it): starting would
+        // accept a one-node path that goes nowhere and restart every tick.
+        let from = [
+            m.position.x.floor() as i32,
+            m.position.y.floor() as i32,
+            m.position.z.floor() as i32,
+        ];
+        let manhattan = (block[0] - from[0]).abs()
+            + (block[1] - from[1]).abs()
+            + (block[2] - from[2]).abs();
+        if m.distance_sqr(at) <= 2.0 * 2.0 || manhattan <= HOME_CLOSE_ENOUGH {
+            self.target = None;
+            return false;
+        }
         m.ai.pending_path = m.create_path_to(cx.w, block, HOME_CLOSE_ENOUGH);
         if m.ai.pending_path.is_none() {
             return false;
@@ -5061,7 +5078,53 @@ mod brute_home_tests {
             }),
             "vanilla data is missing"
         );
+        // Within the path's arrival tolerance (block-Manhattan 2) though past
+        // 2 blocks entity-to-entity: no visit starts (it could not advance).
+        let stub = [other(2, Species::Piglin, 5.99)];
+        assert!(
+            with_built_test_world(&stub, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(3.5, 0.0, 0.5), None);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = BruteVisit::new(Species::Piglin);
+                assert!(
+                    !goal.can_use(&mut m, &mut cx),
+                    "2.49 blocks away but inside the arrival tolerance"
+                );
+            }),
+            "vanilla data is missing"
+        );
+        // The nearest visible piglin is already close: it blocks the visit
+        // instead of the brute picking a farther piglin.
+        let blocked = [
+            other(2, Species::Piglin, 2.0),
+            other(3, Species::Piglin, 5.5),
+        ];
+        assert!(
+            with_built_test_world(&blocked, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = brute(Vec3::new(0.5, 0.0, 0.5), None);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = BruteVisit::new(Species::Piglin);
+                assert!(
+                    !goal.can_use(&mut m, &mut cx),
+                    "the nearest piglin is already within 2 blocks"
+                );
+            }),
+            "vanilla data is missing"
+        );
     }
+
 
     /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
     /// the home it walks back to. `PiglinAi.wasHurtBy` erases
