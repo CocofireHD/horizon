@@ -1232,6 +1232,48 @@ fn layout_then_ids(
     down(ids, state, id, payload)
 }
 
+fn registry_entry_text_down(version: ServerVersion, payload: &[u8]) -> Result<Vec<u8>> {
+    use horizon_core::nbt::{JavaString, Tag};
+    if !version
+        .ids()
+        .is_some_and(|ids| ids.quirks.components_before_1_21_5)
+    {
+        return Ok(payload.to_vec());
+    }
+    let mut data = configuration::RegistryData::read(&mut Reader::new(payload))?;
+    let keys: &[&str] = match data.registry.as_str() {
+        "minecraft:enchantment"
+        | "minecraft:trim_material"
+        | "minecraft:trim_pattern"
+        | "minecraft:instrument"
+        | "minecraft:jukebox_song" => &["description"],
+        "minecraft:painting_variant" => &["title", "author"],
+        _ => &[],
+    };
+    for entry in &mut data.entries {
+        let Some(Tag::Compound(compound)) = &mut entry.data else {
+            continue;
+        };
+        for key in keys {
+            if let Some(value) = compound.get_mut(&JavaString::from(*key)) {
+                *value = text_down::json_text(value);
+            }
+        }
+        if data.registry == "minecraft:chat_type" {
+            for side in ["chat", "narration"] {
+                if let Some(Tag::Compound(decoration)) = compound.get_mut(&JavaString::from(side))
+                    && let Some(style) = decoration.get_mut(&JavaString::from("style"))
+                {
+                    *style = text_down::json_text(style);
+                }
+            }
+        }
+    }
+    let mut w = Writer::new();
+    configuration::RegistryData::write(&data, &mut w);
+    Ok(w.data)
+}
+
 impl ClientSession {
     /// The client's own core pack offered, the registries its release lacks left out, its registries without
     /// the entries it lacks, and the ids into those renumbered (synced.rs, #15138). Environment attributes
@@ -1267,10 +1309,10 @@ impl ClientSession {
                 let payload = attributed.as_deref().unwrap_or(payload);
                 let renumbered = synced::registry_data(self.version, payload)?;
                 let mut guard = self.synced.lock().unwrap_or_else(|e| e.into_inner());
-                match renumbered {
+                let out = match renumbered {
                     Some((p, registry, m)) => {
                         Arc::make_mut(&mut guard).insert(registry, m);
-                        Some(p)
+                        p
                     }
                     // Nothing removed this time (sent again in a later configuration): the client numbers it
                     // as the server does, and a map from before is dropped.
@@ -1281,9 +1323,13 @@ impl ClientSession {
                                 Arc::make_mut(&mut guard).remove(&registry);
                             }
                         }
-                        attributed
+                        match attributed {
+                            Some(a) => a,
+                            None => payload.to_vec(),
+                        }
                     }
-                }
+                };
+                Some(registry_entry_text_down(self.version, &out)?)
             }
             (State::Configuration, cfg::UPDATE_TAGS) => {
                 let mut p = configuration::Clientbound::decode(id, payload)?;
@@ -1803,6 +1849,85 @@ mod tests {
     use super::*;
     use crate::buf::Codec;
 
+    #[test]
+    fn registry_entry_text_takes_the_json_form_for_a_1_21_4_client() {
+        use horizon_core::nbt::Tag;
+        let styled = Tag::compound([
+            ("text", Tag::String("x".into())),
+            (
+                "click_event",
+                Tag::compound([
+                    ("action", Tag::String("run_command".into())),
+                    ("command", Tag::String("/a".into())),
+                ]),
+            ),
+        ]);
+        let send = |version: ServerVersion, packet: configuration::RegistryData| {
+            let s = ClientSession::new(version);
+            s.writing
+                .store(to_u8(State::Configuration), Ordering::Release);
+            let body = configuration::Clientbound::RegistryData(packet).encode();
+            let out = s.clientbound(&body).unwrap().unwrap();
+            let mut r = Reader::new(&out);
+            r.varint().unwrap();
+            configuration::RegistryData::read(&mut r).unwrap()
+        };
+        let is_json_click = |value: &Tag| matches!(value, Tag::String(s) if s.to_string_lossy().contains("clickEvent"));
+        // trim_material: description becomes a JSON string for 1.21.4, stays for 1.21.5.
+        let trim = |description: Tag| configuration::RegistryData {
+            registry: "minecraft:trim_material".into(),
+            entries: vec![configuration::RegistryEntry {
+                data: Some(Tag::compound([("description", description)])),
+                id: "minecraft:iron".into(),
+            }],
+        };
+        let down = send(ServerVersion::V1_21_4, trim(styled.clone()));
+        assert!(is_json_click(
+            down.entries[0]
+                .data
+                .as_ref()
+                .unwrap()
+                .get("description")
+                .unwrap()
+        ));
+        let stays = send(ServerVersion::V1_21_5, trim(styled.clone()));
+        assert_eq!(
+            stays.entries[0].data.as_ref().unwrap().get("description"),
+            Some(&styled)
+        );
+        // painting_variant: title and author both convert.
+        let painting = configuration::RegistryData {
+            registry: "minecraft:painting_variant".into(),
+            entries: vec![configuration::RegistryEntry {
+                data: Some(Tag::compound([
+                    ("title", styled.clone()),
+                    ("author", styled.clone()),
+                ])),
+                id: "minecraft:kebab".into(),
+            }],
+        };
+        let down = send(ServerVersion::V1_21_4, painting);
+        let data = down.entries[0].data.as_ref().unwrap();
+        assert!(is_json_click(data.get("title").unwrap()));
+        assert!(is_json_click(data.get("author").unwrap()));
+        // chat_type: both decoration styles convert.
+        let deco = Tag::compound([("style", styled.clone())]);
+        let chat_type = configuration::RegistryData {
+            registry: "minecraft:chat_type".into(),
+            entries: vec![configuration::RegistryEntry {
+                data: Some(Tag::compound([("chat", deco.clone()), ("narration", deco)])),
+                id: "minecraft:chat".into(),
+            }],
+        };
+        let down = send(ServerVersion::V1_21_4, chat_type);
+        let data = down.entries[0].data.as_ref().unwrap();
+        assert!(is_json_click(
+            data.get("chat").unwrap().get("style").unwrap()
+        ));
+        assert!(is_json_click(
+            data.get("narration").unwrap().get("style").unwrap()
+        ));
+    }
     #[test]
     fn a_1_20_3_container_button_click_ids_widen_to_varints() {
         use packet_ids::play::serverbound as sb;
