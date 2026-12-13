@@ -3434,28 +3434,125 @@ pub fn server_command(tag: &str, folder: &Path) -> Result<Command, String> {
 }
 
 pub fn eula_agreed(folder: &Path) -> bool {
-    // Java properties, as the game reads it: ISO-8859-1 bytes, comments skipped,
-    // the last occurrence wins, `=`/`:`/whitespace separators, and `true` in any case.
+    // Java properties, as the game reads it (ISO-8859-1 bytes): logical lines joined
+    // over continuations, comments skipped, the last occurrence wins, keys and values
+    // unescaped, trailing value space kept. A malformed escape refuses the whole file,
+    // as the game's loader error does.
     let Ok(bytes) = fs::read(folder.join("eula.txt")) else {
         return false;
     };
-    let text: String = bytes.iter().map(|&b| char::from(b)).collect();
+    let text: Vec<char> = bytes.iter().map(|&b| char::from(b)).collect();
+    fn unescape(chars: &[char]) -> Option<String> {
+        let mut out = String::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            i += 1;
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            let next = *chars.get(i)?;
+            i += 1;
+            if next == 'u' {
+                if i + 4 > chars.len() {
+                    return None;
+                }
+                let mut value = 0u32;
+                for &h in &chars[i..i + 4] {
+                    value = value * 16 + h.to_digit(16)?;
+                }
+                i += 4;
+                out.push(char::from_u32(value)?);
+            } else {
+                out.push(match next {
+                    't' => '\t',
+                    'r' => '\r',
+                    'n' => '\n',
+                    'f' => '\u{c}',
+                    other => other,
+                });
+            }
+        }
+        Some(out)
+    }
     let mut agreed = false;
-    for line in text.lines() {
-        let line = line.trim_start();
-        if line.is_empty() || line.starts_with('#') || line.starts_with('!') {
+    let mut logical: Vec<char> = Vec::new();
+    let mut continuing = false;
+    let mut physical: Vec<char> = Vec::new();
+    let mut entries: Vec<Vec<char>> = Vec::new();
+    for &c in text.iter().chain(std::iter::once(&'\n')) {
+        if c == '\n' {
+            let trailing = physical.iter().rev().take_while(|&&b| b == '\\').count();
+            if trailing % 2 == 1 {
+                physical.pop();
+                logical.extend(physical.drain(..));
+                continuing = true;
+            } else {
+                if continuing {
+                    logical.extend(
+                        physical
+                            .iter()
+                            .skip_while(|c| matches!(c, ' ' | '\t' | '\u{c}')),
+                    );
+                } else {
+                    logical.extend(physical.drain(..));
+                }
+                entries.push(std::mem::take(&mut logical));
+                continuing = false;
+            }
+            physical.clear();
+        } else {
+            physical.push(c);
+        }
+    }
+    if continuing && !logical.is_empty() {
+        entries.push(logical);
+    }
+    for line in &entries {
+        let mut start = 0;
+        while start < line.len() && matches!(line[start], ' ' | '\t' | '\u{c}') {
+            start += 1;
+        }
+        if start >= line.len() || matches!(line[start], '#' | '!') {
             continue;
         }
-        let Some(sep) = line.find(|c: char| c == '=' || c == ':' || c.is_whitespace()) else {
-            continue;
+        let mut key_len = start;
+        let mut value_start = line.len();
+        let mut has_sep = false;
+        let mut preceding_backslash = false;
+        while key_len < line.len() {
+            let c = line[key_len];
+            if (c == '=' || c == ':') && !preceding_backslash {
+                value_start = key_len + 1;
+                has_sep = true;
+                break;
+            } else if matches!(c, ' ' | '\t' | '\u{c}') && !preceding_backslash {
+                value_start = key_len + 1;
+                break;
+            }
+            preceding_backslash = c == '\\' && !preceding_backslash;
+            key_len += 1;
+        }
+        while value_start < line.len() {
+            let c = line[value_start];
+            if !matches!(c, ' ' | '\t' | '\u{c}') {
+                if !has_sep && (c == '=' || c == ':') {
+                    has_sep = true;
+                } else {
+                    break;
+                }
+            }
+            value_start += 1;
+        }
+        let (Some(key), Some(value)) = (
+            unescape(&line[start..key_len]),
+            unescape(&line[value_start..]),
+        ) else {
+            return false;
         };
-        let (key, mut value) = line.split_at(sep);
-        value = value.trim_start();
-        if let Some(rest) = value.strip_prefix(['=', ':']) {
-            value = rest.trim_start();
-        }
-        if key.trim() == "eula" {
-            agreed = value.trim().eq_ignore_ascii_case("true");
+        if key == "eula" {
+            agreed = value.eq_ignore_ascii_case("true");
         }
     }
     agreed
@@ -9396,6 +9493,16 @@ pub fn {f}("
         assert!(!check(b"#eula=true\n"));
         assert!(!check(b"eula=yes\n"));
         assert!(!check(b"other=true\n"));
+        // A continued line joins: the eula on the next physical line is part of `other`.
+        assert!(!check(b"other=x\\\neula:true\n"));
+        // A bare key overrides with an empty value.
+        assert!(!check(b"eula:true\neula\n"));
+        assert!(check(b"eula\neula=true\n"));
+        // Escaped keys decode before comparing.
+        assert!(!check(b"eula:true\neul\\u0061=false\n"));
+        // Trailing space is part of the value.
+        assert!(!check(b"eula:true \n"));
+        assert!(check(b"eula:true\n"));
         // Latin-1 bytes the UTF-8 reader refused are fine here.
         assert!(check(b"eula=true\n# caf\xe9\n"));
         let _ = fs::remove_dir_all(&dir);
