@@ -989,9 +989,17 @@ pub fn free_port(from: u16, taken: &[u16]) -> u16 {
     } else {
         "0.0.0.0"
     };
+    free_port_by(from, taken, &|p| {
+        std::net::TcpListener::bind((bind, p)).is_ok()
+    })
+}
+
+/// The search `free_port` runs, with availability asked of `available` (so tests need
+/// no real sockets): from `from` to the top of the range, then from 1024.
+fn free_port_by(from: u16, taken: &[u16], available: &dyn Fn(u16) -> bool) -> u16 {
     (from..=u16::MAX)
         .chain(1024..from)
-        .find(|p| !taken.contains(p) && std::net::TcpListener::bind((bind, *p)).is_ok())
+        .find(|p| !taken.contains(p) && available(*p))
         .unwrap_or(from)
 }
 

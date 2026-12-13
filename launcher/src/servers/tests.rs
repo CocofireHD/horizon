@@ -10,15 +10,14 @@ fn scratch(name: &str) -> PathBuf {
 
 #[test]
 fn free_port_wraps_and_finds_65535() {
+    // Deterministic: availability is asked of the predicate, never of real sockets.
     // 65535 itself is searched (the range is inclusive): with 65534 taken the
-    // only candidate left is 65535.
-    assert_eq!(free_port(65534, &[65534]), 65535);
+    // only candidate the predicate offers is 65535.
+    assert_eq!(free_port_by(65534, &[65534], &|p| p == 65535), 65535);
     // With 65535 taken the search wraps to the unprivileged range, never 0.
-    let wrapped = free_port(65535, &[65535]);
-    assert!((1024..65535).contains(&wrapped), "{wrapped}");
+    assert_eq!(free_port_by(65535, &[65535], &|p| p == 1024), 1024);
     // A taken start moves up one.
-    let p = free_port(25565, &[25565]);
-    assert!(p > 25565, "{p}");
+    assert_eq!(free_port_by(25565, &[25565], &|p| p == 25566), 25566);
 }
 
 #[test]
