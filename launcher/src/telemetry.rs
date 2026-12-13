@@ -528,7 +528,29 @@ fn hide_server_addresses(text: &str) -> String {
 /// player's to read before sending, but its `Server` field and raw log
 /// lines are not theirs to leak by one copy click).
 pub fn scrub_crash_report(text: &str) -> String {
-    scrubber().scrub(&hide_server_addresses(text))
+    scrub_crash_report_with(text, &scrubber())
+}
+
+fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
+    // The report's own `Server:` connection field names the address
+    // plainly, with no address pattern around it to catch; mask it before
+    // anything else. The embedded log tail is then scrubbed as a bug
+    // report log is, hosts it names included.
+    let masked: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            match trimmed.strip_prefix("Server: ") {
+                Some(_) => {
+                    let indent = line.len() - trimmed.len();
+                    format!("{}Server: {SERVER}", &line[..indent])
+                }
+                None => line.to_owned(),
+            }
+        })
+        .collect();
+    let joined = masked.join("\n");
+    named_hosts_scrubber(&joined, scrubber).scrub(&hide_server_addresses(&joined))
 }
 
 /// A game log as a bug report carries it: without chat, the server addresses and everything
@@ -536,31 +558,37 @@ pub fn scrub_crash_report(text: &str) -> String {
 pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
     let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
     let joined = kept.join("\n");
-    // The addresses the log itself names (a Connecting or Joining line, a
-    // failed lookup) are private wherever they recur — a server's kick or
-    // transfer text repeats them without the lines that introduced them
-    // always surviving the report's tail. Harvest them as terms so the
-    // scrubber hides every mention, reasons kept.
+    named_hosts_scrubber(&joined, scrubber).scrub(&hide_server_addresses(&joined))
+}
+
+/// `scrubber` plus, as terms, the addresses `text` itself names (a
+/// Connecting or Joining line, a failed lookup): a server's kick or
+/// transfer text repeats them without the lines that introduced them
+/// always surviving the report's tail, so every later mention is hidden
+/// while the reason text stays readable.
+fn named_hosts_scrubber(text: &str, scrubber: &Scrubber) -> Scrubber {
     let mut scrubber = scrubber.clone();
     for (before, after) in ADDRESS_LINES {
         if after.is_empty() {
             continue;
         }
         let mut from = 0;
-        while let Some(at) = joined[from..].find(before) {
+        while let Some(at) = text[from..].find(before) {
             let start = from + at + before.len();
-            let line_end = joined[start..]
-                .find('\n')
-                .map_or(joined.len(), |i| start + i);
-            let end = joined[start..line_end]
+            let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+            let end = text[start..line_end]
                 .find(after)
                 .map_or(line_end, |i| start + i);
-            let host = joined[start..end].trim();
+            let host = text[start..end].trim();
             // A Joining line names host and port together; the bare host is
-            // what a later line repeats.
+            // what a later line repeats. A bare IPv6 address (`::1`) keeps
+            // its whole form: its last segment is not a port, and stripping
+            // it would register ":" and mangle every log separator.
             let host = match host.rsplit_once(':') {
                 Some((name, port))
-                    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
+                    if !port.is_empty()
+                        && port.bytes().all(|b| b.is_ascii_digit())
+                        && !name.contains(':') =>
                 {
                     name
                 }
@@ -572,7 +600,7 @@ pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
             from = end;
         }
     }
-    scrubber.scrub(&hide_server_addresses(&joined))
+    scrubber
 }
 
 /// The end of the game's log as a bug report would carry it: scrubbed, without chat.
@@ -803,6 +831,30 @@ mod tests {
 
     /// The lines the game writes when it joins a server, and a failed lookup, name the address
     /// as the player typed it: a host name no pattern of the scrubber finds.
+    #[test]
+    fn a_crash_report_masks_its_server_field_and_named_hosts() {
+        let report = "-- Connection --\nDetails:\n\tServer: my-private-smp.example.com:25565\n\
+            [10:00:00] [Server Connector #1/INFO]: Connecting to my-private-smp.example.com, 25565\n\
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by my-private-smp.example.com";
+        let scrubbed = scrub_crash_report_with(report, &Scrubber::bare());
+        assert!(scrubbed.contains("\tServer: <server>"), "{scrubbed}");
+        assert!(
+            !scrubbed.contains("my-private-smp.example.com"),
+            "{scrubbed}"
+        );
+    }
+
+    #[test]
+    fn an_ipv6_connecting_line_does_not_mangle_log_separators() {
+        let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to ::1, 25565\n\
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: no route";
+        assert_eq!(
+            report_log(log, &Scrubber::bare()),
+            "[10:00:00] [Server Connector #1/INFO]: Connecting to <server>, 25565\n\
+             [10:00:01] [Render thread/INFO]: Horizon: disconnected: no route"
+        );
+    }
+
     #[test]
     fn a_report_log_keeps_the_lines_but_not_the_server_names() {
         let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to my-private-smp.example.com, 25565\n\
