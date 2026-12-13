@@ -390,7 +390,8 @@ pub fn clientbound(
             | cb::SOUND_ENTITY
             | cb::RECIPE_BOOK_ADD
             | cb::PLACE_GHOST_RECIPE
-            | cb::COMMANDS,
+            | cb::COMMANDS
+            | cb::AWARD_STATS,
         ) => redecode(ids, id, payload)?,
         _ => return Ok(Some((id, before.or(normalized_text)))),
     };
@@ -2682,6 +2683,30 @@ mod tests {
             assert_eq!(e.event, event);
             assert_eq!(e.param, 1.5);
         }
+    }
+
+    #[test]
+    fn award_stats_take_the_pinned_ids_through_translate() {
+        let session = Session::new(ServerVersion::V1_21_11);
+        // 1.21.11 numbers: crafted emerald 899 (1013 pinned), custom bell_ring 70 (71).
+        let mut w = Writer::new();
+        w.varint(2);
+        for (kind, value, count) in [(1, 899, 3), (8, 70, 5)] {
+            w.varint(kind);
+            w.varint(value);
+            w.varint(count);
+        }
+        let (id, body) = clientbound(
+            &session,
+            State::Play,
+            packet_ids::play::clientbound::AWARD_STATS,
+            &w.data,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(id, packet_ids::play::clientbound::AWARD_STATS);
+        let stats = play::StatList::read(&mut Reader::new(&body.unwrap())).unwrap();
+        assert_eq!(stats, vec![(1, 1013, 3), (8, 71, 5)]);
     }
 
     #[test]
