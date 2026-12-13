@@ -501,5 +501,30 @@ class LauncherTests(unittest.TestCase):
         for locale, code in [("en_PT", "pt"), ("pt_BR", "pt-br"), ("fr_FR", "fr"), ("zu_ZA", "zu")]:
             with self.subTest(locale=locale):
                 self.assertEqual(crowdin_import.language(locale, table), code)
+    def test_a_launcher_translation_with_an_extra_hyphen_hole_is_not_written(self):
+        # The Rust catalog test reads {unused-hole} as a hole (hyphen included); the
+        # importer must drop the translation instead of writing a string the launcher
+        # tests will reject.
+        with tempfile.TemporaryDirectory() as tmp:
+            _, lang, review, export, approved = self.fixture(tmp)
+            write(export, "fr_FR.json", {"Hello {name}": "Bonjour {name} {unused-hole}"})
+            code, out, err = self.sync_launcher(lang, review, export, approved)
+            self.assertEqual(code, 0, err)
+            self.assertIn("Hello {name}", err)
+            french = json.loads((lang / "fr.json").read_text(encoding="utf-8"))
+            self.assertEqual(french["Hello {name}"], "Bonjour {name}")
+
+    def test_serbian_exports_do_not_collide_in_the_launcher(self):
+        # Crowdin exports both Serbian variants for every file; the launcher's one sr
+        # catalog is sr_sp's text, and sr_cs is skipped instead of failing the sync.
+        with tempfile.TemporaryDirectory() as tmp:
+            _, lang, review, export, approved = self.fixture(tmp)
+            write(lang, "sr.json", {"Settings": "Podešavanja"})
+            write(export, "sr_SP.json", {"Settings": "Podešavanja SP"})
+            write(export, "sr_CS.json", {"Settings": "Podešavanja CS"})
+            code, out, err = self.sync_launcher(lang, review, export, approved)
+            self.assertEqual(code, 0, err)
+            serbian = json.loads((lang / "sr.json").read_text(encoding="utf-8"))
+            self.assertEqual(serbian["Settings"], "Podešavanja SP")
 if __name__ == "__main__":
     unittest.main()

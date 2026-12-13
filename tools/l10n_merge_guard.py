@@ -53,7 +53,18 @@ SCOPES = {LANG: REVIEW, LAUNCHER_LANG: LAUNCHER_REVIEW}
 # A lang file stem (normalized: lower case, "_" as "-") whose approved export Crowdin
 # names differently, and the export names to try for it, in order. European Portuguese
 # is en_PT in the export; launcher pt is ambiguous next to pt-br, and sr next to sr_cs.
-APPROVED_ALIASES = {"pt-pt": ("en-pt",), "pt": ("pt-pt", "en-pt"), "sr": ("sr-sp",)}
+APPROVED_ALIASES = {
+    "pt-pt": ("en-pt",),
+    "pt": ("pt-pt", "en-pt"),
+    "sr": ("sr-sp",),
+    "no": ("no-no", "nb-no", "nb"),
+    "no-no": ("nb-no", "nb"),
+}
+# Export names that must never satisfy a bare stem by region: pt-br is its own catalog
+# (European Portuguese's sibling), sr-cs the Serbian variant the launcher does not carry
+# (LAUNCHER_EXCLUDED_EXPORTS in tools/crowdin_import.py). Another locale's approval is not
+# this locale's proofread text, however unique it is in this download.
+REGIONLESS_NEVER = {"pt": {"pt-br"}, "sr": {"sr-cs"}}
 
 
 def shown(path: str) -> str:
@@ -161,7 +172,8 @@ def unmarked(path: str, keys: list[str], head: str = "HEAD",
 def approved_file(approved: str, stem: str) -> Path | None:
     """The approved export holding `stem`'s language, or None. Crowdin names its files by
     locale (de_DE.json, en_PT.json), the lang files by Horizon codes (de_de, fr, pt-br):
-    match the normalized name, then an alias, then the one file for the language subtag."""
+    match the normalized name, then an alias, then the one regional export for a bare
+    language stem (fr_FR for fr) -- never another locale's export."""
     folder = Path(approved)
     if not folder.is_dir():
         return None
@@ -174,8 +186,13 @@ def approved_file(approved: str, stem: str) -> Path | None:
     for alias in APPROVED_ALIASES.get(want, ()):
         if alias in by_name:
             return by_name[alias]
-    matches = [item for name, item in by_name.items() if name.split("-")[0] == want.split("-")[0]]
-    return matches[0] if len(matches) == 1 else None
+    if "-" not in want:
+        never = REGIONLESS_NEVER.get(want, set())
+        matches = [item for name, item in by_name.items()
+                   if name.startswith(want + "-") and name not in never]
+        if len(matches) == 1:
+            return matches[0]
+    return None
 
 
 def unproven(path: str, keys: list[str], approved: str, head: str = "HEAD") -> list[str]:

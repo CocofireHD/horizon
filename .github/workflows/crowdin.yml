@@ -92,7 +92,7 @@ jobs:
           CROWDIN_PROJECT_ID: ${{ secrets.CROWDIN_PROJECT_ID }}
           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
       - name: Upload the launcher translations the repository already has (first run only)
-        if: github.event_name == 'workflow_dispatch' && inputs.upload_translations == true
+        if: github.event_name == 'workflow_dispatch' && (inputs.mode == 'both' || inputs.mode == 'upload') && inputs.upload_translations == true
         uses: crowdin/github-action@d651c77756acbe11a31d77a6fb79d8a239e1e05a # v3.6.0
         with:
           config: crowdin.yml

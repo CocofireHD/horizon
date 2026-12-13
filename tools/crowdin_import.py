@@ -239,6 +239,11 @@ LAUNCHER_LOCALES: dict[str, tuple[str, ...]] = {
     "zu": ("zu-ZA", "zu"),
 }
 
+# Crowdin exports every project language for every file, and the project has both Serbian
+# variants for the game's sr_cs/sr_sp. The launcher has one sr catalog (sr_sp's text), so
+# sr_cs exports are skipped for the launcher instead of colliding with sr_sp in inventory().
+LAUNCHER_EXCLUDED_EXPORTS = frozenset({"sr-cs"})
+
 GAME_ENGLISH = "en_us.json"
 LAUNCHER_ENGLISH = "en.json"
 LAUNCHER_LANG = ROOT / "launcher/lang"
@@ -394,12 +399,15 @@ def read_export(code: str, path: Path, wanted: set[str]) -> dict[str, str]:
     return {name: text for name, text in entries.items() if name in wanted}
 
 
-def inventory(folder: Path, table: dict[str, str]) -> dict[str, Path]:
+def inventory(folder: Path, table: dict[str, str],
+              excluded: frozenset[str] = frozenset()) -> dict[str, Path]:
     """The export files in `folder` by the game's code, or InventoryError when a file names no
     language the table knows or two files name the same one."""
     found: dict[str, Path] = {}
     unmapped, twice = [], []
     for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        if key(path.stem) in excluded:
+            continue  # a locale this scope does not carry (LAUNCHER_EXCLUDED_EXPORTS)
         code = language(path.stem, table)
         if code is None:
             unmapped.append(f"{folder.name}/{path.name}")
@@ -570,7 +578,9 @@ def sync(translations: Path, approved: Path, lang: Path = LANG, review: Path = R
     if english_file.problem:
         raise SystemExit(f"{lang / english_name}: {english_file.problem}")
     english = english_file.entries
-    exported, proofread = inventory(translations, table), inventory(approved, table)
+    excluded = LAUNCHER_EXCLUDED_EXPORTS if launcher else frozenset()
+    exported = inventory(translations, table, excluded)
+    proofread = inventory(approved, table, excluded)
     # Every file in both folders, a proofread one without a translations file included.
     wanted = set(english)
     exports = {code: read_export(code, path, wanted) for code, path in sorted(exported.items())}

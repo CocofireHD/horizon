@@ -240,5 +240,35 @@ class GuardTests(unittest.TestCase):
         code, out, _ = self.guard("--paths-only")
         self.assertEqual(code, 1)
         self.assertIn("en.json: not a language file or a review record", out)
+    def test_a_brazilian_approved_export_does_not_carry_european_portuguese(self):
+        """Another locale's approval is not this locale's proofread text."""
+        self.write(f"{LLANG}/en.json", '{\n  "Settings": "Settings"\n}\n')
+        self.write(f"{LLANG}/pt.json", '{\n  "Settings": "Definicoes"\n}\n')
+        self.write(f"{LREVIEW}/pt.json", '{\n  "Settings": "Definicoes"\n}\n')
+        self.base = self.commit("launcher pt base")
+        self.write(f"{LLANG}/pt.json", '{\n  "Settings": "Definicoes novas"\n}\n')
+        self.write(f"{LREVIEW}/pt.json", '{\n  "Settings": "Definicoes novas"\n}\n')
+        self.commit("a european portuguese string, marked by hand")
+        folder = self.root / "approved-pt-br"
+        folder.mkdir(exist_ok=True)
+        (folder / "pt_BR.json").write_text('{\n  "Settings": "Definicoes novas"\n}\n', encoding="utf-8")
+        code, out, _ = self.guard("--approved-launcher", str(folder))
+        self.assertEqual(code, 1)
+        self.assertIn("not in this run's approved export", out)
+
+    def test_an_nb_approved_export_carries_launcher_no(self):
+        """The importer accepts nb exports as Norwegian; the guard must find them too."""
+        self.write(f"{LLANG}/en.json", '{\n  "Settings": "Settings"\n}\n')
+        self.write(f"{LLANG}/no.json", '{\n  "Settings": "Innstillinger"\n}\n')
+        self.write(f"{LREVIEW}/no.json", '{\n  "Settings": "Innstillinger"\n}\n')
+        self.base = self.commit("launcher no base")
+        self.write(f"{LLANG}/no.json", '{\n  "Settings": "Innstillinger nye"\n}\n')
+        self.write(f"{LREVIEW}/no.json", '{\n  "Settings": "Innstillinger nye"\n}\n')
+        self.commit("a proofread norwegian string")
+        folder = self.root / "approved-nb"
+        folder.mkdir(exist_ok=True)
+        (folder / "nb_NO.json").write_text('{\n  "Settings": "Innstillinger nye"\n}\n', encoding="utf-8")
+        code, out, _ = self.guard("--approved-launcher", str(folder))
+        self.assertEqual(code, 0, out)
 if __name__ == "__main__":
     unittest.main()
