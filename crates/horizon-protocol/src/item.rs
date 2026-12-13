@@ -1834,6 +1834,38 @@ mod tests {
     }
 
     #[test]
+    fn repairable_down_write_keeps_only_direct_counterparts() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let old = ServerVersion::V1_21_11.ids().unwrap();
+        // Pinned 266 has no 1.21.11 counterpart (its stand-in is 794, 687 there):
+        // written down, it drops out instead of becoming a repair material.
+        let mut stored = Writer::new();
+        stored.varint(3); // two entries
+        stored.varint(266);
+        stored.varint(794);
+        let mut stack = Stack::new(1, 1);
+        stack
+            .added
+            .push((component::REPAIRABLE, Component::Raw(stored.data)));
+        let mut wire = Writer::new();
+        {
+            let _down = ids::renumbering(old, Way::Down);
+            Template::write(&stack, &mut wire);
+        }
+        let read = Template::read(&mut Reader::new(&wire.data)).unwrap();
+        let mut want = Writer::new();
+        want.varint(2); // one entry left
+        want.varint(687);
+        assert_eq!(
+            read.added,
+            vec![(component::REPAIRABLE, Component::Raw(want.data))]
+        );
+    }
+
+    #[test]
     fn an_item_the_older_side_lacks_goes_as_no_stack_not_as_minus_one() {
         use crate::adapter::{ServerVersion, ids::Way};
         let old = ServerVersion::V1_21_5.ids().unwrap();

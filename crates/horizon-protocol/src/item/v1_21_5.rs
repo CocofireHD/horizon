@@ -44,10 +44,18 @@ pub(super) fn renumber_item_holder_set(r: &mut Reader) -> Result<Vec<u8>> {
                 return Err(Error::new("holder set past the end"));
             }
             let items: Vec<i32> = (0..n)
-                .map(|_| r.varint().map(ids::item))
+                .map(|_| {
+                    r.varint().map(|item| match ids::active() {
+                        // Down keeps only direct counterparts: a stand-in would
+                        // read as a repair material the pinned set does not name
+                        // (recipe ingredients drop substitutes for the same reason).
+                        Some((ids, ids::Way::Down)) => ids.item.down(item),
+                        _ => Some(ids::item(item)).filter(|&mapped| mapped >= 0),
+                    })
+                })
                 .collect::<Result<Vec<_>>>()?
                 .into_iter()
-                .filter(|&item| item >= 0)
+                .flatten()
                 .collect();
             w.varint(items.len() as i32 + 1);
             for item in items {
