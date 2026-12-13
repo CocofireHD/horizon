@@ -109,7 +109,8 @@ fn explode(payload: &[u8]) -> Result<Vec<u8>> {
     let mut body = payload.to_vec();
     body.push(1);
     let mut e = super::read_in_client_ids(|| play::Explode::read(&mut Reader::new(&body)))?;
-    // The particle and sound were read back as pinned ids; the client reads its own.
+    // The particle and sound were read back as pinned ids; the client reads its own. Unmapped
+    // ids keep the pinned ones here: in production `world::explode` drops/silences those first.
     if let Some(ids) = super::CLIENT_IDS.get() {
         let _ = super::explode_renumber(ids, &mut e.particle, &mut e.sound);
     }

@@ -1532,22 +1532,6 @@ fn down(ids: &'static Ids, state: State, id: i32, payload: &[u8]) -> Result<Sent
 
 /// The plain registry ids in a decoded play packet, renumbered for the older client: `None` when it names
 /// something the client has nothing to show for.
-/// An explode packet's particle and sound in the older client's ids: the
-/// particle through `world::particle_down` (its stand-ins included), the
-/// sound through its substitutes. `None` when the client has nothing to
-/// show for one of them.
-pub(super) fn explode_renumber(
-    ids: &Ids,
-    particle: &mut crate::entity_data::Particle,
-    sound: &mut (i32, Option<(String, Option<f32>)>),
-) -> Option<()> {
-    *particle = world::particle_down(ids, particle)?;
-    if sound.1.is_none() {
-        sound.0 = down_or_substitute(ids.sound_event, ids.substitutes.sound_event, sound.0)?;
-    }
-    Some(())
-}
-
 fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
     let sound = |sound: &mut (i32, Option<(String, Option<f32>)>)| match sound.1 {
         // An inline sound is named, not numbered.
@@ -1621,13 +1605,6 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             s.source = sound_source_down(ids, s.source);
             sound(&mut s.sound)
         }
-        play::Clientbound::Explode(e) => {
-            explode_renumber(ids, &mut e.particle, &mut e.sound)?;
-            for b in &mut e.block_particles {
-                b.particle = world::particle_down(ids, &b.particle)?;
-            }
-            Some(())
-        }
         play::Clientbound::StopSound(s) => {
             s.source = s.source.map(|source| sound_source_down(ids, source));
             Some(())
@@ -1676,6 +1653,23 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
         // Item stacks and recipe displays: their writers renumber items and components (encode_down).
         _ => Some(()),
     }
+}
+
+/// An explode packet's particle and sound in the older client's ids: the
+/// particle through `world::particle_down` (its stand-ins included), the
+/// sound through its substitutes. `None` when the client has nothing to
+/// show for one of them. `world::explode` handles EXPLODE in `down()`
+/// before `renumber()` is reached; the step rewrites use this directly.
+pub(super) fn explode_renumber(
+    ids: &Ids,
+    particle: &mut crate::entity_data::Particle,
+    sound: &mut (i32, Option<(String, Option<f32>)>),
+) -> Option<()> {
+    *particle = world::particle_down(ids, particle)?;
+    if sound.1.is_none() {
+        sound.0 = down_or_substitute(ids.sound_event, ids.substitutes.sound_event, sound.0)?;
+    }
+    Some(())
 }
 
 /// The `SoundSource` the client has: `ui` (10) came with 1.21.6, so `FriendlyByteBuf.readEnum(SoundSource.class)`
