@@ -250,6 +250,30 @@ pub(super) fn saddle_slot(payload: &[u8]) -> Option<(i32, bool)> {
     Some((equipment.id, saddle.is_some()))
 }
 
+/// The index of a pig's or strider's saddle boolean up to 1.21.4 (`None` for other kinds).
+pub(super) fn saddle_bool_index(kind: Option<i32>) -> Option<u8> {
+    use crate::adapter::pinned_ids::entity_type as e;
+    match kind {
+        Some(e::PIG) => Some(17),
+        Some(e::STRIDER) => Some(19),
+        _ => None,
+    }
+}
+
+/// The entity data that sets a pig's or strider's saddle boolean, in the client's numbering.
+pub(super) fn saddle_bool_data(
+    ids: &'static Ids,
+    entity: i32,
+    index: u8,
+    saddled: bool,
+) -> Vec<u8> {
+    let data = play::Clientbound::SetEntityData(play::SetEntityData {
+        id: entity,
+        values: vec![(index, serializer::BOOLEAN, Value::Bool(saddled))],
+    });
+    super::encode_down(ids, &data)
+}
+
 /// The entity data that sets a horse's flags byte (index 17) to `flags`, in the client's numbering.
 pub(super) fn horse_flags_data(ids: &'static Ids, entity: i32, flags: i8) -> Vec<u8> {
     let data = play::Clientbound::SetEntityData(play::SetEntityData {

@@ -681,6 +681,29 @@ impl ClientSession {
                 return Ok((self.clientbound_in(state, body)?, vec![w.data]));
             }
         }
+        // Up to 1.21.4 a pig's and a strider's saddle is a boolean entity-data entry, not a slot: set it
+        // from the equipment packet's saddle slot, whose entry those clients never read.
+        if id == cb::SET_EQUIPMENT
+            && self.version.at_most(ServerVersion::V1_21_4)
+            && let Some(ids) = self.version.ids()
+            && let Some(mapped) = self.version.clientbound_id_down(state, cb::SET_ENTITY_DATA)
+            && let Ok(entity) = Reader::new(payload).varint()
+        {
+            let kind = self
+                .entities
+                .lock()
+                .unwrap()
+                .get(&entity)
+                .map(|&(kind, _)| kind);
+            if let Some(index) = step_1_21_4::saddle_bool_index(kind)
+                && let Some((_, saddled)) = step_1_21_4::saddle_slot(payload)
+            {
+                let mut w = Writer::new();
+                w.varint(mapped);
+                w.bytes(&step_1_21_4::saddle_bool_data(ids, entity, index, saddled));
+                return Ok((self.clientbound_in(state, body)?, vec![w.data]));
+            }
+        }
         Ok((self.clientbound_in(state, body)?, Vec::new()))
     }
 
@@ -1778,6 +1801,48 @@ mod tests {
     use super::*;
     use crate::buf::Codec;
 
+    #[test]
+    fn a_pigs_saddle_slot_becomes_its_boolean_for_a_1_21_4_client() {
+        use crate::entity_data::{Value, serializer};
+        let s = ClientSession::new(ServerVersion::V1_21_4);
+        s.writing.store(to_u8(State::Play), Ordering::Release);
+        for (kind, index, saddled) in [
+            (crate::adapter::pinned_ids::entity_type::PIG, 17u8, true),
+            (
+                crate::adapter::pinned_ids::entity_type::STRIDER,
+                19u8,
+                false,
+            ),
+        ] {
+            let add = play::Clientbound::AddEntity(play::AddEntity {
+                id: 42,
+                uuid: 7,
+                kind,
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                pitch: 0,
+                yaw: 0,
+                head_yaw: 0,
+                data: 0,
+            });
+            s.clientbound(&add.encode()).unwrap();
+            let equipment = play::Clientbound::SetEquipment(play::SetEquipment {
+                id: 42,
+                slots: vec![(7, saddled.then(|| crate::item::Stack::new(1, 1)))],
+            });
+            let sent = s.clientbound_all(&equipment.encode()).unwrap();
+            let extra = sent.last().unwrap();
+            let mut r = Reader::new(extra);
+            r.varint().unwrap();
+            let data = play::SetEntityData::read(&mut r).unwrap();
+            assert_eq!(data.id, 42);
+            assert_eq!(
+                data.values,
+                [(index, serializer::BOOLEAN, Value::Bool(saddled))],
+                "kind {kind}"
+            );
+        }
+    }
     #[test]
     fn a_1_20_3_container_button_click_ids_widen_to_varints() {
         use packet_ids::play::serverbound as sb;
