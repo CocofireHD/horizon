@@ -103,7 +103,18 @@ impl Game<'_> {
                     .filter(|e| matches!(e, horizon_client::containers::BlockEntity::Sign(_)))
                     .ok_or("no sign there")?;
                 self.world.block_entities.get_or_insert_with(key, || entity);
-                self.open_sign_editor(key, words.get(4) != Some(&"back"));
+                let front = words.get(4) != Some(&"back");
+                if self.remote.is_some() {
+                    // Ask the server to open the editor, as a click would:
+                    // it reserves the sign for this player and answers with
+                    // OpenSignEditor, which the update on close is checked
+                    // against. (The side is the one the player faces.)
+                    self.remote_click_block([key.0, key.1, key.2]);
+                } else {
+                    // The window's own world: reserve the editor here, as
+                    // `SignBlock.openTextEdit` does, so the close saves.
+                    self.open_text_edit(key, front);
+                }
                 Ok(Some(json!({ "ok": true })))
             }
             other => Err(format!("unknown render command {other}").into()),
