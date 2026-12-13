@@ -591,7 +591,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_1_21_4_sign_lines_and_custom_name_become_components() {
         use horizon_core::nbt::{JavaString, Tag};
         let mut tag = Tag::compound([
@@ -764,7 +763,12 @@ mod tests {
         ] {
             let mut actual = old.clone();
             upgrade_block_entity(&Session::new(version), 19, &mut actual);
-            assert_eq!(actual, old, "{version:?}");
+            // 1.20.6-1.21.4: the banner's CustomName JSON string becomes its component.
+            let mut expected = old.clone();
+            if version != ServerVersion::Current {
+                d::set(&mut expected, "CustomName", d::string("QA Banner"));
+            }
+            assert_eq!(actual, expected, "{version:?}");
         }
         for &version in block_entity_versions() {
             for original in [Tag::End, d::string("opaque non-compound")] {
