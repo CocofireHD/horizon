@@ -558,12 +558,40 @@ fn read_value(kind: i32, r: &mut Reader) -> Result<Option<Value>> {
 /// with no JSON form goes as an empty component.
 fn write_component(t: &Tag, w: &mut Writer) {
     if ids::quirks_written().components_as_json {
-        let json = horizon_core::json_nbt::tag_to_json(t)
-            .map(|v| v.to_string())
-            .unwrap_or_else(|_| "\"\"".to_string());
-        w.string(&json);
+        let json = horizon_core::json_nbt::tag_to_json(t).map(|mut v| {
+            style_flags_to_bools(&mut v);
+            v.to_string()
+        });
+        w.string(&json.unwrap_or_else(|_| "\"\"".to_string()));
     } else {
         w.nbt(t);
+    }
+}
+
+/// The legacy component decoder reads style flags only from JSON booleans
+/// (a numeric `1` is false there), while `tag_to_json` renders NBT bytes as
+/// numbers: restate the flags as booleans, recursively (nested components
+/// included), leaving other numeric fields alone.
+fn style_flags_to_bools(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                if matches!(
+                    key.as_str(),
+                    "bold" | "italic" | "underlined" | "strikethrough" | "obfuscated"
+                ) && let Some(n) = v.as_f64()
+                {
+                    *v = serde_json::Value::Bool(n != 0.0);
+                }
+                style_flags_to_bools(v);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                style_flags_to_bools(item);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1040,7 +1068,17 @@ mod tests {
             ids::{self, Way},
         };
         let old = ServerVersion::V1_20_2.ids().unwrap();
-        let tag = Tag::compound([("text", Tag::String("hi".into()))]);
+        let tag = Tag::compound([
+            ("text", Tag::String("hi".into())),
+            ("bold", Tag::Byte(1)),
+            (
+                "extra",
+                Tag::List(vec![Tag::compound([
+                    ("text", Tag::String("x".into())),
+                    ("italic", Tag::Byte(1)),
+                ])]),
+            ),
+        ]);
         let mut w = Writer::new();
         {
             let _down = ids::renumbering(old, Way::Down);
@@ -1049,11 +1087,12 @@ mod tests {
         let mut r = Reader::new(&w.data);
         let text = r.string(32767).unwrap();
         assert!(text.contains("\"text\":\"hi\""), "{text}");
+        assert!(text.contains("\"bold\":true"), "{text}");
+        assert!(text.contains("\"italic\":true"), "{text}");
         assert_eq!(r.remaining(), 0);
         let _up = ids::renumbering(old, Way::Up);
         let back = read_value(serializer::COMPONENT, &mut Reader::new(&w.data)).unwrap();
-        // The legacy parser normalizes a lone-text component to its bare string.
-        assert_eq!(back, Some(Value::Text(Tag::String("hi".into()))));
+        assert_eq!(back, Some(Value::Text(tag)));
     }
 
     #[test]
