@@ -646,6 +646,7 @@ mod tests {
         assert_eq!(pinned_tag, before);
     }
 
+    #[test]
     fn legacy_block_entity_updates_match_vanilla_forward_datafixes() {
         use horizon_world::datafix::dynamic as d;
         for &version in block_entity_versions() {
