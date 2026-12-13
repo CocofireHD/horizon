@@ -49,7 +49,7 @@ pub fn names(homes: &[&Path]) -> Vec<String> {
     {
         names.push(user);
     }
-    names.retain(|n| n.chars().count() >= 3);
+    names.retain(|n| !n.is_empty());
     names.sort_by_key(|n| std::cmp::Reverse(n.len()));
     names.dedup();
     names
@@ -77,7 +77,10 @@ pub fn private(text: &str, home: Option<&Path>, names: &[String]) -> String {
 fn replace_word(text: &str, word: &str, with: &str) -> String {
     let lower = text.to_lowercase();
     let find = word.to_lowercase();
-    if find.is_empty() || lower.len() != text.len() {
+    if find.is_empty() {
+        return text.to_owned();
+    }
+    if lower.len() != text.len() {
         // A case change that moves bytes (rare scripts): exact matches only.
         return text.replace(word, with);
     }

@@ -2,6 +2,14 @@ use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 
 #[test]
+fn short_names_are_scrubbed_and_empty_ones_do_not_corrupt() {
+    assert_eq!(
+        private("Al went in", None, &["Al".to_string(), String::new()]),
+        "<player> went in"
+    );
+}
+
+#[test]
 fn search_matches_every_word_in_any_case() {
     assert!(matches(
         "[12:00:01] [Render thread/WARN]: Missing texture",
