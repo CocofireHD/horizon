@@ -10,8 +10,9 @@ fn scratch(name: &str) -> PathBuf {
 
 #[test]
 fn free_port_wraps_and_finds_65535() {
-    // 65535 itself is searched (the range is inclusive).
-    assert_eq!(free_port(65535, &[]), 65535);
+    // 65535 itself is searched (the range is inclusive): with 65534 taken the
+    // only candidate left is 65535.
+    assert_eq!(free_port(65534, &[65534]), 65535);
     // With 65535 taken the search wraps to the unprivileged range, never 0.
     let wrapped = free_port(65535, &[65535]);
     assert!((1024..65535).contains(&wrapped), "{wrapped}");

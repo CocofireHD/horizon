@@ -883,7 +883,7 @@ impl Problem {
                 ),
                 fix: Some(Fix::UsePort(free_port(
                     port.checked_add(1).unwrap_or(1024),
-                    &[],
+                    &ports_taken(),
                 ))),
             };
         }
