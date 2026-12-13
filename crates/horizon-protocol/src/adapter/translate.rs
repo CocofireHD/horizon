@@ -3120,6 +3120,18 @@ mod legacy_registry_tests {
         assert_eq!(paintings.entries[29].id, "minecraft:donkey_kong");
         let (id, body) = session.next_incoming().unwrap();
         assert_eq!(id, registry);
+        let cats = configuration::RegistryData::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(cats.registry, "minecraft:cat_variant");
+        assert_eq!(cats.entries.len(), 11);
+        assert_eq!(cats.entries[0].id, "minecraft:tabby");
+        let (id, body) = session.next_incoming().unwrap();
+        assert_eq!(id, registry);
+        let frogs = configuration::RegistryData::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(frogs.registry, "minecraft:frog_variant");
+        assert_eq!(frogs.entries.len(), 3);
+        assert_eq!(frogs.entries[0].id, "minecraft:temperate");
+        let (id, body) = session.next_incoming().unwrap();
+        assert_eq!(id, registry);
         let instruments = configuration::RegistryData::read(&mut Reader::new(&body)).unwrap();
         assert_eq!(instruments.registry, "minecraft:instrument");
         assert_eq!(instruments.entries.len(), 8);
