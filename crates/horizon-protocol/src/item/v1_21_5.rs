@@ -270,6 +270,36 @@ mod tests {
     }
 
     #[test]
+    fn mob_visibility_down_takes_the_clients_entity_ids() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let _down = ids::renumbering(ServerVersion::V26_2.ids().unwrap(), Way::Down);
+        // Holder [zombie 154 pinned] + visibility 0.5 -> [151] for the 26.2 client.
+        let mut stored = Writer::new();
+        stored.varint(2);
+        stored.varint(154);
+        stored.f32(0.5);
+        let down =
+            typed_entity_down(component::MOB_VISIBILITY, &mut Reader::new(&stored.data)).unwrap();
+        let mut want = Writer::new();
+        want.varint(2);
+        want.varint(151);
+        want.f32(0.5);
+        assert_eq!(down, want.data);
+        // Tag form passes through.
+        let mut tagged = Writer::new();
+        tagged.varint(0);
+        tagged.string("minecraft:bypasses_armor");
+        tagged.f32(0.25);
+        assert_eq!(
+            typed_entity_down(component::MOB_VISIBILITY, &mut Reader::new(&tagged.data)).unwrap(),
+            tagged.data
+        );
+    }
+
+    #[test]
     fn a_shield_bypass_is_a_bare_tag_for_1_21_8_and_a_holder_set_in_the_pinned_layout() {
         // BlocksAttacks of a shield: 0.25 s, cooldown scale 1.0, no damage reductions, item damage
         // 1.0 / 0.0 / 1.0, bypassedBy #minecraft:bypasses_shield (a named HolderSet: 0, then the tag),
