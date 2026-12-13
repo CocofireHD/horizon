@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import lzma
 import os
 import shutil
 import sys
@@ -18,6 +19,19 @@ from tests.test_ci_concurrency import yaml
 from tests.symlinks import symlink_or_skip
 
 COMMIT = "c" * 40
+
+
+def tar_members(archive: bytes) -> list[tuple]:
+    """An xz-compressed tar's members with everything but their mode: name, type, size, times, owners, contents."""
+    with tarfile.open(fileobj=io.BytesIO(lzma.decompress(archive))) as tar:
+        return [(m.name, m.type, m.size, m.mtime, m.uid, m.gid, m.uname, m.gname,
+                 tar.extractfile(m).read() if m.isfile() else None) for m in tar.getmembers()]
+
+
+# Packing the Linux fixture (`SdkAssetTests.out`) runs a process pool, and Python can't start one on Windows while
+# `sys.platform` says "linux" (it takes the POSIX spawn path). The fixture's `.so` names and Linux target triple are
+# also only what the tool expects on Linux. CI runs these on Linux, where the fixture is native.
+packs_the_linux_fixture = unittest.skipUnless(sys.platform.startswith("linux"), "packs the Linux fixture")
 
 
 def write_build_data(root: Path, identity: dict | None = None, commit: str = COMMIT) -> None:
@@ -41,6 +55,32 @@ def write_build_data(root: Path, identity: dict | None = None, commit: str = COM
 
 
 class StageToolTests(unittest.TestCase):
+    def test_tracked_blobs_drains_tar_padding_before_waiting_for_git(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive_path = root / "fixture.tar"
+            content = b"tracked file contents"
+            with tarfile.open(archive_path, "w") as archive:
+                member = tarfile.TarInfo("tracked.txt")
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            with archive_path.open("ab") as archive:
+                # Use more padding than a pipe can buffer, so the writer needs the reader to finish.
+                archive.write(bytes(2 * 1024 * 1024))
+
+            pipe_archive = (
+                "from pathlib import Path; import sys; "
+                "sys.stdout.buffer.write(Path(sys.argv[1]).read_bytes())"
+            )
+            real_popen = subprocess.Popen
+
+            def archive_process(_command, **kwargs):
+                return real_popen([sys.executable, "-c", pipe_archive, str(archive_path)],
+                                  stderr=subprocess.DEVNULL, **kwargs)
+
+            with patch.object(prebuilt_game.subprocess, "Popen", side_effect=archive_process):
+                self.assertEqual(list(prebuilt_game.tracked_blobs(root, COMMIT)), [("tracked.txt", content)])
+
     def test_prebuilt_tool_stages_fresh_tracked_copy_without_cargo(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -244,6 +284,13 @@ class SdkAssetTests(unittest.TestCase):
     API = ["deps/libmod_api-1.rmeta", "deps/libmod_points-1.rmeta", "host/libserde_derive.so"]
     ENGINE = ["deps/libhorizon_client-1.rmeta", "native/libwindows.a"]
 
+    def setUp(self):
+        # The fixture is a Linux build (`out`), so its executable has no ".exe" on whatever OS the tests run:
+        # `EXECUTABLE` is set when the tool is imported, which the `sys.platform` patches below come after.
+        patcher = patch.object(prebuilt_game, "EXECUTABLE", "horizon-client")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def out(self, root: Path, mtime: int) -> Path:
         out = root / "prebuilt"
         for name in self.RUNTIME + self.API + self.ENGINE + [prebuilt_game.NATIVE_MODS_TEMPLATE]:
@@ -260,11 +307,14 @@ class SdkAssetTests(unittest.TestCase):
 
     def pack(self, out: Path, dist: Path) -> None:
         def run(command, **kwargs):
-            self.assertEqual(command[-3:], ["surface", str(prebuilt_game.ROOT), str(dist / "surface.json")])
+            self.assertEqual(command[-5:], ["surface", str(prebuilt_game.ROOT), str(dist / "surface.json"),
+                                            "--calls", str(dist / "calls.json")])
             (dist / "surface.json").write_text('{"hash": "ab"}')
+            (dist / "calls.json").write_text('{"schema": 1}')
         with patch.object(prebuilt_game, "head", return_value=COMMIT), patch.object(prebuilt_game, "run", side_effect=run):
             prebuilt_game.pack(out, dist, stage_tool=Path("horizon-stage"))
 
+    @packs_the_linux_fixture
     def test_pack_writes_three_archives_that_split_the_package_and_the_same_every_run(self):
         import lzma
         import tarfile
@@ -277,9 +327,10 @@ class SdkAssetTests(unittest.TestCase):
                 with patch.object(sys, "platform", "linux"):
                     self.pack(out, dist)
                 names = sorted(path.name for path in dist.iterdir())
-                self.assertEqual(names, ["api-x86_64-unknown-linux-gnu-server.tar.xz", "build-data.tar.xz",
-                                         "engine-x86_64-unknown-linux-gnu-server.tar.xz",
-                                         "runtime-x86_64-unknown-linux-gnu-server.tar.xz", "surface.json"])
+                self.assertEqual(names, sorted(["api-x86_64-unknown-linux-gnu-server.tar.xz", "build-data.tar.xz",
+                                                "engine-x86_64-unknown-linux-gnu-server.tar.xz",
+                                                "runtime-x86_64-unknown-linux-gnu-server.tar.xz", "surface.json",
+                                                "calls.json"]))
                 with tarfile.open(dist / "build-data.tar.xz") as tar:
                     self.assertEqual(tar.getnames(), [".", "./functions.json", "./internals.json", "./loops.json",
                                                       "./points.json"])
@@ -300,6 +351,7 @@ class SdkAssetTests(unittest.TestCase):
                 archives.append([(dist / name).read_bytes() for name in names])
         self.assertEqual(archives[0], archives[1])
 
+    @packs_the_linux_fixture
     def test_parallel_pack_matches_serial_with_spawn(self):
         import multiprocessing
         from concurrent.futures import ProcessPoolExecutor
@@ -318,6 +370,7 @@ class SdkAssetTests(unittest.TestCase):
             for archive in serial.iterdir():
                 self.assertEqual(archive.read_bytes(), (parallel / archive.name).read_bytes(), archive.name)
 
+    @packs_the_linux_fixture
     def test_worker_failure_names_archive_and_stops_surface_export(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -389,6 +442,7 @@ class SdkAssetTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "horizon-mod-wasm"):
             prebuilt_game.slices(metadata, copied, ["bin/horizon-client"])
 
+    @packs_the_linux_fixture
     def test_gather_takes_every_legs_archives_once_and_one_build_data_that_all_copies_match(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(sys, "platform", "linux"):
             root = Path(directory)
@@ -402,7 +456,7 @@ class SdkAssetTests(unittest.TestCase):
             prebuilt_game.gather(legs, root / "dist")
             self.assertEqual(sorted(path.name for path in (root / "dist").iterdir()), sorted(
                 [f"{kind}-x86_64-unknown-linux-gnu{suffix}.tar.xz" for kind in ("api", "engine", "runtime")
-                 for suffix in ("", "-server")] + ["build-data.tar.xz", "surface.json"]))
+                 for suffix in ("", "-server")] + ["build-data.tar.xz", "surface.json", "calls.json"]))
 
             def refused(why, change):
                 broken = root / "broken"
@@ -424,6 +478,7 @@ class SdkAssetTests(unittest.TestCase):
                 prebuilt_game.tar_xz(folder, prebuilt_game.tree(folder), leg / archive)
 
             refused("surface.json differs", lambda leg: (leg / "surface.json").write_text('{"hash": "cd"}'))
+            refused("calls.json differs", lambda leg: (leg / "calls.json").write_text('{"schema": 2}'))
             refused("points.json differ",
                     lambda leg: repack(leg, "build-data.tar.xz", prebuilt_game.POINTS, "{}"))
             # The package's own copy, in the api slice, is checked too.
@@ -462,22 +517,32 @@ class SdkAssetTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             out = self.out(root, 1000)
-            with patch.object(prebuilt_game, "head", return_value="d" * 40), \
+            with patch.object(prebuilt_game, "head", return_value="d" * 40), patch.object(sys, "platform", "linux"), \
                     self.assertRaisesRegex(SystemExit, "not this source's package"):
                 prebuilt_game.pack(out, root / "dist")
             self.assertFalse((root / "dist").exists())
 
     def test_the_rust_reader_fixture_is_what_pack_writes(self):
-        # crates/horizon-mod-package/src/sdk/fixture.tar.xz is unpacked by the Rust reader's test: the two agree.
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "deps").mkdir()
-            (root / "deps/a.rmeta").write_text("metadata")
-            for path in (root / "deps", root / "deps/a.rmeta"):
-                os.utime(path, (0, 0))
-            prebuilt_game.tar_xz(root, prebuilt_game.tree(root), root / "fixture.tar.xz")
-            fixture = prebuilt_game.ROOT / "crates/horizon-mod-package/src/sdk/fixture.tar.xz"
-            self.assertEqual((root / "fixture.tar.xz").read_bytes(), fixture.read_bytes())
+        # crates/horizon-mod-package/src/sdk/fixture.tar.xz is unpacked by the Rust reader's test: the two agree,
+        # whatever the umask (0002, 0022 and 0027 give these modes).
+        for folder_mode, file_mode in ((0o775, 0o664), (0o755, 0o644), (0o750, 0o640)):
+            with self.subTest(folder=oct(folder_mode)), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "deps").mkdir()
+                (root / "deps/a.rmeta").write_text("metadata")
+                for path, mode in ((root, folder_mode), (root / "deps", folder_mode), (root / "deps/a.rmeta", file_mode)):
+                    os.chmod(path, mode)
+                for path in (root / "deps", root / "deps/a.rmeta"):
+                    os.utime(path, (0, 0))
+                prebuilt_game.tar_xz(root, prebuilt_game.tree(root), root / "fixture.tar.xz")
+                fixture = prebuilt_game.ROOT / "crates/horizon-mod-package/src/sdk/fixture.tar.xz"
+                written = (root / "fixture.tar.xz").read_bytes()
+                if os.name == "nt":
+                    # Windows has no POSIX modes (a folder stats as 0o777, a file as 0o666) and the archive keeps the
+                    # folder's own, so there the members are compared without them; the bytes, everywhere else.
+                    self.assertEqual(tar_members(written), tar_members(fixture.read_bytes()))
+                else:
+                    self.assertEqual(written, fixture.read_bytes())
 
 
 class TrackedBlobsTests(unittest.TestCase):
@@ -922,6 +987,9 @@ if __name__ == "__main__":
     unittest.main()
 
 
+# `start` bundles the installation into a Horizon.app and probes it on macOS, which the stubbed `subprocess.run`
+# these tests give it cannot answer; every other platform takes the plain executable's path.
+@unittest.skipIf(sys.platform == "darwin", "start bundles and probes a Horizon.app on macOS")
 class SmokeStartTests(unittest.TestCase):
     def test_only_expected_missing_resources_exit_is_accepted_and_homes_are_scratch(self):
         from types import SimpleNamespace
@@ -1010,7 +1078,9 @@ class PublicationInventoryTests(unittest.TestCase):
                     "crates/horizon-mod-package/src/sdk/package-format": "6\n"}.items():
                 path = source / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
+                # LF as the commit keeps it: Windows' text mode would write CRLF, which the patch copy carries and
+                # the commit's bytes don't.
+                path.write_text(text, newline="\n")
             def git(*args):
                 return subprocess.check_output(["git", "-C", str(source), *args], text=True).strip()
             git("init", "-q")
@@ -1046,7 +1116,7 @@ class PublicationInventoryTests(unittest.TestCase):
                     prebuilt_game.tar_xz(out, names, dist / f"{kind}-{target}{suffix}.tar.xz")
             for target, suffix in SDK_LEGS:
                 repack(target, suffix)
-            for name in ("api-source.tar.xz", "build-data.tar.xz", "surface.json"):
+            for name in ("api-source.tar.xz", "build-data.tar.xz", "surface.json", "calls.json"):
                 (dist / name).write_bytes(name.encode())
             def reindex():
                 index = {"build": {"commit": commit}, "package_format": 6, "toolchain": {"rust": "1.99.1"},
