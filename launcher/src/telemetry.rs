@@ -523,11 +523,56 @@ fn hide_server_addresses(text: &str) -> String {
     out
 }
 
+/// A crash report as the clipboard carries it: server addresses and
+/// everything [`scrubber`] knows hidden, lines kept (the report is the
+/// player's to read before sending, but its `Server` field and raw log
+/// lines are not theirs to leak by one copy click).
+pub fn scrub_crash_report(text: &str) -> String {
+    scrubber().scrub(&hide_server_addresses(text))
+}
+
 /// A game log as a bug report carries it: without chat, the server addresses and everything
 /// `scrubber` knows hidden.
 pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
     let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
-    scrubber.scrub(&hide_server_addresses(&kept.join("\n")))
+    let joined = kept.join("\n");
+    // The addresses the log itself names (a Connecting or Joining line, a
+    // failed lookup) are private wherever they recur — a server's kick or
+    // transfer text repeats them without the lines that introduced them
+    // always surviving the report's tail. Harvest them as terms so the
+    // scrubber hides every mention, reasons kept.
+    let mut scrubber = scrubber.clone();
+    for (before, after) in ADDRESS_LINES {
+        if after.is_empty() {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(at) = joined[from..].find(before) {
+            let start = from + at + before.len();
+            let line_end = joined[start..]
+                .find('\n')
+                .map_or(joined.len(), |i| start + i);
+            let end = joined[start..line_end]
+                .find(after)
+                .map_or(line_end, |i| start + i);
+            let host = joined[start..end].trim();
+            // A Joining line names host and port together; the bare host is
+            // what a later line repeats.
+            let host = match host.rsplit_once(':') {
+                Some((name, port))
+                    if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    name
+                }
+                _ => host,
+            };
+            if !host.is_empty() {
+                scrubber = scrubber.term(host.to_owned());
+            }
+            from = end;
+        }
+    }
+    scrubber.scrub(&hide_server_addresses(&joined))
 }
 
 /// The end of the game's log as a bug report would carry it: scrubbed, without chat.
@@ -766,7 +811,8 @@ mod tests {
             [10:00:03] [Render thread/INFO]: Horizon: reconnecting to my-private-smp.example.com in 5 s\n\
             [10:00:04] [Render thread/INFO]: [CHAT] <Ana> my-private-smp.example.com\n\
             [10:00:05] [Render thread/INFO]: Horizon: disconnected: Invalid server address: my-private-smp.example.com:99999\n\
-            [10:00:06] [Render thread/INFO]: Reloading resource packs\n";
+            [10:00:06] [Render thread/INFO]: Horizon: disconnected: Connection to my-private-smp.example.com:25565 timed out\n\
+            [10:00:07] [Render thread/INFO]: Reloading resource packs\n";
         let kept = report_log(log, &Scrubber::bare());
         assert!(!kept.contains("example.com"), "{kept}");
         assert!(!kept.contains("CHAT"), "{kept}");
@@ -776,6 +822,7 @@ mod tests {
             "could not join server: Unknown host <server>: failed to lookup",
             "reconnecting to <server> in 5 s",
             "disconnected: Invalid server address: <server>",
+            "disconnected: Connection to <private>:25565 timed out",
             "Reloading resource packs",
         ] {
             assert!(kept.contains(line), "{line} missing from {kept}");
