@@ -503,6 +503,20 @@ pub trait ProjectileWorld {
     fn stuck_speed(&self, _p: [i32; 3]) -> Option<Vec3> {
         None
     }
+    /// `Level.isClientSide`, as `AbstractHurtingProjectile.tick`'s discard
+    /// reads it: a client's copy never discards here.
+    fn client_side(&self) -> bool {
+        false
+    }
+    /// `Level.hasChunkAt` at a block position.
+    fn has_chunk_at(&self, _p: [i32; 3]) -> bool {
+        true
+    }
+    /// Whether `getOwner()` would return this entity: present in the level
+    /// and not removed (a removed owner reads as no owner).
+    fn owner_present(&self, _owner: Who) -> bool {
+        true
+    }
 }
 /// `CollisionGetter.clipIncludingBorder` over a block clip's result: a ray
 /// from inside the world border whose hit (or end, on a miss) lies outside it
@@ -1989,6 +2003,17 @@ impl Projectile {
         self.can_hit_entity(who, |_, _| true)
     }
     fn tick_inner(&mut self, w: &impl ProjectileWorld, impact: bool) -> (bool, Hit) {
+        // `AbstractHurtingProjectile.tick`: on the server, a hurting
+        // projectile ticks only while its owner reads present (or absent)
+        // and its chunk is loaded; otherwise it is discarded. A removed
+        // owner reads as no owner, so in practice the chunk decides.
+        if self.is_hurting() && !w.client_side() {
+            let owner_ok = self.owner.is_none_or(|o| w.owner_present(o));
+            let at = horizon_core::position::BlockPos::containing(self.position);
+            if !(owner_ok && w.has_chunk_at([at.x, at.y, at.z])) {
+                return (false, Hit::None);
+            }
+        }
         // `Entity.setOldPosAndRot` (the previous position and rotation the
         // renderer interpolates from), kept across the `impact` flag's arrival
         // from #6279.
@@ -2288,6 +2313,49 @@ mod tests {
         fn targets(&self) -> &[(Who, Aabb)] {
             &self.0
         }
+    }
+    /// A world whose chunk is gone: the server discard reads it, a client's
+    /// copy never discards.
+    struct Chunkless {
+        client: bool,
+    }
+    impl ProjectileWorld for Chunkless {
+        fn clip(&self, _: Vec3, _: Vec3) -> Option<(Vec3, [i32; 3], [i32; 3])> {
+            None
+        }
+        fn in_water(&self, _: Aabb) -> bool {
+            false
+        }
+        fn targets(&self) -> &[(Who, Aabb)] {
+            &[]
+        }
+        fn client_side(&self) -> bool {
+            self.client
+        }
+        fn has_chunk_at(&self, _: [i32; 3]) -> bool {
+            false
+        }
+    }
+    /// #21117: `AbstractHurtingProjectile.tick` discards a hurting
+    /// projectile on the server when its chunk is gone; a client's copy
+    /// and a non-hurting projectile tick on.
+    #[test]
+    fn a_hurting_projectile_in_a_gone_chunk_is_discarded_on_the_server_only() {
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let mut server = Projectile::new(ProjectileKind::SmallFireball, at, None);
+        assert!(!server.tick(&Chunkless { client: false }).0);
+        let mut client = Projectile::new(ProjectileKind::SmallFireball, at, None);
+        assert!(client.tick(&Chunkless { client: true }).0);
+        let mut arrow = Projectile::new(
+            ProjectileKind::Arrow {
+                base_damage: 2.0,
+                critical: false,
+                effect: None,
+            },
+            at,
+            None,
+        );
+        assert!(arrow.tick(&Chunkless { client: false }).0);
     }
     /// Water filled with one kind of bubble column, as in a stasis chamber.
     struct Column {
