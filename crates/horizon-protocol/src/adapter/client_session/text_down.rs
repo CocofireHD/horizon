@@ -272,7 +272,7 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
             }
             "minecraft:written_book_content" => {
                 if let Tag::Compound(book) = value {
-                    let pages = |slot: &mut Tag| {
+                    fn page(slot: &mut Tag) {
                         if let Tag::Compound(page) = slot {
                             for key in ["raw", "filtered"] {
                                 if let Some(text) = page.get_mut(&JavaString::from(key)) {
@@ -280,12 +280,12 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
                                 }
                             }
                         }
-                    };
+                    }
                     if let Some(title) = book.get_mut(&JavaString::from("title")) {
-                        pages(title);
+                        page(title);
                     }
                     if let Some(Tag::List(list)) = book.get_mut(&JavaString::from("pages")) {
-                        list.iter_mut().for_each(|page| pages(page));
+                        list.iter_mut().for_each(page);
                     }
                 }
             }
