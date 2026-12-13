@@ -2781,6 +2781,24 @@ impl Hub {
                         let guest = self.guests.remove(i);
                         events.push(self.leave_event(guest));
                     }
+                    // An older participating guest with this profile does not
+                    // survive the new login either (vanilla's duplicate-login
+                    // takeover): `try_admit`'s kick is only queued while the
+                    // profile holds its place, and the old connection's Left
+                    // can be lost with it, so without this the two rows would
+                    // load and save the same player as ghosts of each other.
+                    while let Some(i) = self.guests.find_index_by_uuid(
+                        j.uuid,
+                        |g| g.conn != j.conn && g.participates_online(),
+                    ) {
+                        let conn = self.guests[i].conn;
+                        self.kick(
+                            conn,
+                            translatable("multiplayer.disconnect.duplicate_login", &[]),
+                        );
+                        let guest = self.guests.remove(i);
+                        events.push(self.leave_event(guest));
+                    }
                     let conn = self.admit(*j, ctx);
                     events.push(HostEvent::Joined(conn));
                 }
