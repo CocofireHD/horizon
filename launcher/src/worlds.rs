@@ -351,7 +351,15 @@ fn rename_level(world: &Path, name: &str) -> std::io::Result<()> {
     .map_err(std::io::Error::other)?;
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     gz.write_all(&bytes)?;
-    fs::write(dat, gz.finish()?)
+    let encoded = gz.finish()?;
+    // Beside level.dat, flushed, renamed: a crash here leaves the old name or the new
+    // one, never a half-written level.dat in the saved copy.
+    let partial = dat.with_file_name("level.dat.tmp");
+    let mut file = fs::File::create(&partial)?;
+    file.write_all(&encoded)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&partial, &dat)
 }
 
 /// Moves the world to the system's trash, where the player can still get it back.
