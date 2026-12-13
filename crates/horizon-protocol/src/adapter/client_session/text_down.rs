@@ -9,6 +9,7 @@
 //!
 //! The item components of a `show_item` are not converted.
 use horizon_core::nbt::{JavaString, Tag};
+use horizon_world::datafix::json::{self, Json};
 
 /// Rewrites the events of `tag` (a text component in NBT form) and of its `extra`, `with` and `separator`
 /// components, and of the `show_text` and `show_entity` components of its hover events.
@@ -144,6 +145,71 @@ fn hover_down(mut hover: Tag) -> Option<Tag> {
         ("action", string(&action)),
         ("contents", contents),
     ]))
+}
+
+/// Until 1.21.4 a block entity's text components are JSON strings in its NBT (`SignText` and `CustomName` read
+/// `ComponentSerialization.FLAT_CODEC`); 1.21.5 made them NBT components, a bare string for plain text. A sign's
+/// four `messages` and `filtered_messages` per side, and `CustomName`, become JSON text (the lines of a sign
+/// that mixes plain and styled text arrive wrapped as `{"": line}`, which goes first).
+///
+/// Their click and hover events take 1.21.4's spelling first (`component_down`).
+pub(crate) fn block_entity_text_down(tag: &mut Tag) {
+    let Tag::Compound(root) = tag else {
+        return;
+    };
+    for side in ["front_text", "back_text"] {
+        let Some(Tag::Compound(text)) = root.get_mut(&JavaString::from(side)) else {
+            continue;
+        };
+        for list in ["messages", "filtered_messages"] {
+            if let Some(Tag::List(lines)) = text.get_mut(&JavaString::from(list)) {
+                lines.iter_mut().for_each(|line| *line = json_text(line));
+            }
+        }
+    }
+    if let Some(name) = root.get_mut(&JavaString::from("CustomName")) {
+        *name = json_text(name);
+    }
+}
+
+/// A text component in NBT form as a string of its JSON.
+fn json_text(tag: &Tag) -> Tag {
+    let mut tag = tag.clone();
+    component_down(&mut tag);
+    Tag::String(JavaString(json::to_stable_string(&text_json(&tag))))
+}
+
+fn text_json(tag: &Tag) -> Json {
+    match tag {
+        Tag::String(s) => Json::Str(s.0.clone()),
+        Tag::List(items) => Json::Arr(items.iter().map(text_json).collect()),
+        Tag::Compound(c) => {
+            // A list of mixed elements wraps each of them: `{"": element}`.
+            if let (1, Some(wrapped)) = (c.len(), c.get(&JavaString::from(""))) {
+                return text_json(wrapped);
+            }
+            Json::Obj(
+                c.iter()
+                    .map(|(key, value)| {
+                        let flag = [
+                            "bold",
+                            "italic",
+                            "underlined",
+                            "strikethrough",
+                            "obfuscated",
+                        ]
+                        .contains(&key.to_string_lossy().as_str());
+                        let value = match value {
+                            Tag::Byte(b) if flag => Json::Bool(*b != 0),
+                            value => text_json(value),
+                        };
+                        (key.0.clone(), value)
+                    })
+                    .collect(),
+            )
+        }
+        other => json::from_nbt(other),
+    }
 }
 
 #[cfg(test)]

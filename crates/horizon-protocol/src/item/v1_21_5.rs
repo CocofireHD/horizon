@@ -17,11 +17,65 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return super::skip::blocks_attacks_bypass(bytes, false).ok();
     }
+    if matches!(ids::active(), Some((_, ids::Way::Down)))
+        && ids::quirks_written().components_before_1_21_5
+    {
+        // Entity-data compounds carry text (CustomName, sign lines) that a pre-1.21.5
+        // client reads as JSON strings, like the block-entity packets' tags.
+        let converted = match kind {
+            component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => {
+                entity_data_down(bytes, true).ok()
+            }
+            component::BUCKET_ENTITY_DATA => entity_data_down(bytes, false).ok(),
+            component::BEES => bees_down(bytes).ok(),
+            _ => None,
+        };
+        if let Some(converted) = converted {
+            return Some(converted);
+        }
+    }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
     } else {
         None
     }
+}
+
+/// An entity-data value for an older client: the embedded compound's text in the JSON-string
+/// form it reads (with its type id copied, where the component carries one).
+fn entity_data_down(bytes: &[u8], typed: bool) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    if typed {
+        w.varint(r.varint()?);
+    }
+    let mut tag = r.nbt()?;
+    crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+    w.nbt(&tag);
+    if r.remaining() != 0 {
+        return Err(Error::new("trailing entity data bytes"));
+    }
+    Ok(w.data)
+}
+
+/// A bees value for an older client: each occupant's entity-data text in the JSON-string form.
+fn bees_down(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    let n = r.count(r.remaining())?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        w.varint(r.varint()?);
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+        w.nbt(&tag);
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    if r.remaining() != 0 {
+        return Err(Error::new("trailing bees bytes"));
+    }
+    Ok(w.data)
 }
 
 fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
@@ -173,6 +227,81 @@ mod tests {
             Reader::new(&out.data).varint().unwrap(),
             ids::sound_event(known) + 1
         );
+    }
+
+    fn styled_click() -> Tag {
+        Tag::compound([
+            ("text", Tag::String("x".into())),
+            (
+                "click_event",
+                Tag::compound([
+                    ("action", Tag::String("run_command".into())),
+                    ("command", Tag::String("/say hi".into())),
+                ]),
+            ),
+        ])
+    }
+
+    /// An entity-data compound's CustomName takes the JSON-string form (with the older
+    /// event spelling) when the raw value is written down.
+    #[test]
+    fn entity_data_custom_name_takes_the_json_form_when_written_down() {
+        for (kind, typed) in [
+            (component::ENTITY_DATA, true),
+            (component::BLOCK_ENTITY_DATA, true),
+            (component::BUCKET_ENTITY_DATA, false),
+        ] {
+            let mut raw = Writer::new();
+            if typed {
+                raw.varint(54);
+            }
+            raw.nbt(&Tag::compound([("CustomName", styled_click())]));
+            let mut w = Writer::new();
+            {
+                let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+                Component::Raw(raw.data).write(kind, &mut w);
+            }
+            let mut r = Reader::new(&w.data);
+            if typed {
+                assert_eq!(r.varint().unwrap(), 54, "kind {kind}");
+            }
+            let tag = r.nbt().unwrap();
+            let Tag::String(json) = tag.get("CustomName").unwrap() else {
+                panic!("a JSON string CustomName for kind {kind}: {tag:?}");
+            };
+            assert!(
+                json.to_string_lossy().contains("clickEvent"),
+                "kind {kind}: {json:?}"
+            );
+            assert_eq!(r.remaining(), 0, "kind {kind}");
+        }
+    }
+
+    /// A bee's entity-data CustomName takes the JSON-string form when written down.
+    #[test]
+    fn a_bees_custom_name_takes_the_json_form_when_written_down() {
+        let mut raw = Writer::new();
+        raw.varint(1);
+        raw.varint(9);
+        raw.nbt(&Tag::compound([("CustomName", styled_click())]));
+        raw.varint(600);
+        raw.varint(0);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            Component::Raw(raw.data).write(component::BEES, &mut w);
+        }
+        let mut r = Reader::new(&w.data);
+        assert_eq!(r.varint().unwrap(), 1);
+        assert_eq!(r.varint().unwrap(), 9);
+        let tag = r.nbt().unwrap();
+        let Tag::String(json) = tag.get("CustomName").unwrap() else {
+            panic!("a JSON string CustomName: {tag:?}");
+        };
+        assert!(json.to_string_lossy().contains("clickEvent"), "{json:?}");
+        assert_eq!(r.varint().unwrap(), 600);
+        assert_eq!(r.varint().unwrap(), 0);
+        assert_eq!(r.remaining(), 0);
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
