@@ -799,6 +799,11 @@ mod tests {
                 matches!(styled.get("bold"), Some(Tag::Byte(1))),
                 "{version:?}: {styled:?}"
             );
+            assert_eq!(
+                styled.get("color"),
+                Some(&string("red")),
+                "{version:?}: {styled:?}"
+            );
         }
     }
 
