@@ -1503,7 +1503,6 @@ fn down(ids: &'static Ids, state: State, id: i32, payload: &[u8]) -> Result<Sent
         | cb::SECTION_BLOCKS_UPDATE
         | cb::LEVEL_EVENT
         | cb::BLOCK_EVENT
-        | cb::GAME_EVENT
         | cb::UPDATE_ATTRIBUTES
         | cb::UPDATE_MOB_EFFECT
         | cb::REMOVE_MOB_EFFECT
@@ -1606,10 +1605,7 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             s.source = sound_source_down(ids, s.source);
             sound(&mut s.sound)
         }
-        play::Clientbound::GameEvent(e) => {
-            e.event = u8::try_from(ids.game_event.down(i32::from(e.event))?).ok()?;
-            Some(())
-        }
+
         play::Clientbound::StopSound(s) => {
             s.source = s.source.map(|source| sound_source_down(ids, source));
             Some(())
@@ -2497,20 +2493,19 @@ mod tests {
     }
 
     #[test]
-    fn a_1_21_11_client_gets_its_own_game_event_ids() {
+    fn a_1_21_11_client_gets_pinned_game_event_reasons() {
         let s = ClientSession::new(ServerVersion::V1_21_11);
         s.reading.store(to_u8(State::Play), Ordering::Release);
         s.writing.store(to_u8(State::Play), Ordering::Release);
-        for (pinned, older) in [(10u8, 9u8), (5, 5)] {
-            let packet = play::Clientbound::GameEvent(play::GameEvent {
-                event: pinned,
-                param: 1.5,
-            });
+        // Reasons 10 (elder guardian) and 11 (immediate respawn) are enum ids, not
+        // registry ids: they reach the older client unchanged.
+        for event in [10u8, 11] {
+            let packet = play::Clientbound::GameEvent(play::GameEvent { event, param: 1.5 });
             let sent = s.clientbound(&packet.encode()).unwrap().unwrap();
             let mut r = Reader::new(&sent);
             r.varint().unwrap(); // the packet id, in 1.21.11's numbering
             let e = play::GameEvent::read(&mut r).unwrap();
-            assert_eq!(e.event, older, "pinned event {pinned}");
+            assert_eq!(e.event, event);
             assert_eq!(e.param, 1.5);
         }
     }
