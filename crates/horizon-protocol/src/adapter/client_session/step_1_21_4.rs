@@ -104,9 +104,9 @@ fn chat_type_styles_down(holder: &mut play::ChatTypeHolder) {
     }
 }
 
-/// A command-suggestions packet in 1.21.4's form: the range, texts and trailing silent flag
-/// copied, each tooltip in 1.21.4's event spelling. The packet has no pinned struct, so its
-/// fields are copied one by one. An unreadable packet is left as it is by the caller.
+/// A command-suggestions packet in 1.21.4's form: transaction id, range, texts and any
+/// trailing bytes copied, each tooltip in 1.21.4's event spelling. The packet has no pinned
+/// struct, so its fields are copied one by one. An unreadable packet is left as it is by the caller.
 fn command_suggestions_down(payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
@@ -1044,7 +1044,6 @@ mod tests {
         pinned.nbt(&click_new());
         pinned.string("help");
         pinned.bool(false);
-        pinned.bool(true); // silent
         let down = clientbound(State::Play, id, &pinned.data).unwrap().unwrap();
         let mut r = Reader::new(&down);
         assert_eq!(r.varint().unwrap(), 7);
@@ -1056,8 +1055,7 @@ mod tests {
         assert_eq!(r.nbt().unwrap(), click_old());
         assert_eq!(r.string(32767).unwrap(), "help");
         assert!(!r.bool().unwrap());
-        assert!(r.bool().unwrap(), "the silent flag is copied");
-        assert_eq!(r.remaining(), 0);
+        assert_eq!(r.remaining(), 0, "entries end the packet");
     }
 
     #[test]
