@@ -426,6 +426,10 @@ pub fn block_state(id: i32) -> i32 {
 pub fn entity_type(id: i32) -> i32 {
     apply(id, |ids| ids.entity_type)
 }
+/// A block entity type id as read or about to be written on this thread.
+pub fn block_entity_type(id: i32) -> i32 {
+    apply(id, |ids| ids.block_entity_type)
+}
 /// A sound event id as read or about to be written on this thread.
 pub fn sound_event(id: i32) -> i32 {
     apply(id, |ids| ids.sound_event)

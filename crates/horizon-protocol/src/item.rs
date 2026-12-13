@@ -995,6 +995,64 @@ fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
             }
             Older::Rewritten(w.data)
         }
+        // TypedEntityData (entity_data, block_entity_data): the type id takes its pinned
+        // numbering; the bundled compound passes through byte-identical.
+        ENTITY_DATA if ids::reading_older() => {
+            let mut w = Writer::new();
+            w.varint(ids::entity_type(r.varint()?));
+            let start = r.position();
+            r.nbt()?;
+            w.bytes(r.since(start));
+            Older::Rewritten(w.data)
+        }
+        BLOCK_ENTITY_DATA if ids::reading_older() => {
+            let mut w = Writer::new();
+            w.varint(ids::block_entity_type(r.varint()?));
+            let start = r.position();
+            r.nbt()?;
+            w.bytes(r.since(start));
+            Older::Rewritten(w.data)
+        }
+        // Bees: each occupant's entity type takes its pinned numbering; its data and tick
+        // counts pass through byte-identical.
+        BEES if ids::reading_older() => {
+            let n = r.count(r.remaining())?;
+            let mut w = Writer::new();
+            w.varint(n as i32);
+            for _ in 0..n {
+                w.varint(ids::entity_type(r.varint()?));
+                let start = r.position();
+                r.nbt()?;
+                r.varint()?;
+                r.varint()?;
+                w.bytes(r.since(start));
+            }
+            Older::Rewritten(w.data)
+        }
+        // MobVisibility: its entity-type holder set takes pinned ids; the visibility passes through.
+        MOB_VISIBILITY if ids::reading_older() => {
+            let mut w = Writer::new();
+            match r.varint()? {
+                0 => {
+                    w.varint(0);
+                    w.string(&r.string(32767)?);
+                }
+                first => {
+                    let n = usize::try_from(first)
+                        .map_err(|_| crate::Error::new("negative holder set size"))?
+                        - 1;
+                    if n > r.remaining() {
+                        return Err(crate::Error::new("holder set past the end"));
+                    }
+                    w.varint(first);
+                    for _ in 0..n {
+                        w.varint(ids::entity_type(r.varint()?));
+                    }
+                }
+            }
+            w.f32(r.f32()?);
+            Older::Rewritten(w.data)
+        }
         // A value holding item stacks is kept as its bytes and sent on as they are: written again, its
         // items take their pinned ids and layout.
         USE_REMAINDER | SULFUR_CUBE_CONTENT if ids::reading_older() => {
@@ -1785,6 +1843,71 @@ mod tests {
         }
         let _up = ids::renumbering(old, Way::Up);
         assert_eq!(HashedSlot::read(&mut Reader::new(&w.data)).unwrap(), hashed);
+    }
+
+    #[test]
+    fn an_older_servers_typed_entity_data_takes_pinned_ids_and_back() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let old = ServerVersion::V1_21_11.ids().unwrap();
+        // 1.21.11 wire bytes: block_entity_data kind 58 (62 pinned) over chest (26 there,
+        // 25 pinned), entity_data kind 56 (60 pinned) over a zombie (150 there, 154 pinned),
+        // bees kind 75 (79 pinned) with a zombie occupant.
+        let mut bed = Writer::new();
+        bed.varint(26);
+        bed.bytes(&[0]);
+        let mut ed = Writer::new();
+        ed.varint(150);
+        ed.bytes(&[0]);
+        let mut bees = Writer::new();
+        bees.varint(1);
+        bees.varint(150);
+        bees.bytes(&[0]);
+        bees.varint(10);
+        bees.varint(20);
+        let mut stack = Stack::new(1, 1);
+        stack.added = vec![
+            (58, Component::Raw(bed.data)),
+            (56, Component::Raw(ed.data)),
+            (75, Component::Raw(bees.data)),
+        ];
+        let mut wire = Writer::new();
+        Template::write(&stack, &mut wire);
+        let pinned = {
+            let _up = ids::renumbering(old, Way::Up);
+            Template::read(&mut Reader::new(&wire.data)).unwrap()
+        };
+        let mut want_bed = Writer::new();
+        want_bed.varint(25);
+        want_bed.bytes(&[0]);
+        let mut want_ed = Writer::new();
+        want_ed.varint(154);
+        want_ed.bytes(&[0]);
+        let mut want_bees = Writer::new();
+        want_bees.varint(1);
+        want_bees.varint(154);
+        want_bees.bytes(&[0]);
+        want_bees.varint(10);
+        want_bees.varint(20);
+        assert_eq!(
+            pinned.added,
+            vec![
+                (component::BLOCK_ENTITY_DATA, Component::Raw(want_bed.data)),
+                (component::ENTITY_DATA, Component::Raw(want_ed.data)),
+                (component::BEES, Component::Raw(want_bees.data)),
+            ]
+        );
+        // Back down for the older client, and up again: the same pinned data.
+        let mut wire = Writer::new();
+        {
+            let _down = ids::renumbering(old, Way::Down);
+            Template::write(&pinned, &mut wire);
+        }
+        let _up = ids::renumbering(old, Way::Up);
+        let back = Template::read(&mut Reader::new(&wire.data)).unwrap();
+        assert_eq!(back.added, pinned.added);
     }
 
     #[test]

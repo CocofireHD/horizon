@@ -17,11 +17,98 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return super::skip::blocks_attacks_bypass(bytes, false).ok();
     }
+    if matches!(ids::active(), Some((_, ids::Way::Down)))
+        && matches!(
+            kind,
+            component::ENTITY_DATA
+                | component::BLOCK_ENTITY_DATA
+                | component::BEES
+                | component::MOB_VISIBILITY
+        )
+    {
+        return typed_entity_down(kind, &mut Reader::new(bytes)).ok();
+    }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
     } else {
         None
     }
+}
+
+/// TypedEntityData and the bee/mob-visibility holder sets written for an
+/// older client: their entity (or block entity) type ids in its numbering,
+/// compounds and tick counts as stored. An occupant or type it lacks is
+/// left out; a typed datum whose type it lacks refuses the whole value
+/// (written as stored, as before).
+fn typed_entity_down(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    match kind {
+        component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => {
+            let ty = r.varint()?;
+            let mapped = if kind == component::BLOCK_ENTITY_DATA {
+                ids::block_entity_type(ty)
+            } else {
+                ids::entity_type(ty)
+            };
+            if mapped < 0 {
+                return Err(Error::new("entity type absent from the client's registry"));
+            }
+            w.varint(mapped);
+            let start = r.position();
+            r.nbt()?;
+            w.bytes(r.since(start));
+        }
+        component::BEES => {
+            let n = r.count(r.remaining())?;
+            let mut entries: Vec<Vec<u8>> = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                let ty = ids::entity_type(r.varint()?);
+                let start = r.position();
+                r.nbt()?;
+                r.varint()?;
+                r.varint()?;
+                if ty >= 0 {
+                    let mut entry = Writer::new();
+                    entry.varint(ty);
+                    entry.bytes(r.since(start));
+                    entries.push(entry.data);
+                }
+            }
+            w.varint(entries.len() as i32);
+            for entry in entries {
+                w.bytes(&entry);
+            }
+        }
+        component::MOB_VISIBILITY => {
+            match r.varint()? {
+                0 => {
+                    w.varint(0);
+                    w.string(&r.string(32767)?);
+                }
+                first => {
+                    let n = usize::try_from(first)
+                        .map_err(|_| Error::new("negative holder set size"))?
+                        - 1;
+                    if n > r.remaining() {
+                        return Err(Error::new("holder set past the end"));
+                    }
+                    let types: Vec<i32> = (0..n)
+                        .map(|_| r.varint().map(ids::entity_type))
+                        .collect::<Result<Vec<_>>>()?
+                        .into_iter()
+                        .filter(|&ty| ty >= 0)
+                        .collect();
+                    w.varint(types.len() as i32 + 1);
+                    for ty in types {
+                        w.varint(ty);
+                    }
+                }
+            }
+            w.f32(r.f32()?);
+        }
+        _ => return Err(Error::new("not a typed entity datum")),
+    }
+    Ok(w.data)
 }
 
 fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
