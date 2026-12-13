@@ -355,7 +355,11 @@ pub(super) fn block_properties_and_nbt(r: &mut Reader) -> Result<()> {
 pub(super) fn component_matchers(r: &mut Reader) -> Result<()> {
     // DataComponentExactPredicate: TypedDataComponents, a component type id and its value.
     list(r, |r| {
-        // As a stack's added components are (`read_added`, which guards the nesting itself): the kind is
+        // Both guards stay: `read_added`'s frame alone overflows the network
+        // stack before the depth limit on deeply nested matchers (CI
+        // overflowed at one level per matcher; two levels refuse cleanly).
+        let _nested = Nested::enter()?;
+        // As a stack's added components are (`read_added`): the kind is
         // the sender's numbering, renumbered for the pinned codecs (and
         // skipped whole when the pinned version dropped the type).
         let raw = r.varint()?;
