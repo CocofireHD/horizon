@@ -110,8 +110,9 @@ fn chat_type_styles_down(holder: &mut play::ChatTypeHolder) {
 fn command_suggestions_down(payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
     let mut w = Writer::new();
-    w.varint(r.varint()?);
-    w.varint(r.varint()?);
+    w.varint(r.varint()?); // transaction id
+    w.varint(r.varint()?); // range start
+    w.varint(r.varint()?); // range length
     let n = r.count(r.remaining())?;
     w.varint(n as i32);
     for _ in 0..n {
@@ -1034,6 +1035,7 @@ mod tests {
     fn a_command_suggestion_tooltip_takes_the_old_event_spelling() {
         let id = packet_ids::play::clientbound::COMMAND_SUGGESTIONS;
         let mut pinned = Writer::new();
+        pinned.varint(7); // transaction id
         pinned.varint(5); // range start
         pinned.varint(3); // range length
         pinned.varint(2);
@@ -1045,6 +1047,7 @@ mod tests {
         pinned.bool(true); // silent
         let down = clientbound(State::Play, id, &pinned.data).unwrap().unwrap();
         let mut r = Reader::new(&down);
+        assert_eq!(r.varint().unwrap(), 7);
         assert_eq!(r.varint().unwrap(), 5);
         assert_eq!(r.varint().unwrap(), 3);
         assert_eq!(r.varint().unwrap(), 2);
