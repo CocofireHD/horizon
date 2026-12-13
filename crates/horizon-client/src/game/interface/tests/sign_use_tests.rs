@@ -252,7 +252,9 @@ fn signedit_reserves_the_editor_and_close_saves() {
         .insert((2, 4, 3), BlockEntity::Sign(SignData::default()));
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 4.0, 6.5)).unwrap());
 
-    game.render_command(&["signedit", "2", "4", "3"]).unwrap();
+    let (reply_tx, _reply_rx) = std::sync::mpsc::channel();
+    game.render_command(&["signedit", "2", "4", "3"], &reply_tx)
+        .unwrap();
     assert!(game.sign_edit.is_some(), "the editor opened");
     let reserved = matches!(
         game.world.block_entities.get(&(2, 4, 3)),
