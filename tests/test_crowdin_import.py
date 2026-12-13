@@ -52,6 +52,12 @@ class TableTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("xx_yy", problems[0])
 
+    def test_en_pt_is_exact_and_en_gb_is_not_portuguese(self):
+        table = crowdin_import.index()
+        self.assertEqual(crowdin_import.language("en_PT", table), "pt_pt")
+        self.assertIsNone(crowdin_import.language("en_GB", table))
+        self.assertIsNone(crowdin_import.language("en", table))
+
     def test_crowdin_writes_a_locale_with_underscores(self):
         table = crowdin_import.index()
         for locale, code in [("sv_SE", "sv_se"), ("pt_BR", "pt_br"), ("zh_CN", "zh_cn"), ("en_PT", "pt_pt")]:
