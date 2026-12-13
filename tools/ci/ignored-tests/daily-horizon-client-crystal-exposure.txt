@@ -1,0 +1,2 @@
+# Crystal blast exposure (#14958): a centre resting on the supporting face still sees the entity over it.
+horizon-client game::explosion::explicit_source_tests::a_centre_on_the_supporting_face_still_sees_the_entity_over_it lib daily resources

@@ -612,7 +612,24 @@ impl Game<'_> {
                     let y = min[1] + (max[1] - min[1]) * yy;
                     let z = min[2] + (max[2] - min[2]) * zz;
                     let from = Vec3::new(x + x_offset, y, z + z_offset);
-                    let to = Vec3::new(center[0], center[1], center[2]);
+                    // Stop a hair short of the centre: a centre resting
+                    // exactly on a block face (an end crystal on its block)
+                    // would otherwise read as the ray hitting that face at
+                    // its endpoint, zeroing the exposure of everything
+                    // around it. Vanilla's ray takes only hits strictly
+                    // before the endpoint.
+                    let full = [
+                        center[0] - from.x,
+                        center[1] - from.y,
+                        center[2] - from.z,
+                    ];
+                    let len = (full[0] * full[0] + full[1] * full[1] + full[2] * full[2]).sqrt();
+                    let to = if len > 1.0e-4 {
+                        let s = (len - 1.0e-4) / len;
+                        Vec3::new(from.x + full[0] * s, from.y + full[1] * s, from.z + full[2] * s)
+                    } else {
+                        Vec3::new(center[0], center[1], center[2])
+                    };
                     let missed = clip_world(
                         &mut rays,
                         from,
@@ -3532,6 +3549,40 @@ mod explicit_source_tests {
                 assert_eq!(game.combat.explosion_owner, Some(99));
                 assert_eq!(game.combat.explicit_explosion_cause.is_some(), nested);
             }
+        });
+    }
+
+    /// #14958: a blast centre resting exactly on a block face (an end
+    /// crystal on its obsidian) still sees the entity standing over it:
+    /// the exposure rays end on that face, which must not count as the
+    /// ray hitting it (vanilla takes only hits strictly before the
+    /// endpoint).
+    #[test]
+    #[ignore = "daily"]
+    fn a_centre_on_the_supporting_face_still_sees_the_entity_over_it() {
+        use std::sync::Arc;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let obsidian = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:obsidian")
+                .unwrap();
+            game.world.set(0, 63, 0, obsidian).unwrap();
+            // The box stands on the obsidian (its bottom face is the
+            // block's top, y=64); the centre is on that same face.
+            let seen = game.seen_percent(
+                [0.5, 64.0, 0.5],
+                [0.2, 64.0, 0.2],
+                [0.8, 65.8, 0.8],
+            );
+            assert!(
+                seen > 0.5,
+                "the standing entity sees most of the centre: {seen}"
+            );
         });
     }
 }
