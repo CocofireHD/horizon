@@ -1054,7 +1054,6 @@ mod tests {
         let mut payload = Writer::new();
         payload.varint(7);
         payload.u8(10);
-        payload.u16(0);
         payload.u8(10);
         payload.u16(10);
         payload.bytes(b"CustomName");
@@ -1066,6 +1065,12 @@ mod tests {
         payload.u8(0);
         payload.u8(0);
         let id = packet_ids::play::clientbound::TAG_QUERY;
+        // The input really is the oversized reply (not a decode failure):
+        let decoded = play::TagQuery::read(&mut Reader::new(&payload.data)).unwrap();
+        let Tag::String(text) = decoded.tag.get("CustomName").unwrap().get("text").unwrap() else {
+            panic!("decoded CustomName text");
+        };
+        assert_eq!(text.to_string_lossy().len(), 40000);
         assert_eq!(
             clientbound(State::Play, id, &payload.data).unwrap(),
             None,
