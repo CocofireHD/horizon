@@ -487,7 +487,7 @@ pub fn scrubber() -> Scrubber {
 const SERVER: &str = "<server>";
 
 /// The text around server addresses in game logs. An empty suffix hides through the end of the line.
-const ADDRESS_LINES: [(&str, &str); 7] = [
+const ADDRESS_LINES: [(&str, &str); 9] = [
     ("Connecting to ", ", "),
     ("Joining ", " as a "),
     ("reconnecting to ", " in "),
@@ -498,6 +498,9 @@ const ADDRESS_LINES: [(&str, &str); 7] = [
     // A resource-pack URL can carry access credentials, and the HTTP error can repeat the URL.
     ("Horizon: failed to download ", ""),
     ("Horizon: failed to log download of ", ""),
+    // The older-server adaptation's status ping names the typed address on failure.
+    ("older_server ping failed for ", ": "),
+    ("older_server ping for ", " returned"),
 ];
 
 /// `text` with the server addresses of [`ADDRESS_LINES`] replaced; the lines stay.
@@ -766,7 +769,9 @@ mod tests {
             [10:00:03] [Render thread/INFO]: Horizon: reconnecting to my-private-smp.example.com in 5 s\n\
             [10:00:04] [Render thread/INFO]: [CHAT] <Ana> my-private-smp.example.com\n\
             [10:00:05] [Render thread/INFO]: Horizon: disconnected: Invalid server address: my-private-smp.example.com:99999\n\
-            [10:00:06] [Render thread/INFO]: Reloading resource packs\n";
+            [10:00:06] [Render thread/INFO]: Horizon: older_server ping failed for my-private-smp.example.com: timed out\n\
+            [10:00:07] [Render thread/INFO]: Horizon: older_server ping for my-private-smp.example.com returned no valid protocol number\n\
+            [10:00:08] [Render thread/INFO]: Reloading resource packs\n";
         let kept = report_log(log, &Scrubber::bare());
         assert!(!kept.contains("example.com"), "{kept}");
         assert!(!kept.contains("CHAT"), "{kept}");
@@ -776,6 +781,8 @@ mod tests {
             "could not join server: Unknown host <server>: failed to lookup",
             "reconnecting to <server> in 5 s",
             "disconnected: Invalid server address: <server>",
+            "older_server ping failed for <server>: timed out",
+            "older_server ping for <server> returned no valid protocol number",
             "Reloading resource packs",
         ] {
             assert!(kept.contains(line), "{line} missing from {kept}");
