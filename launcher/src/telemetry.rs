@@ -530,7 +530,48 @@ fn hide_server_addresses(text: &str) -> String {
 /// `scrubber` knows hidden.
 pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
     let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
-    scrubber.scrub(&hide_server_addresses(&kept.join("\n")))
+    let joined = kept.join("\n");
+    ping_hosts_scrubber(&joined, scrubber).scrub(&hide_server_addresses(&joined))
+}
+
+/// `scrubber` plus, as terms, the hosts the older-server ping lines name (bare, without
+/// any port): a later line can repeat the address without the ping line's shape, and
+/// the inline hiding alone would leave that mention in the report.
+fn ping_hosts_scrubber(text: &str, scrubber: &Scrubber) -> Scrubber {
+    let mut scrubber = scrubber.clone();
+    for (before, after) in [
+        ("older_server ping failed for ", ": "),
+        ("older_server ping for ", " returned"),
+    ] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(before) {
+            let start = from + at + before.len();
+            let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+            let end = text[start..line_end]
+                .find(after)
+                .map_or(line_end, |i| start + i);
+            let host = text[start..end].trim();
+            let host = match host.rsplit_once(':') {
+                Some((name, port))
+                    if !name.contains(':')
+                        && !port.is_empty()
+                        && port.bytes().all(|b| b.is_ascii_digit()) =>
+                {
+                    name
+                }
+                _ => host,
+            };
+            if host.chars().any(|c| c.is_ascii_alphanumeric()) {
+                let lower = host.to_ascii_lowercase();
+                scrubber = scrubber.term(host.to_owned());
+                if lower != host {
+                    scrubber = scrubber.term(lower);
+                }
+            }
+            from = start;
+        }
+    }
+    scrubber
 }
 
 /// The end of the game's log as a bug report would carry it: scrubbed, without chat.
@@ -771,7 +812,8 @@ mod tests {
             [10:00:05] [Render thread/INFO]: Horizon: disconnected: Invalid server address: my-private-smp.example.com:99999\n\
             [10:00:06] [Render thread/INFO]: Horizon: older_server ping failed for my-private-smp.example.com: timed out\n\
             [10:00:07] [Render thread/INFO]: Horizon: older_server ping for my-private-smp.example.com returned no valid protocol number\n\
-            [10:00:08] [Render thread/INFO]: Reloading resource packs\n";
+            [10:00:08] [Render thread/INFO]: Horizon: disconnected: kicked by my-private-smp.example.com\n\
+            [10:00:09] [Render thread/INFO]: Reloading resource packs\n";
         let kept = report_log(log, &Scrubber::bare());
         assert!(!kept.contains("example.com"), "{kept}");
         assert!(!kept.contains("CHAT"), "{kept}");
@@ -783,6 +825,7 @@ mod tests {
             "disconnected: Invalid server address: <server>",
             "older_server ping failed for <server>: timed out",
             "older_server ping for <server> returned no valid protocol number",
+            "kicked by <private>",
             "Reloading resource packs",
         ] {
             assert!(kept.contains(line), "{line} missing from {kept}");
