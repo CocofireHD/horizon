@@ -2192,12 +2192,13 @@ impl Projectile {
         }
         damage as f32
     }
-    /// the item a thrown potion, experience bottle, ender pearl or mod's
-    /// type is drawn as with its model (`ThrownItemRenderer`):
+    /// the item a thrown potion, experience bottle, ender pearl, snowball,
+    /// egg or mod's type is drawn as with its model (`ThrownItemRenderer`):
     /// `ThrowableItemProjectile.getItem`, the carried stack when one was
-    /// set. A pearl with none keeps its kind's sprite (`item_sprite`)
-    /// instead, so it is `None` there; the bottle and a mod's type are
-    /// drawn as their kind's own item until they carry another.
+    /// set. A snowball, egg or pearl with none keeps its kind's sprite
+    /// (`item_sprite`) instead, so it is `None` there; the bottle and a
+    /// mod's type are drawn as their kind's own item until they carry
+    /// another.
     pub fn drawn_item(&self) -> Option<crate::items::ItemStack> {
         match &self.kind {
             ProjectileKind::Potion(stack, _) => Some((**stack).clone()),
@@ -2206,7 +2207,9 @@ impl Projectile {
                     crate::items::ItemStack::new("minecraft:experience_bottle", 1)
                 }))
             }
-            ProjectileKind::EnderPearl => self.item.clone(),
+            ProjectileKind::Snowball | ProjectileKind::Egg | ProjectileKind::EnderPearl => {
+                self.item.clone()
+            }
             ProjectileKind::Thrown(t) => Some(
                 self.item
                     .clone()
@@ -3995,6 +3998,20 @@ mod render_light_tests {
         let mut plain_carried = Projectile::new(ProjectileKind::EnderPearl, Vec3::ZERO, None);
         plain_carried.set_thrown_stack(&ItemStack::new("minecraft:ender_pearl", 1));
         assert!(!plain_carried.thrown_stack_differs_from_default());
+
+        // A snowball or egg carrying another item (or components on its own
+        // item) is drawn as that stack, as a pearl is (#23301).
+        for kind in [ProjectileKind::Snowball, ProjectileKind::Egg] {
+            let mut carried = Projectile::new(kind.clone(), Vec3::ZERO, None);
+            assert!(carried.drawn_item().is_none(), "{kind:?} starts carried-less");
+            carried.set_thrown_stack(&ItemStack::new("minecraft:diamond", 16));
+            assert_eq!(
+                carried.drawn_item().map(|s| (s.item.to_string(), s.count)),
+                Some(("minecraft:diamond".into(), 1)),
+                "{kind:?}"
+            );
+            assert!(carried.thrown_stack_differs_from_default(), "{kind:?}");
+        }
     }
 
     /// The same `getItem` drawing and sync for the other throwable kinds
