@@ -1050,6 +1050,23 @@ impl ClientSession {
         {
             return Ok(None);
         }
+        // A <=1.20.2 client's set_jigsaw_block ends after its fifth string: the selection and
+        // placement priorities pinned sends after it did not exist yet and take their defaults.
+        if v.at_most(ServerVersion::V1_20_2)
+            && state == State::Play
+            && pinned == sb::SET_JIGSAW_BLOCK
+        {
+            let mut r = Reader::new(&payload);
+            r.i64()?;
+            for _ in 0..5 {
+                r.string(32767)?;
+            }
+            if r.remaining() != 0 {
+                return Err(crate::Error::new("trailing legacy set_jigsaw_block bytes"));
+            }
+            payload.push(0);
+            payload.push(0);
+        }
         // 1.20.6 is the oldest release: its use_item is read first, with the client's last rotation.
         if v.at_most(ServerVersion::V1_20_6) {
             let (yaw, pitch) = {
@@ -1737,6 +1754,35 @@ mod tests {
     use super::*;
     use crate::buf::Codec;
 
+    #[test]
+    fn a_1_20_2_set_jigsaw_block_gains_its_priorities() {
+        use packet_ids::play::serverbound as sb;
+        let s = ClientSession::new(ServerVersion::V1_20_2);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        let old_id = (0..512)
+            .find(|&id| {
+                ServerVersion::V1_20_2.serverbound_id_up(State::Play, id)
+                    == Some(sb::SET_JIGSAW_BLOCK)
+            })
+            .unwrap();
+        let mut w = Writer::new();
+        w.i64(123456789);
+        for name in [
+            "minecraft:jigsaw",
+            "minecraft:target",
+            "minecraft:pool",
+            "minecraft:air",
+            "aligned",
+        ] {
+            w.string(name);
+        }
+        let (id, body) = s.serverbound(old_id, w.data).unwrap().unwrap();
+        assert_eq!(id, sb::SET_JIGSAW_BLOCK);
+        let p = play::SetJigsawBlock::read(&mut Reader::new(&body)).unwrap();
+        assert_eq!(p.name, "minecraft:jigsaw");
+        assert_eq!(p.joint, "aligned");
+        assert_eq!((p.selection_priority, p.placement_priority), (0, 0));
+    }
     #[test]
     fn an_older_clients_sign_update_reaches_26_3_with_the_side_after_the_lines() {
         let mut w = Writer::new();
