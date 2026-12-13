@@ -2279,25 +2279,32 @@ impl Goal for WalkToLookTarget {
             self.target = None;
             return false;
         }
-        // `living_near` is nearest-first; the look target is its first visible
-        // entry beyond the close-enough distance.
-        let mut found = None;
+        // `living_near` is nearest-first, as the look behaviour's search is:
+        // the nearest visible entity within 8 blocks is the look target, and
+        // the close-enough gate below applies to it alone.
+        let mut nearest = None;
         for who in living_near(m, cx.w) {
             let at = match who {
                 Who::Player => cx.w.selected_player().map(|p| p.position),
                 Who::Mob(id) => cx.w.seen(id).map(|s| s.position),
             };
             let Some(at) = at else { continue };
-            let distance = m.distance_sqr(at);
-            if distance > 3.0 * 3.0 && distance <= 8.0 * 8.0 && visible(m, cx.w, who) {
-                found = Some((who, at));
+            if m.distance_sqr(at) > 8.0 * 8.0 {
+                continue;
+            }
+            if visible(m, cx.w, who) {
+                nearest = Some((who, at));
                 break;
             }
         }
-        let Some((who, at)) = found else {
+        let Some((who, at)) = nearest else {
             self.target = None;
             return false;
         };
+        if m.distance_sqr(at) <= 3.0 * 3.0 {
+            self.target = None;
+            return false;
+        }
         let block = [
             at.x.floor() as i32,
             at.y.floor() as i32,
@@ -2317,7 +2324,10 @@ impl Goal for WalkToLookTarget {
                     Who::Player => cx.w.selected_player().map(|p| p.position),
                     Who::Mob(id) => cx.w.seen(id).map(|s| s.position),
                 };
-                at.is_some_and(|at| m.distance_sqr(at) <= 8.0 * 8.0)
+                at.is_some_and(|at| {
+                    let distance = m.distance_sqr(at);
+                    distance > 3.0 * 3.0 && distance <= 8.0 * 8.0
+                })
             })
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
@@ -5012,6 +5022,16 @@ mod brute_home_tests {
                 assert!(hoglin_goal.can_use(&mut hoglin, &mut cx), "hoglin at 5");
                 hoglin_goal.start(&mut hoglin, &mut cx);
                 assert_eq!(hoglin.ai.nav.speed_modifier, 0.4);
+                hoglin.position = Vec3::new(4.5, 0.0, 0.5);
+                assert!(
+                    !hoglin_goal.can_continue(&mut hoglin, &mut cx),
+                    "the target came within 3 blocks: the approach stops"
+                );
+                hoglin.position = Vec3::new(0.5, 0.0, 0.5);
+                assert!(
+                    hoglin_goal.can_continue(&mut hoglin, &mut cx),
+                    "still approaching from 5 blocks away"
+                );
                 let mut piglin_goal = WalkToLookTarget::new(0.6, true);
                 let mut piglin = walker(Species::Piglin, false);
                 assert!(piglin_goal.can_use(&mut piglin, &mut cx), "piglin at 5");
@@ -5056,6 +5076,30 @@ mod brute_home_tests {
                 };
                 let mut goal = WalkToLookTarget::new(0.4, false);
                 assert!(!goal.can_use(&mut m, &mut cx), "past the look range");
+            }),
+            "vanilla data is missing"
+        );
+        // The nearest visible entity is already within 3: it blocks the
+        // approach instead of the hoglin picking a farther one.
+        let blocked = [
+            other(2, Species::Piglin, 2.0),
+            other(3, Species::Piglin, 5.5),
+        ];
+        assert!(
+            with_built_test_world(&blocked, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut m = walker(Species::Hoglin, false);
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = WalkToLookTarget::new(0.4, false);
+                assert!(
+                    !goal.can_use(&mut m, &mut cx),
+                    "the nearest entity is already within 3 blocks"
+                );
             }),
             "vanilla data is missing"
         );
