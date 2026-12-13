@@ -532,6 +532,12 @@ pub fn scrub_crash_report(text: &str) -> String {
 }
 
 fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
+    // Chat goes the way bug-report logs drop it: the tail is recent lines
+    // verbatim, other players' chat included, and a clipboard copy is for
+    // sharing.
+    let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
+    let text = kept.join("\n");
+    let text = &text;
     // The report's own `Server:` connection field names the address
     // plainly, with no address pattern around it to catch: harvest its
     // host first (the embedded log tail may repeat it long after the
@@ -868,6 +874,16 @@ mod tests {
             !scrubbed.contains("my-private-smp.example.com"),
             "{scrubbed}"
         );
+    }
+
+    #[test]
+    fn a_copied_crash_report_keeps_no_chat_lines() {
+        let report = "-- Connection --\nDetails:\n\tServer: mc.example.net:25565\n\
+            [10:00:00] [Render thread/INFO]: [CHAT] hello from mc.example.net\n\
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: no route";
+        let scrubbed = scrub_crash_report_with(report, &Scrubber::bare());
+        assert!(!scrubbed.contains("[CHAT]"), "{scrubbed}");
+        assert!(scrubbed.contains("no route"), "{scrubbed}");
     }
 
     #[test]
