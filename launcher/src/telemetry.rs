@@ -533,9 +533,20 @@ pub fn scrub_crash_report(text: &str) -> String {
 
 fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
     // The report's own `Server:` connection field names the address
-    // plainly, with no address pattern around it to catch; mask it before
-    // anything else. The embedded log tail is then scrubbed as a bug
-    // report log is, hosts it names included.
+    // plainly, with no address pattern around it to catch: harvest its
+    // host first (the embedded log tail may repeat it long after the
+    // Connecting line fell out of it), then mask the field itself. The
+    // tail is then scrubbed as a bug report log is, hosts it names
+    // included.
+    let mut scrubber = scrubber.clone();
+    for line in text.lines() {
+        if let Some(value) = line.trim_start().strip_prefix("Server: ") {
+            let host = bare_host(value.trim());
+            if !host.is_empty() {
+                scrubber = with_host(scrubber, host);
+            }
+        }
+    }
     let masked: Vec<String> = text
         .lines()
         .map(|line| {
@@ -550,7 +561,7 @@ fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
         })
         .collect();
     let joined = masked.join("\n");
-    named_hosts_scrubber(&joined, scrubber).scrub(&hide_server_addresses(&joined))
+    named_hosts_scrubber(&joined, &scrubber).scrub(&hide_server_addresses(&joined))
 }
 
 /// A game log as a bug report carries it: without chat, the server addresses and everything
@@ -559,6 +570,35 @@ pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
     let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
     let joined = kept.join("\n");
     named_hosts_scrubber(&joined, scrubber).scrub(&hide_server_addresses(&joined))
+}
+
+/// The bare host of a named address: a Joining line names host and port
+/// together, and the bare host is what a later line repeats. A bare IPv6
+/// address (`::1`) keeps its whole form: its last segment is not a port,
+/// and stripping it would register ":" and mangle every log separator.
+fn bare_host(host: &str) -> &str {
+    match host.rsplit_once(':') {
+        Some((name, port))
+            if !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && !name.contains(':') =>
+        {
+            name
+        }
+        _ => host,
+    }
+}
+
+/// `scrubber` with `host` hidden in either case: a server may log the
+/// address as typed and later repeat it in its canonical lowercase form.
+fn with_host(scrubber: Scrubber, host: &str) -> Scrubber {
+    let scrubber = scrubber.term(host.to_owned());
+    let lower = host.to_ascii_lowercase();
+    if lower != host {
+        scrubber.term(lower)
+    } else {
+        scrubber
+    }
 }
 
 /// `scrubber` plus, as terms, the addresses `text` itself names (a
@@ -579,23 +619,9 @@ fn named_hosts_scrubber(text: &str, scrubber: &Scrubber) -> Scrubber {
             let end = text[start..line_end]
                 .find(after)
                 .map_or(line_end, |i| start + i);
-            let host = text[start..end].trim();
-            // A Joining line names host and port together; the bare host is
-            // what a later line repeats. A bare IPv6 address (`::1`) keeps
-            // its whole form: its last segment is not a port, and stripping
-            // it would register ":" and mangle every log separator.
-            let host = match host.rsplit_once(':') {
-                Some((name, port))
-                    if !port.is_empty()
-                        && port.bytes().all(|b| b.is_ascii_digit())
-                        && !name.contains(':') =>
-                {
-                    name
-                }
-                _ => host,
-            };
+            let host = bare_host(text[start..end].trim());
             if !host.is_empty() {
-                scrubber = scrubber.term(host.to_owned());
+                scrubber = with_host(scrubber, host);
             }
             from = end;
         }
@@ -840,6 +866,29 @@ mod tests {
         assert!(scrubbed.contains("\tServer: <server>"), "{scrubbed}");
         assert!(
             !scrubbed.contains("my-private-smp.example.com"),
+            "{scrubbed}"
+        );
+    }
+
+    #[test]
+    fn a_crash_report_harvests_its_server_field_host_without_a_connecting_line() {
+        let report = "-- Connection --\nDetails:\n\tServer: MC.Example.Net:25565\n\
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
+        let scrubbed = scrub_crash_report_with(report, &Scrubber::bare());
+        assert!(scrubbed.contains("\tServer: <server>"), "{scrubbed}");
+        assert!(
+            !scrubbed.to_lowercase().contains("mc.example.net"),
+            "{scrubbed}"
+        );
+    }
+
+    #[test]
+    fn a_report_log_hides_a_named_host_in_any_case() {
+        let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to MC.Example.Net, 25565\n\
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
+        let scrubbed = report_log(log, &Scrubber::bare());
+        assert!(
+            !scrubbed.to_lowercase().contains("mc.example.net"),
             "{scrubbed}"
         );
     }
