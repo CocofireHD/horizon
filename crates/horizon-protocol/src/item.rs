@@ -1127,7 +1127,7 @@ fn rewrite_block_predicate(r: &mut Reader, w: &mut Writer) -> Result<()> {
     let n = r.count(r.remaining())?;
     let mut entries: Vec<(i32, Vec<u8>)> = Vec::with_capacity(n.min(64));
     for _ in 0..n {
-        let _nested = Nested::enter()?;
+        // `read_added` guards the nesting itself.
         let raw = r.varint()?;
         if let Some((kind, _value, bytes)) = read_added(raw, r)? {
             entries.push((kind, bytes.into_owned()));
