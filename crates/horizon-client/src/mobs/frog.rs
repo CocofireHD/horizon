@@ -1301,6 +1301,8 @@ mod tests {
                 assert!(!goal.can_use(&mut m, &mut cx), "inside the 60 tick cooldown");
                 goal.last_try -= 60;
                 assert!(goal.can_use(&mut m, &mut cx), "the cooldown has passed");
+                goal.start(&mut m, &mut cx);
+                assert_eq!(m.ai.nav.speed_modifier, 1.5, "TryFindLand walks at 1.5");
             },
         );
         assert!(ran, "vanilla data is missing");
