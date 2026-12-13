@@ -600,9 +600,12 @@ pub fn set_up_in(root: &Path, version: &Path, tag: &str, game_version: &str) -> 
     if let Err(e) = fs::rename(&fresh, &to) {
         // Put the previous files back rather than stranding the server without any.
         if had_old && fs::rename(&old, &to).is_err() {
-            return Err(format!(
-                "{e} (the previous game files are in {})",
-                old.display()
+            return Err(crate::i18n::trf(
+                "{error} (the previous game files are in {path})",
+                &[
+                    ("error", &e.to_string()),
+                    ("path", &old.display().to_string()),
+                ],
             ));
         }
         return Err(e.to_string());
