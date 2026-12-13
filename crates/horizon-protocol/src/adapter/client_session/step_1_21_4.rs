@@ -75,12 +75,14 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
             None => return Ok(None),
         },
         // A packet this step can't read goes on as it is, as a chat line does (see PLAYER_CHAT).
-        cb::BOSS_EVENT | cb::PLAYER_INFO_UPDATE | cb::SET_SCORE | cb::RESOURCE_PACK_PUSH => {
-            match text_packet_down(id, payload).ok().flatten() {
-                Some(p) => p,
-                None => return Ok(None),
-            }
-        }
+        cb::BOSS_EVENT
+        | cb::PLAYER_INFO_UPDATE
+        | cb::SET_SCORE
+        | cb::RESOURCE_PACK_PUSH
+        | cb::TAG_QUERY => match text_packet_down(id, payload).ok().flatten() {
+            Some(p) => p,
+            None => return Ok(None),
+        },
         cb::SET_PLAYER_TEAM => team_down(payload)?,
         // The show flag is the last field; 1.21.4 has none.
         cb::UPDATE_ADVANCEMENTS => payload[..payload.len().saturating_sub(1)].to_vec(),
@@ -158,6 +160,7 @@ fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
                 down(prompt);
             }
         }
+        P::TagQuery(q) => block_entity_text_down(&mut q.tag),
         _ => return Ok(None),
     }
     let encoded = p.encode();
@@ -1000,6 +1003,33 @@ mod tests {
         };
         assert_eq!(inline.chat.style, click_old());
         assert_eq!(inline.narration.style, click_old());
+    }
+
+    #[test]
+    fn a_tag_query_answer_takes_the_old_text_form() {
+        let packet = play::Clientbound::TagQuery(play::TagQuery {
+            transaction: 7,
+            tag: Tag::compound([(
+                "front_text",
+                Tag::compound([("messages", Tag::List(vec![click_new()]))]),
+            )]),
+        })
+        .encode();
+        let mut r = Reader::new(&packet);
+        let id = r.varint().unwrap();
+        let down = clientbound(State::Play, id, r.rest()).unwrap().unwrap();
+        let Ok(play::Clientbound::TagQuery(q)) = play::Clientbound::decode(id, &down) else {
+            panic!("tag query");
+        };
+        assert_eq!(q.transaction, 7);
+        let line = q.tag.get("front_text").unwrap().get("messages").unwrap();
+        let Tag::List(lines) = line else {
+            panic!("messages")
+        };
+        let Tag::String(json) = &lines[0] else {
+            panic!("a JSON string line: {:?}", lines[0]);
+        };
+        assert!(json.to_string_lossy().contains("clickEvent"), "{json:?}");
     }
 
     #[test]
