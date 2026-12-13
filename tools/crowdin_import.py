@@ -111,7 +111,7 @@ LOCALES: dict[str, tuple[str, ...]] = {
     "oc_fr": ("oc-FR", "oc"),
     "pl_pl": ("pl-PL", "pl"),
     "pt_br": ("pt-BR",),
-    "pt_pt": ("pt-PT",),
+    "pt_pt": ("pt-PT", "en-PT"),
     "ro_ro": ("ro-RO", "ro"),
     "ru_ru": ("ru-RU", "ru"),
     "sah_sah": ("sah-SAH", "sah"),
