@@ -354,12 +354,17 @@ fn rename_level(world: &Path, name: &str) -> std::io::Result<()> {
     let encoded = gz.finish()?;
     // Beside level.dat, flushed, renamed: a crash here leaves the old name or the new
     // one, never a half-written level.dat in the saved copy.
-    let partial = dat.with_file_name("level.dat.tmp");
-    let mut file = fs::File::create(&partial)?;
+    // Its own temp name: a copied level.dat.tmp in the world must survive a rename.
+    let mut temp = tempfile::Builder::new()
+        .prefix("level.dat.tmp-")
+        .tempfile_in(dat.parent().unwrap())?;
+    let partial = temp.path().to_path_buf();
+    let mut file = temp.as_file_mut();
     file.write_all(&encoded)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&partial, &dat)
+    temp.persist(&dat).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Moves the world to the system's trash, where the player can still get it back.
