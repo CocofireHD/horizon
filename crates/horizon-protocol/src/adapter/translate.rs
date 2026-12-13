@@ -1371,28 +1371,35 @@ pub(crate) mod v1_21_11 {
         fn a_slimes_size_moves_to_18_with_its_new_flags() {
             use crate::entity_data::{Value, serializer};
             let session = Session::new(ServerVersion::V1_21_11);
-            session.kinds.lock().unwrap().insert(1, entity::SLIME);
-            let mut p = play::SetEntityData {
-                id: 1,
-                values: vec![(16, serializer::INT, Value::Int(4))],
-            };
-            entity_data(&session, &mut p);
-            assert!(p.values.contains(&(18, serializer::INT, Value::Int(4))));
-            assert!(
-                p.values
-                    .contains(&(16, serializer::BOOLEAN, Value::Bool(false)))
-            );
-            assert!(
-                p.values
-                    .contains(&(17, serializer::BOOLEAN, Value::Bool(false)))
-            );
-            // A partial update without the size leaves the flags alone.
-            let mut partial = play::SetEntityData {
-                id: 1,
-                values: vec![(0, serializer::BYTE, Value::Byte(0))],
-            };
-            entity_data(&session, &mut partial);
-            assert_eq!(partial.values.len(), 1);
+            for (id, kind) in [(1, entity::SLIME), (2, entity::MAGMA_CUBE)] {
+                session.kinds.lock().unwrap().insert(id, kind);
+                let mut p = play::SetEntityData {
+                    id,
+                    values: vec![(16, serializer::INT, Value::Int(4))],
+                };
+                entity_data(&session, &mut p);
+                assert!(
+                    p.values.contains(&(18, serializer::INT, Value::Int(4))),
+                    "{kind:?} size"
+                );
+                assert!(
+                    p.values
+                        .contains(&(16, serializer::BOOLEAN, Value::Bool(false))),
+                    "{kind:?} flag at 16"
+                );
+                assert!(
+                    p.values
+                        .contains(&(17, serializer::BOOLEAN, Value::Bool(false))),
+                    "{kind:?} flag at 17"
+                );
+                // A partial update without the size leaves the flags alone.
+                let mut partial = play::SetEntityData {
+                    id,
+                    values: vec![(0, serializer::BYTE, Value::Byte(0))],
+                };
+                entity_data(&session, &mut partial);
+                assert_eq!(partial.values.len(), 1, "{kind:?} partial");
+            }
         }
         #[test]
         fn a_1_21_11_time_becomes_the_overworld_clock() {
