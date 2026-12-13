@@ -180,6 +180,32 @@ fn damage_wakes_a_sleeper_before_it_lands() {
     assert_eq!(game.sleep_timer, 0, "a forceful wake leaves no fade");
 }
 
+/// Environmental damage lands during the motion tick, after the hurt
+/// funnel's own wake had its chance: `tick_sleep` stands the marked
+/// sleeper up (`hurtServer`'s stop-sleeping).
+#[test]
+#[ignore = "daily"]
+fn environmental_damage_wake_stands_the_sleeper_up_in_tick_sleep() {
+    let mut resources = None;
+    let mut game = server_game(&mut resources);
+    game.world.day_time = 18000;
+    let head = place_bed(&mut game, 2, "minecraft:red_bed");
+    game.player = Some(PlayerMotion::new(game.motion, Vec3::new(2.5, 64.0, 3.5)).unwrap());
+    game.try_sleep(head);
+    assert_eq!(game.sleeping, Some(head), "the player lay in the bed");
+    game.player.as_mut().unwrap().wake_sleeping_pending = true;
+    game.tick_sleep();
+    assert!(
+        game.sleeping.is_none(),
+        "the marked wake stood the sleeper up"
+    );
+    assert_eq!(game.sleep_timer, 0, "a forceful wake leaves no fade");
+    assert!(
+        !game.player.as_ref().unwrap().wake_sleeping_pending,
+        "the mark is consumed"
+    );
+}
+
 /// `LivingEntity.hurtServer`: a hit refused before the damage lands (here
 /// the invulnerable ability) does not stop sleep.
 #[test]

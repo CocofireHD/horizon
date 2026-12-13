@@ -2968,6 +2968,53 @@ fn resident_bubble_columns_and_nautilus_preserve_their_air_rules() {
     assert_eq!(w.player.health.health(), 18.0);
 }
 
+/// `LivingEntity.hurtServer` through environmental damage: drowning a
+/// sleeper marks the wake for the owning tick (lava, fire, drowning and
+/// freezing all route through these hits), while a refused hit
+/// (invulnerable) marks nothing.
+#[test]
+#[ignore = "daily"]
+fn environmental_damage_marks_a_sleeping_player_to_wake() {
+    let Some(v) = crate::test_fixtures::vanilla() else {
+        return;
+    };
+    let (assets, render, binding, resources) = (&v.assets, &v.render, &v.collision, &v.motion);
+    let mut scene = World::test_scene(assets, render, 3).unwrap();
+    let water = assets.registry.default_state("minecraft:water").unwrap();
+    scene.set(20, 4, 20, water).unwrap();
+    scene.set(20, 5, 20, water).unwrap();
+    let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 4.0, 20.5)).unwrap();
+    let mut w = MotionWorld {
+        tag_items: None,
+        block_registries: None,
+        loop_context: crate::test_resources::server_loop_context(),
+        damage_hooks: &crate::health::DamageHooks::NONE,
+        entities: &[],
+        player: &mut player,
+        scene: &mut scene,
+        assets,
+        collision_binding: binding,
+        resources,
+        health: &resources.health,
+    };
+    w.player.sleeping = true;
+    w.player.air = -19;
+    w.fluid_base_tick().unwrap();
+    w.tick_environment_damage().unwrap();
+    assert_eq!(w.player.health.health(), 18.0, "drowning hurt the sleeper");
+    assert!(w.player.wake_sleeping_pending, "the hit marks the wake");
+    w.player.wake_sleeping_pending = false;
+    w.player.invulnerable = true;
+    w.player.air = -19;
+    w.fluid_base_tick().unwrap();
+    w.tick_environment_damage().unwrap();
+    assert_eq!(w.player.health.health(), 18.0);
+    assert!(
+        !w.player.wake_sleeping_pending,
+        "a refused hit marks no wake"
+    );
+}
+
 #[test]
 #[ignore = "daily"]
 fn resident_mixed_fluids_use_lava_height_for_ground_jumps() {

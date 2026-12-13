@@ -184,7 +184,7 @@ impl Game<'_> {
                 .as_ref()
                 .map_or(0, |s| s.enchantment_level("minecraft:respiration") as i32);
             let Some(player) = game.player.as_mut() else {
-                return (Vec::new(), None);
+                return (Vec::new(), None, false);
             };
             player.fluids.boat = boat;
             player.respiration = respiration;
@@ -285,6 +285,7 @@ impl Game<'_> {
             let _ = w.server_block_damage(start);
             let _ = w.update_soul_speed_block();
             let _ = w.tick_environment_damage();
+            let wake_pending = std::mem::take(&mut w.player.wake_sleeping_pending);
             let _ = w.apply_fire_contact();
             let _ = w.server_hazards_tick(in_wall);
             // LivingEntity.aiStep: a Riptide spin counts down on the server's
@@ -337,7 +338,7 @@ impl Game<'_> {
             soul = game.tick_soul_speed();
             game.handle_shoulder_entities();
             let Some(player) = game.player.as_mut() else {
-                return (Vec::new(), None);
+                return (Vec::new(), None, wake_pending);
             };
             let _ = player.peaceful_regeneration(&game.loop_context, rules);
             let _ = player.food_tick(
@@ -373,7 +374,7 @@ impl Game<'_> {
             // events and marked velocity through the existing guest path.
             game.touch_pufferfish();
             let Some(player) = game.player.as_mut() else {
-                return (events, None);
+                return (events, None, wake_pending);
             };
             // Landing damage from this travel reaches the tracker too.
             events.append(&mut player.events);
@@ -436,13 +437,18 @@ impl Game<'_> {
                     }
                 });
             }
-            (events, velocity)
+            (events, velocity, wake_pending)
         });
-        let Some((events, marked)) = events else {
+        let Some((events, marked, wake_pending)) = events else {
             return;
         };
         #[cfg(test)]
         TRACE.with_borrow_mut(|trace| trace.push((conn, merged)));
+        // Environmental damage woke the sleeper during the tick above: stand
+        // the guest up now that the turn's borrow is released.
+        if wake_pending && let Some(gi) = self.guest_index(conn) {
+            self.wake_guest(gi, true, true);
+        }
         if let Some((at, velocity)) = soul
             && let Some(host) = self.lan.as_ref()
         {
