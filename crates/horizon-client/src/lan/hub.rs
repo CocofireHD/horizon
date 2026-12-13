@@ -2787,10 +2787,10 @@ impl Hub {
                     // profile holds its place, and the old connection's Left
                     // can be lost with it, so without this the two rows would
                     // load and save the same player as ghosts of each other.
-                    while let Some(i) = self.guests.find_index_by_uuid(
-                        j.uuid,
-                        |g| g.conn != j.conn && g.participates_online(),
-                    ) {
+                    while let Some(i) = self
+                        .guests
+                        .find_index_by_uuid(j.uuid, |g| g.conn != j.conn && g.participates_online())
+                    {
                         let conn = self.guests[i].conn;
                         self.kick(
                             conn,
