@@ -715,6 +715,14 @@ fn strip_id(body: Vec<u8>) -> Vec<u8> {
 
 /// Before 1.21 these registries were static. Keep their old ids and provide the names the native
 /// client resolves through RegistryData, without pretending to synchronize newer custom definitions.
+/// A decoration style as JSON text to the tag it carries, without the component
+/// reader's content requirement (a style may be only {color, italic}).
+fn style_from_json(s: &str) -> Option<horizon_core::nbt::Tag> {
+    use horizon_world::datafix::json;
+    let value = json::parse_prefix_strict(&s.encode_utf16().collect::<Vec<_>>())?;
+    json::to_nbt(&value)
+}
+
 /// One registry entry's known text fields, from a <=1.21.4 server's JSON strings to
 /// components (`None` when the packet held no such field or would not decode: it then
 /// passes as it was). The mirror of the session's down-conversion.
@@ -726,6 +734,22 @@ fn registry_text_up_payload(payload: &[u8]) -> Option<Vec<u8>> {
     let mut w = Writer::new();
     configuration::RegistryData::write(&data, &mut w);
     Some(w.data)
+}
+
+/// A JSON-string text field to its component tag; whether it changed.
+fn parse_text_field(value: &mut horizon_core::nbt::Tag) -> bool {
+    use horizon_core::nbt::Tag;
+    if let Tag::String(s) = &*value {
+        let mut w = Writer::new();
+        w.string(&s.to_string_lossy());
+        if let Ok(tag) =
+            crate::adapter::translate::v1_20_2::text::read_component(&mut Reader::new(&w.data))
+        {
+            *value = tag;
+            return true;
+        }
+    }
+    false
 }
 
 /// The known text fields of one registry's entries as components; whether any changed.
@@ -741,25 +765,13 @@ fn registry_entry_text_up(data: &mut configuration::RegistryData) -> bool {
         _ => &[],
     };
     let mut changed = false;
-    let mut parse = |value: &mut Tag| {
-        if let Tag::String(s) = &*value {
-            let mut w = Writer::new();
-            w.string(&s.to_string_lossy());
-            if let Ok(tag) =
-                crate::adapter::translate::v1_20_2::text::read_component(&mut Reader::new(&w.data))
-            {
-                *value = tag;
-                changed = true;
-            }
-        }
-    };
     for entry in &mut data.entries {
         let Some(Tag::Compound(compound)) = &mut entry.data else {
             continue;
         };
         for key in keys {
             if let Some(value) = compound.get_mut(&horizon_core::nbt::JavaString::from(*key)) {
-                parse(value);
+                changed |= parse_text_field(value);
             }
         }
         if data.registry == "minecraft:chat_type" {
@@ -769,7 +781,14 @@ fn registry_entry_text_up(data: &mut configuration::RegistryData) -> bool {
                     && let Some(style) =
                         decoration.get_mut(&horizon_core::nbt::JavaString::from("style"))
                 {
-                    parse(style);
+                    // A decoration style need not carry content (a bare {color, italic}
+                    // style), which the component reader refuses: parse it as plain JSON.
+                    if let Tag::String(s) = &*style
+                        && let Some(tag) = style_from_json(&s.to_string_lossy())
+                    {
+                        *style = tag;
+                        changed = true;
+                    }
                 }
             }
         }
@@ -2888,6 +2907,36 @@ mod tests {
             up.entries[0].data.as_ref().unwrap().get("description"),
             Some(&Tag::String("plain".into()))
         );
+        // A chat-type decoration style with no content key (a bare {color, italic})
+        // still parses, for both sides.
+        let chat_type = entry(
+            "minecraft:chat_type",
+            Tag::compound([
+                (
+                    "chat",
+                    Tag::compound([(
+                        "style",
+                        Tag::String("{\"color\":\"gray\",\"italic\":true}".into()),
+                    )]),
+                ),
+                (
+                    "narration",
+                    Tag::compound([(
+                        "style",
+                        Tag::String("{\"color\":\"gray\",\"italic\":true}".into()),
+                    )]),
+                ),
+            ]),
+        );
+        let down = send(ServerVersion::V1_21_4, &chat_type);
+        let data = down.entries[0].data.as_ref().unwrap();
+        for side in ["chat", "narration"] {
+            let style = data.get(side).unwrap().get("style").unwrap();
+            assert!(
+                matches!(style, Tag::Compound(_)),
+                "{side} style parses: {style:?}"
+            );
+        }
         // Painting title/author convert the same way.
         let painting = entry(
             "minecraft:painting_variant",
