@@ -2070,6 +2070,9 @@ pub fn register_piglin(m: &mut Mob) {
     g.add(4, NotRiding(PiglinAvoidRepellent));
     g.add(4, GoToWantedItem);
     g.add(4, Celebrate);
+    // `PiglinAi.createIdleMovementBehaviors`: `InteractWith.of(PIGLIN, 8,
+    // INTERACTION_TARGET, 0.6, 2)` ahead of the plain stroll.
+    g.add(5, NotRiding(BruteVisit::new(Species::Piglin)));
     g.add(5, NotRiding(Stroll::avoiding_water(0.6)));
     g.add(5, LookAtLoved);
     g.add(6, LookAtPlayer::new(8.0));
@@ -5032,6 +5035,28 @@ mod brute_home_tests {
                 assert!(
                     !goal.can_use(&mut m, &mut cx),
                     "already within the close-enough distance"
+                );
+            }),
+            "vanilla data is missing"
+        );
+        // The piglin twin (`PiglinAi`): a piglin walks to a piglin the same way.
+        assert!(
+            with_built_test_world(&near_piglin, build, |w, _| {
+                let mut test_level = crate::health::TestLevel::new(3);
+                let mut events = Vec::new();
+                let mut kind = kind();
+                Arc::make_mut(&mut kind).species = Species::Piglin;
+                let mut m = Mob::new(1, kind, Vec3::new(0.5, 0.0, 0.5), 0.0);
+                m.on_ground = true;
+                let mut cx = Cx {
+                    w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = BruteVisit::new(Species::Piglin);
+                assert!(
+                    goal.can_use(&mut m, &mut cx),
+                    "a piglin 5 blocks away is visited"
                 );
             }),
             "vanilla data is missing"
