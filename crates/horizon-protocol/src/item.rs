@@ -1128,7 +1128,10 @@ fn rewrite_block_predicate(r: &mut Reader, w: &mut Writer) -> Result<()> {
     let mut entries: Vec<(i32, Vec<u8>)> = r.vec_for(n)?;
     for _ in 0..n {
         Reader::grow_charged(&mut entries, n);
-        // `read_added` guards the nesting itself.
+        // Both guards stay: `read_added`'s frame alone overflows the network
+        // stack before the depth limit on deeply nested matchers (CI
+        // overflowed at one level per matcher; two levels refuse cleanly).
+        let _nested = Nested::enter()?;
         let raw = r.varint()?;
         if let Some((kind, value, _bytes)) = read_added(raw, r)? {
             // Serialize the normalized value: read_added's bytes are the
