@@ -3483,21 +3483,23 @@ pub fn eula_agreed(folder: &Path) -> bool {
     let mut entries: Vec<Vec<char>> = Vec::new();
     for &c in text.iter().chain(std::iter::once(&'\n')) {
         if c == '\n' {
-            let trailing = physical.iter().rev().take_while(|&&b| b == '\\').count();
+            // A continued segment's leading whitespace goes, its trailing backslash too.
+            let mut piece: Vec<char> = if continuing {
+                physical
+                    .iter()
+                    .skip_while(|c| matches!(c, ' ' | '\t' | '\u{c}'))
+                    .copied()
+                    .collect()
+            } else {
+                std::mem::take(&mut physical)
+            };
+            let trailing = piece.iter().rev().take_while(|&&b| b == '\\').count();
             if trailing % 2 == 1 {
-                physical.pop();
-                logical.extend(physical.drain(..));
+                piece.pop();
+                logical.extend(piece);
                 continuing = true;
             } else {
-                if continuing {
-                    logical.extend(
-                        physical
-                            .iter()
-                            .skip_while(|c| matches!(c, ' ' | '\t' | '\u{c}')),
-                    );
-                } else {
-                    logical.extend(physical.drain(..));
-                }
+                logical.extend(piece);
                 entries.push(std::mem::take(&mut logical));
                 continuing = false;
             }
@@ -9495,6 +9497,10 @@ pub fn {f}("
         assert!(!check(b"other=true\n"));
         // A continued line joins: the eula on the next physical line is part of `other`.
         assert!(!check(b"other=x\\\neula:true\n"));
+        assert!(
+            check(b"eula=tr\\\n u\\\n e\n"),
+            "multi-segment continuation"
+        );
         // A bare key overrides with an empty value.
         assert!(!check(b"eula:true\neula\n"));
         assert!(check(b"eula\neula=true\n"));
