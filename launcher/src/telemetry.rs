@@ -573,9 +573,22 @@ fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
 /// A game log as a bug report carries it: without chat, the server addresses and everything
 /// `scrubber` knows hidden.
 pub fn report_log(text: &str, scrubber: &Scrubber) -> String {
+    report_log_harvesting(text, text, scrubber)
+}
+
+/// `report_log` with the named addresses harvested from `harvest_from` too:
+/// in a long session the Connecting/Joining line that names the server ages
+/// out of the kept tail while a later kick repeating it stays, so the report
+/// body is harvested against a wider tail than the one it keeps.
+fn report_log_harvesting(text: &str, harvest_from: &str, scrubber: &Scrubber) -> String {
     let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
     let joined = kept.join("\n");
-    named_hosts_scrubber(&joined, scrubber).scrub(&hide_server_addresses(&joined))
+    let harvest: Vec<&str> = harvest_from
+        .lines()
+        .filter(|l| !l.contains("[CHAT]"))
+        .collect();
+    let harvest = harvest.join("\n");
+    named_hosts_scrubber(&harvest, scrubber).scrub(&hide_server_addresses(&joined))
 }
 
 /// The bare host of a named address: a Joining line names host and port
@@ -595,16 +608,22 @@ fn bare_host(host: &str) -> &str {
     }
 }
 
-/// `scrubber` with `host` hidden in either case: a server may log the
-/// address as typed and later repeat it in its canonical lowercase form.
+/// `scrubber` with `host` hidden in any case: a server may log the address
+/// as typed and later repeat it lower- or uppercased, and term replacement
+/// is case-sensitive. A host with fewer than three letters or digits (a
+/// bare `::1`) registers no term: as a substring it would mangle every
+/// longer address containing it (`fd00::1`).
 fn with_host(scrubber: Scrubber, host: &str) -> Scrubber {
-    let scrubber = scrubber.term(host.to_owned());
-    let lower = host.to_ascii_lowercase();
-    if lower != host {
-        scrubber.term(lower)
-    } else {
-        scrubber
+    if host.chars().filter(|c| c.is_ascii_alphanumeric()).count() < 3 {
+        return scrubber;
     }
+    let mut scrubber = scrubber.term(host.to_owned());
+    for variant in [host.to_ascii_lowercase(), host.to_ascii_uppercase()] {
+        if variant != host {
+            scrubber = scrubber.term(variant);
+        }
+    }
+    scrubber
 }
 
 /// `scrubber` plus, as terms, the addresses `text` itself names (a
@@ -637,8 +656,13 @@ fn named_hosts_scrubber(text: &str, scrubber: &Scrubber) -> Scrubber {
 
 /// The end of the game's log as a bug report would carry it: scrubbed, without chat.
 pub fn log_for_report() -> Option<String> {
-    let (_, text) = backend::read_logs(300, false).ok()?;
-    let mut log = report_log(&text, &scrubber());
+    // Harvest the named server addresses from a wide tail: the line that
+    // names the server may have aged out of the 300 lines the report keeps.
+    let (_, wide) = backend::read_logs(5000, false).ok()?;
+    let wide_lines: Vec<&str> = wide.lines().collect();
+    let kept = &wide_lines[wide_lines.len().saturating_sub(300)..];
+    let kept = kept.join("\n");
+    let mut log = report_log_harvesting(&kept, &wide, &scrubber());
     // Within the item's size, the newest lines first to stay.
     while log.len() > 64 * 1024 {
         let cut = log.find('\n').map_or(log.len(), |i| i + 1);
@@ -901,12 +925,27 @@ mod tests {
     #[test]
     fn a_report_log_hides_a_named_host_in_any_case() {
         let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to MC.Example.Net, 25565\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net\n\
+            [10:00:02] [Render thread/INFO]: Horizon: disconnected: kicked by MC.EXAMPLE.NET";
         let scrubbed = report_log(log, &Scrubber::bare());
         assert!(
             !scrubbed.to_lowercase().contains("mc.example.net"),
             "{scrubbed}"
         );
+    }
+
+    #[test]
+    fn a_report_log_hides_a_host_named_only_outside_the_kept_tail() {
+        let body =
+            "[10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
+        let wide = "[09:00:00] [Server Connector #1/INFO]: Connecting to mc.example.net, 25565\n\
+            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
+        let scrubbed = report_log_harvesting(body, wide, &Scrubber::bare());
+        assert!(
+            !scrubbed.to_lowercase().contains("mc.example.net"),
+            "{scrubbed}"
+        );
+        assert!(scrubbed.contains("kicked by"), "{scrubbed}");
     }
 
     #[test]
