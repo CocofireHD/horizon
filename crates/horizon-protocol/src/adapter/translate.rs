@@ -396,7 +396,8 @@ pub fn clientbound(
             | cb::RECIPE_BOOK_ADD
             | cb::PLACE_GHOST_RECIPE
             | cb::COMMANDS
-            | cb::AWARD_STATS,
+            | cb::AWARD_STATS
+            | cb::UPDATE_RECIPES,
         ) => redecode(ids, id, payload)?,
         _ => return Ok(Some((id, before.or(normalized_text)))),
     };
@@ -2786,6 +2787,39 @@ mod tests {
         assert_eq!(id, packet_ids::play::clientbound::AWARD_STATS);
         let stats = play::StatList::read(&mut Reader::new(&body.unwrap())).unwrap();
         assert_eq!(stats, vec![(1, 1013, 3), (8, 71, 5)]);
+    }
+
+    #[test]
+    fn update_recipes_take_the_pinned_ids_through_translate() {
+        use crate::packets::recipes::{HolderSet, SlotDisplay, UpdateRecipes};
+        let session = Session::new(ServerVersion::V1_21_8);
+        // 1.21.8's own bytes: emerald is 863 there (1013 pinned), and its
+        // SlotDisplay Item type is 2 (pinned 4).
+        let mut w = Writer::new();
+        w.varint(1);
+        w.string("input");
+        w.varint(1);
+        w.varint(863);
+        w.varint(1); // one stonecutter entry
+        w.varint(2); // holder set of one
+        w.varint(863);
+        w.varint(2); // SlotDisplay Item, in 1.21.8's numbering
+        w.varint(863);
+        let (id, body) = clientbound(
+            &session,
+            State::Play,
+            packet_ids::play::clientbound::UPDATE_RECIPES,
+            &w.data,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(id, packet_ids::play::clientbound::UPDATE_RECIPES);
+        let out = UpdateRecipes::read(&mut Reader::new(&body.unwrap())).unwrap();
+        assert_eq!(out.properties, vec![("input".to_string(), vec![1013])]);
+        assert_eq!(
+            out.stonecutter,
+            vec![(HolderSet::Items(vec![1013]), SlotDisplay::Item(1013))]
+        );
     }
 
     #[test]
