@@ -965,6 +965,36 @@ fn older_layout(kind: i32, r: &mut Reader) -> Result<Older> {
             w.string(&tag);
             Older::Rewritten(w.data)
         }
+        // DamageResistant in the pinned HolderSet layout (26.1 and 26.2; older sends a bare tag, above):
+        // its blocks take their pinned ids here, as pot decorations' items do.
+        DAMAGE_RESISTANT if ids::reading_older() => {
+            let mut w = Writer::new();
+            match r.varint()? {
+                0 => {
+                    w.varint(0);
+                    w.string(&r.string(32767)?);
+                }
+                first => {
+                    let n = usize::try_from(first)
+                        .map_err(|_| crate::Error::new("negative holder set size"))?
+                        - 1;
+                    if n > r.remaining() {
+                        return Err(crate::Error::new("holder set past the end"));
+                    }
+                    let blocks: Vec<i32> = (0..n)
+                        .map(|_| r.varint().map(ids::block))
+                        .collect::<Result<Vec<_>>>()?
+                        .into_iter()
+                        .filter(|&block| block >= 0)
+                        .collect();
+                    w.varint(blocks.len() as i32 + 1);
+                    for block in blocks {
+                        w.varint(block);
+                    }
+                }
+            }
+            Older::Rewritten(w.data)
+        }
         // BlocksAttacks.bypassedBy: a bare tag, not the pinned HolderSet (1.21.5 to 1.21.11). The whole
         // component is read in that layout and written again in the pinned one.
         BLOCKS_ATTACKS if quirks.blocks_attacks_bypass_is_tag => {
@@ -1785,6 +1815,47 @@ mod tests {
         }
         let _up = ids::renumbering(old, Way::Up);
         assert_eq!(HashedSlot::read(&mut Reader::new(&w.data)).unwrap(), hashed);
+    }
+
+    #[test]
+    fn an_older_servers_damage_resistant_blocks_take_pinned_ids_and_back() {
+        use crate::adapter::{
+            ServerVersion,
+            ids::{self, Way},
+        };
+        let old = ServerVersion::V26_2.ids().unwrap();
+        // A HolderSet<Block> in 26.2 ids: bamboo_planks 23 (24 pinned), stone 1.
+        let mut stored = Writer::new();
+        stored.varint(3);
+        stored.varint(23);
+        stored.varint(1);
+        let mut stack = Stack::new(1, 1);
+        stack
+            .added
+            .push((component::DAMAGE_RESISTANT, Component::Raw(stored.data)));
+        let mut wire = Writer::new();
+        Template::write(&stack, &mut wire);
+        let pinned = {
+            let _up = ids::renumbering(old, Way::Up);
+            Template::read(&mut Reader::new(&wire.data)).unwrap()
+        };
+        let mut want = Writer::new();
+        want.varint(3);
+        want.varint(24);
+        want.varint(1);
+        assert_eq!(
+            pinned.added,
+            vec![(component::DAMAGE_RESISTANT, Component::Raw(want.data))]
+        );
+        // Back down for the older client, and up again: the same pinned set.
+        let mut wire = Writer::new();
+        {
+            let _down = ids::renumbering(old, Way::Down);
+            Template::write(&pinned, &mut wire);
+        }
+        let _up = ids::renumbering(old, Way::Up);
+        let back = Template::read(&mut Reader::new(&wire.data)).unwrap();
+        assert_eq!(back.added, pinned.added);
     }
 
     #[test]

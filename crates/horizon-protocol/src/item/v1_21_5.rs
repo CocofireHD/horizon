@@ -17,11 +17,45 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return super::skip::blocks_attacks_bypass(bytes, false).ok();
     }
+    if kind == component::DAMAGE_RESISTANT && matches!(ids::active(), Some((_, ids::Way::Down))) {
+        return renumber_block_holder_set(&mut Reader::new(bytes)).ok();
+    }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
     } else {
         None
     }
+}
+
+/// A `HolderSet<Block>` value renumbered for this thread's direction: read
+/// in the sender's numbering, written in the pinned version's on the way
+/// up and the older client's on the way down. A named tag passes through;
+/// a block with no counterpart on the other side drops out of the set.
+fn renumber_block_holder_set(r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    match r.varint()? {
+        0 => {
+            w.varint(0);
+            w.string(&r.string(32767)?);
+        }
+        first => {
+            let n = usize::try_from(first).map_err(|_| Error::new("negative holder set size"))? - 1;
+            if n > r.remaining() {
+                return Err(Error::new("holder set past the end"));
+            }
+            let blocks: Vec<i32> = (0..n)
+                .map(|_| r.varint().map(ids::block))
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .filter(|&block| block >= 0)
+                .collect();
+            w.varint(blocks.len() as i32 + 1);
+            for block in blocks {
+                w.varint(block);
+            }
+        }
+    }
+    Ok(w.data)
 }
 
 fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
