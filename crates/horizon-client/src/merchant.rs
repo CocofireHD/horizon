@@ -20,7 +20,7 @@ pub fn can_level_up(level: i32) -> bool {
     (1..5).contains(&level)
 }
 pub fn min_xp(level: i32) -> i32 {
-    if can_level_up(level) {
+    if (1..=5).contains(&level) {
         LEVEL_XP[level as usize - 1]
     } else {
         0
@@ -1143,6 +1143,9 @@ mod tests {
         assert_eq!(x, y);
         assert_ne!(x, z);
         assert_eq!(min_xp(2), 10);
+        assert_eq!(min_xp(5), 250);
+        assert_eq!(min_xp(1), 0);
+        assert_eq!(min_xp(6), 0);
         assert_eq!(max_xp(2), 70);
         assert!(!can_level_up(5));
     }
