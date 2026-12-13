@@ -4,6 +4,19 @@ use super::*;
 use crate::Error;
 
 pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    if matches!(
+        kind,
+        component::ENTITY_DATA
+            | component::BUCKET_ENTITY_DATA
+            | component::BLOCK_ENTITY_DATA
+            | component::BEES
+    ) && matches!(ids::active(), Some((_, ids::Way::Up)))
+    {
+        // An older sender's embedded sign lines and custom names are JSON strings;
+        // stored raw values are pinned, so they become components here (the mirror
+        // of the down conversion, which would otherwise encode the string again).
+        return entity_data_up(kind, r).map(Some);
+    }
     if ids::quirks().components_before_1_21_6 {
         rewrite(kind, r, true)
     } else {
@@ -41,6 +54,43 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// An entity-data value from an older sender in the pinned form: its embedded sign
+/// lines and custom names as components.
+fn entity_data_up(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    if kind != component::BEES {
+        if kind != component::BUCKET_ENTITY_DATA {
+            w.varint(r.varint()?);
+        }
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::sign_text_up(&mut tag);
+        w.nbt(&tag);
+        return Ok(w.data);
+    }
+    let n = r.count(r.remaining())?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        w.varint(r.varint()?);
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::sign_text_up(&mut tag);
+        w.nbt(&tag);
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    Ok(w.data)
+}
+
+/// Whether `tag` serializes under the network writer's limits (a converted value that
+/// does not is refused by the caller instead of becoming `End`).
+fn writable(tag: &Tag) -> bool {
+    horizon_core::nbt::write_network_into(
+        tag,
+        horizon_core::nbt::Limits::default(),
+        &mut Vec::new(),
+    )
+    .is_ok()
+}
+
 /// An entity-data value for an older client: the embedded compound's text in the JSON-string
 /// form it reads (with its type id copied, where the component carries one).
 fn entity_data_down(bytes: &[u8], typed: bool) -> Result<Vec<u8>> {
@@ -51,6 +101,9 @@ fn entity_data_down(bytes: &[u8], typed: bool) -> Result<Vec<u8>> {
     }
     let mut tag = r.nbt()?;
     crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+    if !writable(&tag) {
+        return Err(Error::new("entity data too deep to write"));
+    }
     w.nbt(&tag);
     if r.remaining() != 0 {
         return Err(Error::new("trailing entity data bytes"));
@@ -68,6 +121,9 @@ fn bees_down(bytes: &[u8]) -> Result<Vec<u8>> {
         w.varint(r.varint()?);
         let mut tag = r.nbt()?;
         crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+        if !writable(&tag) {
+            return Err(Error::new("bee entity data too deep to write"));
+        }
         w.nbt(&tag);
         w.varint(r.varint()?);
         w.varint(r.varint()?);
@@ -302,6 +358,46 @@ mod tests {
         assert_eq!(r.varint().unwrap(), 600);
         assert_eq!(r.varint().unwrap(), 0);
         assert_eq!(r.remaining(), 0);
+    }
+
+    /// A legacy entity-data CustomName (a JSON string) is normalized to a component on
+    /// read, so writing it down again encodes it once, not twice.
+    #[test]
+    fn a_legacy_custom_name_is_normalized_on_read_not_double_encoded_on_write() {
+        let mut legacy = Writer::new();
+        legacy.varint(54);
+        legacy.nbt(&Tag::compound([(
+            "CustomName",
+            Tag::String("{\"text\":\"Bob\"}".into()),
+        )]));
+        let pinned = {
+            let _up = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Up);
+            match Component::read(component::ENTITY_DATA, &mut Reader::new(&legacy.data)).unwrap() {
+                Component::Raw(bytes) => bytes,
+                _ => panic!("entity data reads raw"),
+            }
+        };
+        let mut r = Reader::new(&pinned);
+        assert_eq!(r.varint().unwrap(), 54);
+        let tag = r.nbt().unwrap();
+        assert_eq!(
+            tag.get("CustomName"),
+            Some(&Tag::String("Bob".into())),
+            "normalized to the pinned component form: {tag:?}"
+        );
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            Component::Raw(pinned).write(component::ENTITY_DATA, &mut w);
+        }
+        let mut r = Reader::new(&w.data);
+        assert_eq!(r.varint().unwrap(), 54);
+        let tag = r.nbt().unwrap();
+        assert_eq!(
+            tag.get("CustomName"),
+            Some(&Tag::String("\"Bob\"".into())),
+            "encoded once, as a JSON string: {tag:?}"
+        );
     }
 
     fn bytes(hex: &str) -> Vec<u8> {

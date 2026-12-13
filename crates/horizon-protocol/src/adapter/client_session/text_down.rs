@@ -8,6 +8,7 @@
 //! An event 1.21.4 has no action for, or does not accept from a server (`open_file`), is left out.
 //!
 //! The item components of a `show_item` are not converted.
+use crate::buf::{Reader, Writer};
 use horizon_core::nbt::{JavaString, Tag};
 use horizon_world::datafix::json::{self, Json};
 
@@ -209,6 +210,44 @@ fn text_json(tag: &Tag) -> Json {
             )
         }
         other => json::from_nbt(other),
+    }
+}
+
+/// The JSON string `s` as a component tag, through the legacy component reader; `None`
+/// when it does not parse as one (the string then stays as it is).
+fn component_from_json(s: &str) -> Option<Tag> {
+    let mut w = Writer::new();
+    w.string(s);
+    crate::adapter::translate::v1_20_2::text::read_component(&mut Reader::new(&w.data)).ok()
+}
+
+/// A pre-1.21.5 block entity tag's sign lines and `CustomName`, from JSON strings to
+/// components (the mirror of `block_entity_text_down`).
+pub(crate) fn sign_text_up(tag: &mut Tag) {
+    let Tag::Compound(root) = tag else {
+        return;
+    };
+    for side in ["front_text", "back_text"] {
+        let Some(Tag::Compound(text)) = root.get_mut(&JavaString::from(side)) else {
+            continue;
+        };
+        for list in ["messages", "filtered_messages"] {
+            if let Some(Tag::List(lines)) = text.get_mut(&JavaString::from(list)) {
+                for line in lines.iter_mut() {
+                    if let Tag::String(s) = &*line
+                        && let Some(tag) = component_from_json(&s.to_string_lossy())
+                    {
+                        *line = tag;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(name) = root.get_mut(&JavaString::from("CustomName"))
+        && let Tag::String(s) = &*name
+        && let Some(tag) = component_from_json(&s.to_string_lossy())
+    {
+        *name = tag;
     }
 }
 
