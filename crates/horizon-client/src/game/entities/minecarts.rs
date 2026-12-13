@@ -918,6 +918,7 @@ impl Game<'_> {
         c.tick_count += 1;
         // The tick-end lava pass reads this after the tick clears the flag.
         c.first_tick_now = c.first_tick;
+        c.last_tick = Some(self.ticks);
         c.previous = c.position;
         c.previous_yaw = c.yaw;
         c.previous_pitch = c.pitch;
