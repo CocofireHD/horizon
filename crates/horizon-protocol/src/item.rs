@@ -1793,7 +1793,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn an_older_servers_repairable_items_take_pinned_ids_and_back() {
         use crate::adapter::{
             ServerVersion,
