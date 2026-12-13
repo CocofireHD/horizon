@@ -1872,7 +1872,7 @@ impl Font {
         let (x, y) = region.place(cols, 16, rgba, self.atlas, self.region)?;
         Some(Glyph {
             rect: Some(glyph_rect(x, y, cols, 16, self.atlas)),
-            ..hex_glyph(&h, width)
+            ..hex_glyph(&h, cols)
         })
     }
     /// Starts the random `random_glyph` draws on over from `seed`.
@@ -2317,7 +2317,8 @@ fn hex_pixels(h: &HexGlyph, width: u32) -> Vec<u8> {
     let cols = width.min(32);
     let mut rgba = Vec::with_capacity((cols * 16 * 4) as usize);
     for row in h.rows {
-        for bit in h.left..h.left.saturating_add(cols) {
+        for i in 0..cols {
+            let bit = h.left.saturating_add(i);
             let set = bit < 32 && (row >> (31 - bit)) & 1 != 0;
             rgba.extend(if set { [255; 4] } else { [0; 4] });
         }
