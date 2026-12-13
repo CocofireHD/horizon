@@ -1180,20 +1180,25 @@ pub fn sync_back(dir: &Path, written: &[(String, String)]) -> Result<Vec<String>
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
     let defaults = toml::Table::try_from(Config::default()).map_err(|e| e.to_string())?;
+    let mut copied = Vec::new();
     for (key, value) in &changed {
         match TYPED.iter().find(|t| t.2 == *key) {
             Some((section, field, _)) => {
                 if let Some(v) = typed_value(value, &defaults[*section][*field]) {
                     set(&mut doc, section, field, &v);
+                    copied.push((*key).to_owned());
                 }
             }
-            None => set(&mut doc, "properties", key, &loose_value(value)),
+            None => {
+                set(&mut doc, "properties", key, &loose_value(value));
+                copied.push((*key).to_owned());
+            }
         }
     }
     let updated = doc.to_string();
     Config::parse(&updated)?;
     replace(&path, &updated).map_err(|e| e.to_string())?;
-    Ok(changed.iter().map(|(k, _)| (*k).to_owned()).collect())
+    Ok(copied)
 }
 
 /// Held while `server.toml` is read, changed and written back, so two of this process's writers
@@ -2180,6 +2185,14 @@ words_file = \"../a.txt\"
         );
         let back = Config::parse(&text).unwrap();
         assert!(!back.server.whitelist);
+        // A typed value the game wrote that does not parse is dropped, not reported copied.
+        let mut p = read_properties(&dir.join(PROPERTIES)).unwrap();
+        p.put("server-port", "abc".into());
+        std::fs::write(dir.join(PROPERTIES), p.store(None, "date", false)).unwrap();
+        let dropped = sync_back(&dir, &[("server-port".into(), "25565".into())]).unwrap();
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().server.port, 25565);
         assert_eq!(back.properties["spawn-protection"], toml::Value::Integer(4));
         std::fs::remove_dir_all(&dir).unwrap();
     }
