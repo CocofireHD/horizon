@@ -382,6 +382,9 @@ impl Goal for TryFindLand {
             m.nav_move_to_path(cx.w, path, 1.5);
         }
     }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        m.nav_stop();
+    }
 }
 
 /// `FrogAi.initLaySpawnActivity` for a pregnant frog: `TryFindLandNearLiquid(8, 1.0)`
@@ -1303,6 +1306,8 @@ mod tests {
                 assert!(goal.can_use(&mut m, &mut cx), "the cooldown has passed");
                 goal.start(&mut m, &mut cx);
                 assert_eq!(m.ai.nav.speed_modifier, 1.5, "TryFindLand walks at 1.5");
+                goal.stop(&mut m, &mut cx);
+                assert!(m.ai.nav.is_done(), "stopping drops the shore path");
             },
         );
         assert!(ran, "vanilla data is missing");
