@@ -42,7 +42,8 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
     if state == State::Configuration {
         return match id {
             packet_ids::configuration::clientbound::DISCONNECT
-            | packet_ids::configuration::clientbound::RESOURCE_PACK_PUSH => {
+            | packet_ids::configuration::clientbound::RESOURCE_PACK_PUSH
+            | packet_ids::configuration::clientbound::SERVER_LINKS => {
                 // A packet this step can't read goes on as it is, as in the play state.
                 Ok(configuration_text_down(id, payload).ok().flatten())
             }
@@ -75,12 +76,14 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
             None => return Ok(None),
         },
         // A packet this step can't read goes on as it is, as a chat line does (see PLAYER_CHAT).
-        cb::BOSS_EVENT | cb::PLAYER_INFO_UPDATE | cb::SET_SCORE | cb::RESOURCE_PACK_PUSH => {
-            match text_packet_down(id, payload).ok().flatten() {
-                Some(p) => p,
-                None => return Ok(None),
-            }
-        }
+        cb::BOSS_EVENT
+        | cb::PLAYER_INFO_UPDATE
+        | cb::SET_SCORE
+        | cb::RESOURCE_PACK_PUSH
+        | cb::SERVER_LINKS => match text_packet_down(id, payload).ok().flatten() {
+            Some(p) => p,
+            None => return Ok(None),
+        },
         cb::SET_PLAYER_TEAM => team_down(payload)?,
         // The show flag is the last field; 1.21.4 has none.
         cb::UPDATE_ADVANCEMENTS => payload[..payload.len().saturating_sub(1)].to_vec(),
@@ -158,6 +161,7 @@ fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
                 down(prompt);
             }
         }
+        P::ServerLinks(s) => server_links_down(&mut s.links),
         _ => return Ok(None),
     }
     let encoded = p.encode();
@@ -173,6 +177,15 @@ fn number_format_down(format: &mut Option<play::NumberFormat>) {
     }
 }
 
+/// A server link's custom label in 1.21.4's event spelling (known links carry no text).
+fn server_links_down(links: &mut [configuration::ServerLink]) {
+    for link in links {
+        if let configuration::ServerLinkKind::Custom(label) = &mut link.kind {
+            text::component_down(label);
+        }
+    }
+}
+
 /// The configuration packets with text components (the disconnect's reason, a resource pack's prompt), with their
 /// click and hover events in 1.21.4's form: `None` for any other packet.
 fn configuration_text_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -185,6 +198,7 @@ fn configuration_text_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
                 text::component_down(prompt);
             }
         }
+        C::ServerLinks(s) => server_links_down(&mut s.links),
         _ => return Ok(None),
     }
     let encoded = p.encode();
@@ -1000,6 +1014,51 @@ mod tests {
         };
         assert_eq!(inline.chat.style, click_old());
         assert_eq!(inline.narration.style, click_old());
+    }
+
+    #[test]
+    fn a_server_links_custom_label_takes_the_old_event_spelling() {
+        let links = configuration::ServerLinks {
+            links: vec![
+                configuration::ServerLink {
+                    kind: configuration::ServerLinkKind::Known(1),
+                    link: "https://example.com/known".into(),
+                },
+                configuration::ServerLink {
+                    kind: configuration::ServerLinkKind::Custom(click_new()),
+                    link: "https://example.com/custom".into(),
+                },
+            ],
+        };
+        // Play.
+        let packet = play::Clientbound::ServerLinks(links.clone()).encode();
+        let mut r = Reader::new(&packet);
+        let id = r.varint().unwrap();
+        let down = clientbound(State::Play, id, r.rest()).unwrap().unwrap();
+        let Ok(play::Clientbound::ServerLinks(p)) = play::Clientbound::decode(id, &down) else {
+            panic!("server links");
+        };
+        assert_eq!(p.links[0].kind, configuration::ServerLinkKind::Known(1));
+        assert_eq!(
+            p.links[1].kind,
+            configuration::ServerLinkKind::Custom(click_old())
+        );
+        // Configuration.
+        let packet = configuration::Clientbound::ServerLinks(links).encode();
+        let mut r = Reader::new(&packet);
+        let id = r.varint().unwrap();
+        let down = clientbound(State::Configuration, id, r.rest())
+            .unwrap()
+            .unwrap();
+        let Ok(configuration::Clientbound::ServerLinks(p)) =
+            configuration::Clientbound::decode(id, &down)
+        else {
+            panic!("server links");
+        };
+        assert_eq!(
+            p.links[1].kind,
+            configuration::ServerLinkKind::Custom(click_old())
+        );
     }
 
     #[test]
