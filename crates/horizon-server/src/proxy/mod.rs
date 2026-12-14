@@ -158,6 +158,32 @@ pub struct Proxy {
 }
 
 /// Starts listening on the public address. `dir` is the server folder; `log` receives (level, line).
+/// The address RCON and the query use, and tell clients: the game's own
+/// `server-ip`, unless the proxy rewrote it to loopback for the game alone.
+pub(crate) fn public_ip<'a>(
+    config: &'a horizon_server_launch::config::Config,
+    server_ip: &'a str,
+) -> &'a str {
+    if proxied(config) {
+        config.server.bind.as_str()
+    } else {
+        server_ip
+    }
+}
+
+/// The port players connect to: the proxy's, not the game's private one.
+pub(crate) fn public_port(config: &horizon_server_launch::config::Config, server_port: u16) -> u16 {
+    if proxied(config) {
+        config.server.port
+    } else {
+        server_port
+    }
+}
+
+fn proxied(config: &horizon_server_launch::config::Config) -> bool {
+    config.proxy.enabled && config.proxy.game_port != 0
+}
+
 pub fn start(
     dir: &Path,
     config: &Config,
