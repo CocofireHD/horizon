@@ -1808,8 +1808,18 @@ mod tests {
             "before the source arrives only the prepared root speaks: {:?}",
             codes(&loading)
         );
+        // As the loader composes it: the merged source over the vanilla root,
+        // not the pack folder alone.
+        let pack_obj = horizon_client::packs::Pack::mod_layer(
+            "file/Pack".into(),
+            horizon_client::packs::Source::Dir(pack.clone()),
+        );
         loading.menu.source = Some(
-            horizon_assets::resource_source::ResourceSource::directory(pack.clone()),
+            horizon_client::packs::resources(
+                horizon_assets::resource_source::ResourceSource::directory(vanilla.clone()),
+                &[pack_obj],
+            )
+            .unwrap(),
         );
         loading.open_menu_options(Page::Language);
         assert!(
