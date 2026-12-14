@@ -38,12 +38,7 @@ pub fn register(m: &mut Mob) {
     g.add(4, FollowWhenStanding(FollowParent::new(2.5)));
     // `triggerIf(!refuseToMove, SetWalkTargetFromLookTarget.create(2.0, 3))`
     // shares the idle movement RunOne with the gated stroll; ahead of it here.
-    g.add(
-        5,
-        WalkToLookTarget {
-            target_block: None,
-        },
-    );
+    g.add(5, WalkToLookTarget { target_block: None });
     g.add(5, Stroll::new(2.0).gate(|m, _| !refuse_to_move(m)));
     g.add(5, RandomSitting);
     g.add(6, LookAtPlayer::new(6.0));
@@ -140,9 +135,8 @@ impl Goal for WalkToLookTarget {
         // pathfinder measures it) the path would be just the current node:
         // starting it would spin in place instead of approaching.
         let from = Self::block_of(m.position);
-        let manhattan = (block[0] - from[0]).abs()
-            + (block[1] - from[1]).abs()
-            + (block[2] - from[2]).abs();
+        let manhattan =
+            (block[0] - from[0]).abs() + (block[1] - from[1]).abs() + (block[2] - from[2]).abs();
         if manhattan <= 3 {
             return false;
         }
