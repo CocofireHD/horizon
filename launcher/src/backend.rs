@@ -1416,7 +1416,9 @@ fn disk_use_in(dir: &Path) -> u64 {
             .flatten()
             .map(|e| match e.file_type() {
                 Ok(t) if t.is_dir() => size(&e.path()),
-                Ok(_) => e.metadata().map_or(0, |m| m.len()),
+                // `fs::metadata` follows the link (a file link counts its
+                // target); `file_type` above is what stops the recursion.
+                Ok(_) => fs::metadata(e.path()).map_or(0, |m| m.len()),
                 Err(_) => 0,
             })
             .sum()
