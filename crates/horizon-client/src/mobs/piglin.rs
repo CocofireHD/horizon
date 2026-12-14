@@ -2458,8 +2458,7 @@ impl Goal for WalkToLookTarget {
             // No path, or only the starting node: back off a random 0..39
             // ticks instead of re-searching every selector tick.
             _ => {
-                self.next_ok =
-                    cx.w.game_time + i64::from(m.random.next_int_bound(40).unwrap_or(0));
+                self.next_ok = cx.w.game_time + i64::from(m.random.next_int_bound(40).unwrap_or(0));
                 m.ai.pending_path = None;
                 false
             }
@@ -2469,12 +2468,10 @@ impl Goal for WalkToLookTarget {
         // `MoveToTargetSink.reachedTarget`: Manhattan blocks to the walk
         // target, with no cap on how far the target may meanwhile be.
         !m.ai.nav.is_done()
-            && self.target_block.is_some_and(|pos| {
-                !super::brain::WalkTarget::new(pos, self.speed, 3).reached(m)
-            })
             && self
-                .target
-                .is_some_and(|who| Self::at(who, cx).is_some())
+                .target_block
+                .is_some_and(|pos| !super::brain::WalkTarget::new(pos, self.speed, 3).reached(m))
+            && self.target.is_some_and(|who| Self::at(who, cx).is_some())
     }
     fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
         let path = m.ai.pending_path.take();
@@ -5362,7 +5359,6 @@ mod brute_home_tests {
             "vanilla data is missing"
         );
     }
-
 
     /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
     /// the home it walks back to. `PiglinAi.wasHurtBy` erases
