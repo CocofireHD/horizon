@@ -881,10 +881,10 @@ impl Problem {
                     "Port {port} is already used by another program (maybe another server). Use a free \
                      port instead: friends then add it to the address."
                 ),
-                fix: Some(Fix::UsePort(free_port(
-                    port.checked_add(1).unwrap_or(1024),
-                    &ports_taken(),
-                ))),
+                // No verified free port (every candidate taken/unbindable): offer no
+                // suggestion rather than presenting an unverified port as free.
+                fix: free_port(port.checked_add(1).unwrap_or(1024), &ports_taken())
+                    .map(Fix::UsePort),
             };
         }
         if has("no prepared game files") || has("not found next to the resources") {
@@ -981,8 +981,9 @@ impl Default for NewServer {
     }
 }
 
-/// A port nobody listens on, from `from` up, and not one of `taken`.
-pub fn free_port(from: u16, taken: &[u16]) -> u16 {
+/// A port nobody listens on, from `from` up, and not one of `taken`; `None` when
+/// no candidate in the searched range is verified free.
+pub fn free_port(from: u16, taken: &[u16]) -> Option<u16> {
     let bind = if cfg!(test) || std::env::var_os("HORIZON_TEST_LOOPBACK").is_some_and(|v| v == "1")
     {
         "127.0.0.1"
@@ -996,11 +997,10 @@ pub fn free_port(from: u16, taken: &[u16]) -> u16 {
 
 /// The search `free_port` runs, with availability asked of `available` (so tests need
 /// no real sockets): from `from` to the top of the range, then from 1024.
-fn free_port_by(from: u16, taken: &[u16], available: &dyn Fn(u16) -> bool) -> u16 {
+fn free_port_by(from: u16, taken: &[u16], available: &dyn Fn(u16) -> bool) -> Option<u16> {
     (from..=u16::MAX)
         .chain(1024..from)
         .find(|p| !taken.contains(p) && available(*p))
-        .unwrap_or(from)
 }
 
 /// The game and panel ports for a new server: distinct — the panel pick
