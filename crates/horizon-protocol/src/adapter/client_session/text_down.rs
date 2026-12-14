@@ -258,7 +258,7 @@ pub(crate) fn sign_text_up(tag: &mut Tag) {
 /// The text-bearing components of a `show_item`'s contents in 1.21.4's event spelling:
 /// The text-bearing components of a `show_item`'s contents in 1.21.4's form: JSON strings
 /// (the persistent codec a hover uses), events in 1.21.4's spelling:
-/// names, lore lines, written-book pages, sign messages and map-decoration names. Every
+/// names, lore lines, written-book pages and sign messages. Every
 /// other component (nested stacks, custom data, ...) passes as it is.
 fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
     let Some(Tag::Compound(components)) = contents.get_mut(&JavaString::from("components")) else {
@@ -291,9 +291,8 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
                             *slot = json_text(slot);
                         }
                     }
-                    if let Some(title) = book.get_mut(&JavaString::from("title")) {
-                        page(title);
-                    }
+                    // The title is a Filterable<String>, not a component: it
+                    // stays a plain (length-limited) string, untouched.
                     if let Some(Tag::List(list)) = book.get_mut(&JavaString::from("pages")) {
                         list.iter_mut().for_each(page);
                     }
@@ -304,17 +303,6 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
                     for list in ["messages", "filtered_messages"] {
                         if let Some(Tag::List(lines)) = sign.get_mut(&JavaString::from(list)) {
                             lines.iter_mut().for_each(|line| *line = json_text(line));
-                        }
-                    }
-                }
-            }
-            "minecraft:map_decorations" => {
-                if let Tag::Compound(entries) = value {
-                    for entry in entries.values_mut() {
-                        if let Tag::Compound(entry) = entry
-                            && let Some(name) = entry.get_mut(&JavaString::from("name"))
-                        {
-                            *name = json_text(name);
                         }
                     }
                 }
@@ -518,18 +506,26 @@ mod tests {
                             ("minecraft:lore", Tag::List(vec![styled()])),
                             (
                                 "minecraft:written_book_content",
-                                Tag::compound([(
-                                    "pages",
-                                    Tag::List(vec![Tag::compound([("raw", styled())]), styled()]),
-                                )]),
+                                Tag::compound([
+                                    (
+                                        "title",
+                                        Tag::compound([
+                                            ("raw", string("My Book")),
+                                            ("filtered", string("My Book")),
+                                        ]),
+                                    ),
+                                    (
+                                        "pages",
+                                        Tag::List(vec![
+                                            Tag::compound([("raw", styled())]),
+                                            styled(),
+                                        ]),
+                                    ),
+                                ]),
                             ),
                             (
                                 "minecraft:sign_text_front",
                                 Tag::compound([("messages", Tag::List(vec![styled()]))]),
-                            ),
-                            (
-                                "minecraft:map_decorations",
-                                Tag::compound([("marker", Tag::compound([("name", styled())]))]),
                             ),
                             (
                                 "minecraft:custom_data",
@@ -578,8 +574,10 @@ mod tests {
             panic!("sign messages");
         };
         converted(&messages[0]);
-        let decorations = components.get("minecraft:map_decorations").unwrap();
-        converted(decorations.get("marker").unwrap().get("name").unwrap());
+        // The book title is a Filterable<String>: plain text, untouched.
+        let title = book.get("title").unwrap();
+        assert_eq!(title.get("raw").unwrap(), &string("My Book"));
+        assert_eq!(title.get("filtered").unwrap(), &string("My Book"));
         // Custom data is not text: its coincidental click_event key is untouched.
         let custom = contents
             .get("components")
