@@ -567,7 +567,7 @@ impl Shared {
             // Between game runs nothing writes the world. A restart is not between
             // them yet: the old game is still saving until its process ends.
             Phase::Restarting if self.state.lock().unwrap().engine_pid.is_some() => {
-                return Err("the game is restarting: try again in a moment".into());
+                return Err(RESTARTING.into());
             }
             Phase::Stopped | Phase::Restarting => None,
             Phase::Starting | Phase::Stopping => {
@@ -601,6 +601,10 @@ impl Shared {
         result
     }
 }
+
+/// What `back_up` says while a restart still has the old game saving: the
+/// automatic backup tries again at its next tick instead of the next interval.
+pub(crate) const RESTARTING: &str = "the game is restarting: try again in a moment";
 
 /// A JSON error is a reply, but it does not mean the requested save command ran.
 fn reject_control_error(reply: Value) -> std::io::Result<Value> {
