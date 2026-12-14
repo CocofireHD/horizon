@@ -123,7 +123,7 @@ fn programs_are_laid_out_as_install_sh_does() {
         fs::read_to_string(game_files(&rt, "26.3").join("horizon-resources.json")).unwrap(),
         "{\"new\":1}"
     );
-    assert!(!game_files(&rt, "26.3").with_extension("old").exists());
+    assert!(!staging(&game_files(&rt, "26.3"), "old").exists());
     fs::remove_dir_all(&root).unwrap();
 }
 
