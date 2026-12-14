@@ -455,13 +455,51 @@ pub fn import(path: &Path, log: Log) -> Result<Imported, String> {
     } else {
         pack.name.clone()
     };
-    let work = ports_dir().join(slug(&name));
+    let work = free_work_dir(&ports_dir(), &name, &pack);
     log(format!("Importing {name} into {}", work.display()));
     pipeline::import(path, &work, log)?;
     pipeline::inventory(&work, false, log)?;
     pipeline::report(&work, log)?;
     prepare_resourcepacks(&work);
     load(&work)
+}
+
+/// `ports/<slug>`, else `<slug>-2`, `<slug>-3`, …: an existing folder is
+/// reused only when its `pack.json` describes this same pack (importing it
+/// again keeps its jars and ports). A different pack with the same name gets
+/// a folder of its own instead of overwriting that one's pack and mixing in
+/// its carried mods.
+fn free_work_dir(ports: &Path, name: &str, pack: &Pack) -> PathBuf {
+    let base = slug(name);
+    let free = |dir: &Path| {
+        !dir.exists()
+            || pipeline::read_json::<Pack>(&dir.join("pack.json"))
+                .is_ok_and(|existing| same_pack(&existing, pack))
+    };
+    let first = ports.join(&base);
+    if free(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| ports.join(format!("{base}-{n}")))
+        .find(|dir| free(dir))
+        .expect("a number is free")
+}
+
+/// Whether two `pack.json` documents describe the same pack: its format, game
+/// version, loader and exact file list (paths and checksums), plus overrides.
+fn same_pack(a: &Pack, b: &Pack) -> bool {
+    a.format == b.format
+        && a.minecraft == b.minecraft
+        && a.loader == b.loader
+        && a.loader_version == b.loader_version
+        && a.curseforge_files == b.curseforge_files
+        && a.overrides == b.overrides
+        && a.files.len() == b.files.len()
+        && a.files
+            .iter()
+            .zip(&b.files)
+            .all(|(x, y)| x.path == y.path && x.sha1 == y.sha1)
 }
 
 /// Ports what this computer can: the portable mods' jars (from `from` when the player has them,
@@ -730,6 +768,43 @@ pub(crate) mod tests {
         symlink(root.path().join("missing"), &dangling).unwrap();
         let error = listed_checked_in(root.path()).err().unwrap();
         assert!(error.contains(&dangling.display().to_string()), "{error}");
+    }
+
+    /// A different pack with the same name imports into its own folder; the
+    /// same pack reuses the folder it already has (keeping its jars and ports).
+    #[test]
+    fn a_different_pack_with_the_same_name_gets_its_own_folder() {
+        let ports = tempfile::tempdir().unwrap();
+        let pack = |file: &str| Pack {
+            name: "Vanilla+".into(),
+            format: "mrpack".into(),
+            minecraft: "1.21.1".into(),
+            loader: "fabric".into(),
+            files: vec![horizon_port_pack::import::PackFile {
+                path: file.into(),
+                sha1: Some(format!("sha-{file}")),
+                ..Default::default()
+            }],
+            ..Pack::default()
+        };
+        let first = pack("mods/a.jar");
+        let second = pack("mods/b.jar");
+        assert_eq!(
+            free_work_dir(ports.path(), "Vanilla+", &first),
+            ports.path().join("vanilla")
+        );
+        let dir = ports.path().join("vanilla");
+        fs::create_dir_all(&dir).unwrap();
+        pipeline::write_json(&dir.join("pack.json"), &first).unwrap();
+        // The same pack again keeps its folder.
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &first), dir);
+        // A different one beside it takes the next name, and keeps it too.
+        let other = ports.path().join("vanilla-2");
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
+        fs::create_dir_all(&other).unwrap();
+        pipeline::write_json(&other.join("pack.json"), &second).unwrap();
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &first), dir);
     }
 
     #[test]
