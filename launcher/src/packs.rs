@@ -311,30 +311,33 @@ fn read_text(path: impl AsRef<Path>) -> String {
 /// `path` with any links followed to the file they name: renaming over a link
 /// itself would replace the link and leave the shared settings it points at
 /// unchanged (the write beside it must also be on the target's folder).
-fn resolve_link(path: &Path) -> PathBuf {
+fn resolve_link(path: &Path) -> Result<PathBuf, String> {
     let mut current = path.to_path_buf();
     for _ in 0..16 {
         let Ok(meta) = fs::symlink_metadata(&current) else {
-            break;
+            return Ok(current);
         };
         if !meta.file_type().is_symlink() {
-            break;
+            return Ok(current);
         }
-        let Ok(link) = fs::read_link(&current) else {
-            break;
-        };
+        let link = fs::read_link(&current).map_err(|e| format!("{}: {e}", current.display()))?;
         current = if link.is_absolute() {
             link
         } else {
             current.parent().map_or(link.clone(), |dir| dir.join(&link))
         };
     }
-    current
+    // Still a link after the limit (a longer chain, or a loop): refuse rather
+    // than rename over the link itself and leave its target unchanged.
+    if fs::symlink_metadata(&current).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{}: too many links", path.display()));
+    }
+    Ok(current)
 }
 
 /// Sets `key:value` in the file, or adds the line; every other line stays.
 fn set_line(path: &Path, key: &str, value: &str) -> Result<(), String> {
-    let resolved = resolve_link(path);
+    let resolved = resolve_link(path)?;
     let path = resolved.as_path();
     // Rewriting a file too large to read would replace it with one line.
     if fs::metadata(path).is_ok_and(|m| m.len() > crate::instances::MAX_TEXT_FILE) {
