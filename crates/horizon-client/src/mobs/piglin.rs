@@ -2285,9 +2285,7 @@ impl Goal for BruteVisit {
         for who in living_near(m, cx.w) {
             let Who::Mob(id) = who else { continue };
             let Some(seen) = cx.w.seen(id) else { continue };
-            if seen.species != self.species
-                || m.distance_sqr(seen.position) > 8.0 * 8.0
-            {
+            if seen.species != self.species || m.distance_sqr(seen.position) > 8.0 * 8.0 {
                 continue;
             }
             if visible(m, cx.w, who) {
@@ -2312,9 +2310,8 @@ impl Goal for BruteVisit {
             m.position.y.floor() as i32,
             m.position.z.floor() as i32,
         ];
-        let manhattan = (block[0] - from[0]).abs()
-            + (block[1] - from[1]).abs()
-            + (block[2] - from[2]).abs();
+        let manhattan =
+            (block[0] - from[0]).abs() + (block[1] - from[1]).abs() + (block[2] - from[2]).abs();
         if m.distance_sqr(at) <= 2.0 * 2.0 || manhattan <= HOME_CLOSE_ENOUGH {
             self.target = None;
             return false;
@@ -2329,8 +2326,7 @@ impl Goal for BruteVisit {
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         !m.ai.nav.is_done()
             && self.target.is_some_and(|id| {
-                cx.w
-                    .seen(id)
+                cx.w.seen(id)
                     .is_some_and(|s| m.distance_sqr(s.position) > 2.0 * 2.0)
             })
     }
@@ -5173,7 +5169,6 @@ mod brute_home_tests {
             "vanilla data is missing"
         );
     }
-
 
     /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
     /// the home it walks back to. `PiglinAi.wasHurtBy` erases
