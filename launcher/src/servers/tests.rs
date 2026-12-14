@@ -8,6 +8,26 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// A version's staging folders keep the whole name: `with_extension` turned
+/// 26.3 into `26.copying`, so two versions shared one staging folder.
+#[test]
+fn a_versions_staging_folder_keeps_its_whole_name() {
+    let files = Path::new("game-files/horizon-client/26.3");
+    assert_eq!(
+        staging(files, "copying"),
+        PathBuf::from("game-files/horizon-client/26.3.copying")
+    );
+    assert_eq!(
+        staging(files, "old"),
+        PathBuf::from("game-files/horizon-client/26.3.old")
+    );
+    assert_ne!(
+        staging(files, "copying"),
+        staging(Path::new("game-files/horizon-client/26.4"), "copying"),
+        "two versions do not stage into one folder"
+    );
+}
+
 #[test]
 fn folder_names_are_plain() {
     assert_eq!(slug("Ludo's Survival!"), "ludo-s-survival");
