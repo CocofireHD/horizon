@@ -75,38 +75,45 @@ pub fn private(text: &str, home: Option<&Path>, names: &[String]) -> String {
 
 /// Replaces `word` (any case) where it isn't part of a longer name.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
-    let lower = text.to_lowercase();
-    let find = word.to_lowercase();
-    if find.is_empty() {
+    if word.is_empty() {
         return text.to_owned();
-    }
-    // Byte offsets in the lowercase copy line up with the original only when
-    // every character lowercases to the same byte length (rare scripts break
-    // that: 'İ' grows, the Kelvin sign shrinks; equal totals can still hide
-    // disagreeing boundaries): exact matches only there.
-    let aligned = text.chars().count() == lower.chars().count()
-        && text
-            .chars()
-            .zip(lower.chars())
-            .all(|(a, b)| a.len_utf8() == b.len_utf8());
-    if !aligned {
-        return text.replace(word, with);
     }
     let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    while let Some(i) = lower[at..].find(&find).map(|i| i + at) {
-        let end = i + find.len();
-        if part(text[..i].chars().next_back()) || part(text[end..].chars().next()) {
-            out.push_str(&text[at..end]);
-        } else {
-            out.push_str(&text[at..i]);
-            out.push_str(with);
+    while at < text.len() {
+        // Each character is compared in any case in place, so a character
+        // whose case mapping changes its byte length (rare scripts) never
+        // shifts the offsets the way a lowercased copy would.
+        match matches_at(text, at, word) {
+            Some(end)
+                if !part(text[..at].chars().next_back()) && !part(text[end..].chars().next()) =>
+            {
+                out.push_str(with);
+                at = end;
+            }
+            _ => {
+                let c = text[at..].chars().next().unwrap();
+                out.push(c);
+                at += c.len_utf8();
+            }
         }
-        at = end;
     }
-    out.push_str(&text[at..]);
     out
+}
+
+/// Where `word` ends when it starts at byte `at` of `text`, each character compared in any case.
+fn matches_at(text: &str, at: usize, word: &str) -> Option<usize> {
+    let mut hay = text[at..].chars();
+    let mut end = at;
+    for w in word.chars() {
+        let h = hay.next()?;
+        if h != w && !h.to_lowercase().eq(w.to_lowercase()) {
+            return None;
+        }
+        end += h.len_utf8();
+    }
+    Some(end)
 }
 
 /// The end of the log that fits what mclo.gs keeps.

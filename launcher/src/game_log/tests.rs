@@ -40,9 +40,18 @@ fn short_names_collected_from_player_files_are_scrubbed() {
 
 #[test]
 fn exotic_case_mappings_do_not_panic_the_scrubber() {
-    // 'İ' grows and the Kelvin sign shrinks under lowercasing, so the two
-    // strings share a byte length while their boundaries disagree.
-    assert_eq!(private("İİaK", None, &["a".to_string()]), "İİ<player>K");
+    // 'İ' grows and the Kelvin sign shrinks under lowercasing: matching
+    // stays in the original text, and a one-letter name inside a longer
+    // token is not a word.
+    assert_eq!(private("İİaK", None, &["a".to_string()]), "İİaK");
+    assert_eq!(
+        private("İ AL total", None, &["al".to_string()]),
+        "İ <player> total"
+    );
+    assert_eq!(
+        private("Already al", None, &["al".to_string()]),
+        "Already <player>"
+    );
 }
 
 #[test]
