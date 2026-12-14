@@ -4,6 +4,20 @@ use super::*;
 use crate::Error;
 
 pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    if matches!(
+        kind,
+        component::ENTITY_DATA
+            | component::BUCKET_ENTITY_DATA
+            | component::BLOCK_ENTITY_DATA
+            | component::BEES
+    ) && matches!(ids::active(), Some((_, ids::Way::Up)))
+        && ids::quirks().components_before_1_21_5
+    {
+        // An older sender's embedded sign lines and custom names are JSON strings;
+        // stored raw values are pinned, so they become components here (the mirror
+        // of the down conversion, which would otherwise encode the string again).
+        return entity_data_up(kind, r).map(Some);
+    }
     if ids::quirks().components_before_1_21_6 {
         rewrite(kind, r, true)
     } else {
@@ -27,6 +41,14 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
         )
     {
         return typed_entity_down(kind, &mut Reader::new(bytes)).ok();
+    }
+    if matches!(ids::active(), Some((_, ids::Way::Down)))
+        && ids::quirks_written().components_before_1_21_5
+        && kind == component::BUCKET_ENTITY_DATA
+    {
+        // Bucket entity data carries no type id: only its text takes the
+        // JSON-string form a pre-1.21.5 client reads.
+        return entity_data_down(bytes, kind).ok();
     }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
@@ -55,22 +77,44 @@ fn typed_entity_down(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
             }
             w.varint(mapped);
             let start = r.position();
-            r.nbt()?;
-            w.bytes(r.since(start));
+            let mut tag = r.nbt()?;
+            if ids::quirks_written().components_before_1_21_5 {
+                // Pre-1.21.5 reads the embedded text as JSON strings.
+                crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+                if !writable(&tag) {
+                    return Err(Error::new("entity data too deep to write"));
+                }
+                w.nbt(&tag);
+            } else {
+                w.bytes(r.since(start));
+            }
         }
         component::BEES => {
+            let text_legacy = ids::quirks_written().components_before_1_21_5;
             let n = r.count(r.remaining())?;
-            let mut entries: Vec<Vec<u8>> = Vec::with_capacity(n.min(64));
+            let mut entries: Vec<Vec<u8>> = r.vec_for(n)?;
             for _ in 0..n {
                 let ty = ids::entity_type(r.varint()?);
                 let start = r.position();
-                r.nbt()?;
-                r.varint()?;
-                r.varint()?;
+                let mut tag = r.nbt()?;
+                let ticks1 = r.varint()?;
+                let ticks2 = r.varint()?;
                 if ty >= 0 {
                     let mut entry = Writer::new();
                     entry.varint(ty);
-                    entry.bytes(r.since(start));
+                    if text_legacy {
+                        crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+                        if !writable(&tag) {
+                            return Err(Error::new("bee entity data too deep to write"));
+                        }
+                        entry.nbt(&tag);
+                        entry.varint(ticks1);
+                        entry.varint(ticks2);
+                    } else {
+                        entry.bytes(r.since(start));
+                    }
+                    Reader::grow_charged(&mut entries, n);
+                    r.charge(entry.data.len())?;
                     entries.push(entry.data);
                 }
             }
@@ -107,6 +151,72 @@ fn typed_entity_down(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
             w.f32(r.f32()?);
         }
         _ => return Err(Error::new("not a typed entity datum")),
+    }
+    Ok(w.data)
+}
+
+/// An entity-data value from an older sender in the pinned form: its embedded sign
+/// lines and custom names as components.
+fn entity_data_up(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    if kind != component::BEES {
+        if kind != component::BUCKET_ENTITY_DATA {
+            w.varint(r.varint()?);
+        }
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::sign_text_up(&mut tag);
+        w.nbt(&tag);
+        return Ok(w.data);
+    }
+    let n = r.count(r.remaining())?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        w.varint(r.varint()?);
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::sign_text_up(&mut tag);
+        w.nbt(&tag);
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    Ok(w.data)
+}
+
+/// Whether `tag` serializes under the network writer's limits (a converted value that
+/// does not is refused by the caller instead of becoming `End`).
+fn writable(tag: &Tag) -> bool {
+    horizon_core::nbt::write_network_into(
+        tag,
+        horizon_core::nbt::Limits::default(),
+        &mut Vec::new(),
+    )
+    .is_ok()
+}
+
+/// An entity-data value for an older client: the embedded compound's text in the JSON-string
+/// form it reads (with its type id copied, where the component carries one).
+fn entity_data_down(bytes: &[u8], kind: i32) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    if kind != component::BUCKET_ENTITY_DATA {
+        let ty = r.varint()?;
+        let mapped = if kind == component::BLOCK_ENTITY_DATA {
+            ids::block_entity_type(ty)
+        } else {
+            ids::entity_type(ty)
+        };
+        if mapped < 0 {
+            return Err(Error::new("entity type absent from the client's registry"));
+        }
+        w.varint(mapped);
+    }
+    let mut tag = r.nbt()?;
+    crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+    if !writable(&tag) {
+        return Err(Error::new("entity data too deep to write"));
+    }
+    w.nbt(&tag);
+    if r.remaining() != 0 {
+        return Err(Error::new("trailing entity data bytes"));
     }
     Ok(w.data)
 }
@@ -259,6 +369,159 @@ mod tests {
         assert_eq!(
             Reader::new(&out.data).varint().unwrap(),
             ids::sound_event(known) + 1
+        );
+    }
+
+    fn styled_click() -> Tag {
+        Tag::compound([
+            ("text", Tag::String("x".into())),
+            (
+                "click_event",
+                Tag::compound([
+                    ("action", Tag::String("run_command".into())),
+                    ("command", Tag::String("/say hi".into())),
+                ]),
+            ),
+        ])
+    }
+
+    /// An entity-data compound's CustomName takes the JSON-string form (with the older
+    /// event spelling) when the raw value is written down.
+    #[test]
+    fn entity_data_custom_name_takes_the_json_form_when_written_down() {
+        for (kind, typed) in [
+            (component::ENTITY_DATA, true),
+            (component::BLOCK_ENTITY_DATA, true),
+            (component::BUCKET_ENTITY_DATA, false),
+        ] {
+            let mut raw = Writer::new();
+            let ty = if kind == component::BLOCK_ENTITY_DATA {
+                25
+            } else {
+                54
+            };
+            if typed {
+                raw.varint(ty);
+            }
+            raw.nbt(&Tag::compound([("CustomName", styled_click())]));
+            let mut w = Writer::new();
+            let want_ty = {
+                let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+                let mapped = if kind == component::BLOCK_ENTITY_DATA {
+                    ids::block_entity_type(ty)
+                } else {
+                    ids::entity_type(ty)
+                };
+                Component::Raw(raw.data).write(kind, &mut w);
+                mapped
+            };
+            let mut r = Reader::new(&w.data);
+            if typed {
+                assert_eq!(r.varint().unwrap(), want_ty, "kind {kind}");
+            }
+            let tag = r.nbt().unwrap();
+            let Tag::String(json) = tag.get("CustomName").unwrap() else {
+                panic!("a JSON string CustomName for kind {kind}: {tag:?}");
+            };
+            assert!(
+                json.to_string_lossy().contains("clickEvent"),
+                "kind {kind}: {json:?}"
+            );
+            assert_eq!(r.remaining(), 0, "kind {kind}");
+        }
+    }
+
+    /// A bee's entity-data CustomName takes the JSON-string form when written down.
+    #[test]
+    fn a_bees_custom_name_takes_the_json_form_when_written_down() {
+        let mut raw = Writer::new();
+        raw.varint(1);
+        raw.varint(9);
+        raw.nbt(&Tag::compound([("CustomName", styled_click())]));
+        raw.varint(600);
+        raw.varint(0);
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            Component::Raw(raw.data).write(component::BEES, &mut w);
+        }
+        let mut r = Reader::new(&w.data);
+        assert_eq!(r.varint().unwrap(), 1);
+        assert_eq!(r.varint().unwrap(), 9);
+        let tag = r.nbt().unwrap();
+        let Tag::String(json) = tag.get("CustomName").unwrap() else {
+            panic!("a JSON string CustomName: {tag:?}");
+        };
+        assert!(json.to_string_lossy().contains("clickEvent"), "{json:?}");
+        assert_eq!(r.varint().unwrap(), 600);
+        assert_eq!(r.varint().unwrap(), 0);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    /// A legacy entity-data CustomName (a JSON string) is normalized to a component on
+    /// read, so writing it down again encodes it once, not twice.
+    #[test]
+    fn a_legacy_custom_name_is_normalized_on_read_not_double_encoded_on_write() {
+        let mut legacy = Writer::new();
+        legacy.varint(54);
+        legacy.nbt(&Tag::compound([(
+            "CustomName",
+            Tag::String("{\"text\":\"Bob\"}".into()),
+        )]));
+        let pinned = {
+            let _up = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Up);
+            match Component::read(component::ENTITY_DATA, &mut Reader::new(&legacy.data)).unwrap() {
+                Component::Raw(bytes) => bytes,
+                _ => panic!("entity data reads raw"),
+            }
+        };
+        let mut r = Reader::new(&pinned);
+        assert_eq!(r.varint().unwrap(), 54);
+        let tag = r.nbt().unwrap();
+        assert_eq!(
+            tag.get("CustomName"),
+            Some(&Tag::String("Bob".into())),
+            "normalized to the pinned component form: {tag:?}"
+        );
+        let mut w = Writer::new();
+        let want_ty = {
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            let mapped = ids::entity_type(54);
+            Component::Raw(pinned).write(component::ENTITY_DATA, &mut w);
+            mapped
+        };
+        let mut r = Reader::new(&w.data);
+        assert_eq!(r.varint().unwrap(), want_ty);
+        let tag = r.nbt().unwrap();
+        assert_eq!(
+            tag.get("CustomName"),
+            Some(&Tag::String("\"Bob\"".into())),
+            "encoded once, as a JSON string: {tag:?}"
+        );
+    }
+
+    /// From 1.21.5 the embedded text is a component already: a literal name that merely
+    /// looks like JSON keeps its quotation marks (no normalization).
+    #[test]
+    fn a_1_21_5_literal_quoted_name_is_not_parsed_as_json() {
+        let mut sender = Writer::new();
+        sender.varint(54);
+        sender.nbt(&Tag::compound([(
+            "CustomName",
+            Tag::String("\"Bob\"".into()),
+        )]));
+        let read = {
+            let _up = ids::renumbering(ServerVersion::V1_21_5.ids().unwrap(), Way::Up);
+            Component::read(component::ENTITY_DATA, &mut Reader::new(&sender.data)).unwrap()
+        };
+        let Component::Raw(bytes) = read else {
+            panic!("entity data reads raw");
+        };
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.varint().unwrap(), 54);
+        assert_eq!(
+            r.nbt().unwrap().get("CustomName"),
+            Some(&Tag::String("\"Bob\"".into()))
         );
     }
 
