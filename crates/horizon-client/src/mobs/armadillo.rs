@@ -73,7 +73,13 @@ pub fn register(m: &mut Mob) {
     // `SetWalkTargetFromLookTarget.create(1.0, 3)` shares the idle movement
     // RunOne with the plain stroll; ahead of it here, as the goal selector
     // starts the first goal that may run.
-    g.add(5, Idle(WalkToLookTarget { speed: 1.0 }));
+    g.add(
+        5,
+        Idle(WalkToLookTarget {
+            speed: 1.0,
+            target_block: None,
+        }),
+    );
     g.add(5, Stroll::avoiding_water(1.0));
     g.add(6, LookAtPlayer::new(6.0));
     // ArmadilloAi: the brain's `RandomLookAround`, not the goal of that name.
@@ -664,6 +670,31 @@ impl Goal for ArmadilloTempt {
 #[derive(Clone, Debug)]
 struct WalkToLookTarget {
     speed: f64,
+    /// The block the current walk targets (the player's, refreshed in `tick`
+    /// as in the behaviour, which re-reads the look target every tick).
+    target_block: Option<[i32; 3]>,
+}
+impl WalkToLookTarget {
+    /// Whether the current look target is the selected player's eye (some
+    /// look goal aimed there recently): a random look point, or none, does
+    /// not count — the behaviour walks only to what is being looked at.
+    fn looking_at_player(m: &Mob, cx: &Cx) -> bool {
+        cx.w.selected_player().is_some_and(|p| {
+            let wanted = Vec3::new(
+                m.ai.look.wanted[0],
+                m.ai.look.wanted[1],
+                m.ai.look.wanted[2],
+            );
+            wanted.distance_squared(Vec3::new(p.eye[0], p.eye[1], p.eye[2])) <= 0.25
+        })
+    }
+    fn block_of(at: Vec3) -> [i32; 3] {
+        [
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        ]
+    }
 }
 impl Goal for WalkToLookTarget {
     goal_clone!();
@@ -671,7 +702,7 @@ impl Goal for WalkToLookTarget {
         MOVE
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
-        if !m.can_see_player(cx.w, 6.0) {
+        if !Self::looking_at_player(m, cx) || !m.can_see_player(cx.w, 6.0) {
             return false;
         }
         let Some(at) = cx.w.selected_player().map(|p| p.position) else {
@@ -680,16 +711,16 @@ impl Goal for WalkToLookTarget {
         if m.distance_sqr(at) <= 3.0 * 3.0 {
             return false;
         }
-        let block = [
-            at.x.floor() as i32,
-            at.y.floor() as i32,
-            at.z.floor() as i32,
-        ];
+        let block = Self::block_of(at);
         m.ai.pending_path = m.create_path_to(cx.w, block, 3);
+        if m.ai.pending_path.is_some() {
+            self.target_block = Some(block);
+        }
         m.ai.pending_path.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         !m.ai.nav.is_done()
+            && Self::looking_at_player(m, cx)
             && cx.w.selected_player().is_some_and(|p| {
                 let distance = m.distance_sqr(p.position);
                 distance > 3.0 * 3.0 && distance <= 6.0 * 6.0
@@ -699,7 +730,25 @@ impl Goal for WalkToLookTarget {
         let path = m.ai.pending_path.take();
         m.nav_move_to_path(cx.w, path, self.speed);
     }
+    fn tick(&mut self, m: &mut Mob, cx: &mut Cx) {
+        // The behaviour re-reads the look target every tick: follow the
+        // player to its current block instead of the one at goal start.
+        if !Self::looking_at_player(m, cx) {
+            return;
+        }
+        let Some(at) = cx.w.selected_player().map(|p| p.position) else {
+            return;
+        };
+        let block = Self::block_of(at);
+        if self.target_block != Some(block)
+            && let Some(path) = m.create_path_to(cx.w, block, 3)
+        {
+            m.nav_move_to_path(cx.w, Some(path), self.speed);
+            self.target_block = Some(block);
+        }
+    }
     fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        self.target_block = None;
         m.nav_stop();
     }
 }
@@ -988,12 +1037,16 @@ mod tests {
             let w = scenario(5.5);
             let mut m = armadillo();
             m.position = Vec3::new(0.5, 0.0, 0.5);
+            m.ai.look.wanted = [5.5, 1.62, 0.5];
             let mut cx = Cx {
                 w: &w,
                 level: &mut test_level.level(),
                 events: &mut events,
             };
-            let mut goal = WalkToLookTarget { speed: 1.0 };
+            let mut goal = WalkToLookTarget {
+                speed: 1.0,
+                target_block: None,
+            };
             assert!(goal.can_use(&mut m, &mut cx), "a player 5 blocks away");
             goal.start(&mut m, &mut cx);
             assert_eq!(m.ai.nav.speed_modifier, 1.0, "walks at 1.0");
@@ -1004,17 +1057,49 @@ mod tests {
                 goal.can_continue(&mut m, &mut cx),
                 "still approaching from 5"
             );
+            // The player sidesteps: the walk re-targets to its new block.
+            let mut w2 = w.clone();
+            w2.player = Some(crate::mobs::world::test_player(Vec3::new(0.5, 0.0, 5.5)));
+            m.ai.look.wanted = [0.5, 1.62, 5.5];
+            let mut cx = Cx {
+                w: &w2,
+                level: &mut test_level.level(),
+                events: &mut events,
+            };
+            goal.tick(&mut m, &mut cx);
+            assert_eq!(
+                m.ai.nav.path.as_ref().map(|path| path.target),
+                Some([0, 0, 5]),
+                "the walk follows the player to its new block"
+            );
+            // Looking at a random point instead: no walk starts, though the
+            // player is visible 5 blocks away.
+            let mut m = armadillo();
+            m.position = Vec3::new(0.5, 0.0, 0.5);
+            m.ai.look.wanted = [1.5, 1.62, 0.5];
+            let mut goal = WalkToLookTarget {
+                speed: 1.0,
+                target_block: None,
+            };
+            assert!(
+                !goal.can_use(&mut m, &mut cx),
+                "the look target is a random point, not the player"
+            );
             // Within 3 already, or past the look range: no walk starts.
             for player_x in [2.5, 20.5] {
                 let w = scenario(player_x);
                 let mut m = armadillo();
                 m.position = Vec3::new(0.5, 0.0, 0.5);
+                m.ai.look.wanted = [player_x, 1.62, 0.5];
                 let mut cx = Cx {
                     w: &w,
                     level: &mut test_level.level(),
                     events: &mut events,
                 };
-                let mut goal = WalkToLookTarget { speed: 1.0 };
+                let mut goal = WalkToLookTarget {
+                speed: 1.0,
+                target_block: None,
+            };
                 assert!(!goal.can_use(&mut m, &mut cx), "player at {player_x}");
             }
         });
