@@ -346,6 +346,12 @@ fn a_duplicate_keeps_the_build_pin_channel_and_launch_settings() {
         copy.launch.env.get("KEY").map(String::as_str),
         Some("value")
     );
+    let saved = Store::load(&data).unwrap();
+    assert_eq!(
+        saved.instances[&copy.id].native_profile,
+        Some(crate::native_mods::Profile::Optimized),
+        "the saved native profile is the source's, not the default"
+    );
     fs::remove_dir_all(&root).unwrap();
 }
 
