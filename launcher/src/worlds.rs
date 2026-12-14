@@ -358,11 +358,8 @@ fn rename_level(world: &Path, name: &str) -> std::io::Result<()> {
     let mut temp = tempfile::Builder::new()
         .prefix("level.dat.tmp-")
         .tempfile_in(dat.parent().unwrap())?;
-    let partial = temp.path().to_path_buf();
-    let mut file = temp.as_file_mut();
-    file.write_all(&encoded)?;
-    file.sync_all()?;
-    drop(file);
+    temp.write_all(&encoded)?;
+    temp.as_file().sync_all()?;
     temp.persist(&dat).map_err(|e| e.error)?;
     Ok(())
 }
