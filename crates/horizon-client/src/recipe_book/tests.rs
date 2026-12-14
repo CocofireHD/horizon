@@ -1200,7 +1200,7 @@ fn a_remote_book_knows_only_its_confirmed_recipes() {
     assert!(!book.knows("minecraft:apple"), "unknown recipe");
     book.unconfirm(0);
     assert!(!book.knows("minecraft:stick"), "unconfirmed by the server");
-    }
+}
 
 #[test]
 fn dyed_slot_display_colours_preview_from_effective_dye_component() {
