@@ -180,7 +180,8 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_servers_custom_item_tag_member_survives() {
-        let mut game = client();
+        let mut resources = None;
+        let mut game = client(&mut resources);
         let builtin = game.remote.as_ref().unwrap().builtin.clone();
         let base = builtin.get("minecraft:item").unwrap().names.len() as i32;
         let mut entries: Vec<(String, Option<horizon_core::nbt::Tag>)> =
