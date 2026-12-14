@@ -452,3 +452,21 @@ fn loot_replace_uses_live_world_pack_tables() {
         assert_slot(game);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn decorated_pot_is_a_one_slot_container_for_commands() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 decorated_pot"));
+        assert!(game.run_command("execute if slots block 4 200 4 container.*"));
+        assert!(game.run_command(
+            "item replace block 4 200 4 container.0 with minecraft:stone"
+        ));
+
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 0))
+                .map(|s| (s.item.to_string(), s.count)),
+            Some(("minecraft:stone".into(), 1))
+        );
+    });
+}
