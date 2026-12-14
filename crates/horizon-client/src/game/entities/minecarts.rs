@@ -1141,10 +1141,6 @@ impl Game<'_> {
         {
             return;
         }
-        // Priming here carries no igniter (a rail, a mod): any earlier
-        // ignition is stale, e.g. after `/data` reset the fuse. A hurt
-        // that primes records its own igniter right after this call.
-        c.ignition = None;
         c.fuse = 80;
         if c.ignition.is_none()
             && let Some(hit) = source

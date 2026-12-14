@@ -627,7 +627,6 @@ impl Minecart {
             fuel: 0,
             push: Vec3::ZERO,
             fuse: -1,
-            ignition: None,
             explosion_power: DEFAULT_EXPLOSION_POWER,
             explosion_speed_factor: DEFAULT_EXPLOSION_SPEED_FACTOR,
             ignition: None,
