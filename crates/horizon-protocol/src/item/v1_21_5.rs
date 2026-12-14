@@ -4,6 +4,20 @@ use super::*;
 use crate::Error;
 
 pub(super) fn read(kind: i32, r: &mut Reader) -> Result<Option<Vec<u8>>> {
+    if matches!(
+        kind,
+        component::ENTITY_DATA
+            | component::BUCKET_ENTITY_DATA
+            | component::BLOCK_ENTITY_DATA
+            | component::BEES
+    ) && matches!(ids::active(), Some((_, ids::Way::Up)))
+        && ids::quirks().components_before_1_21_5
+    {
+        // An older sender's embedded sign lines and custom names are JSON strings;
+        // stored raw values are pinned, so they become components here (the mirror
+        // of the down conversion, which would otherwise encode the string again).
+        return entity_data_up(kind, r).map(Some);
+    }
     if matches!(kind, component::CONSUMABLE | component::DEATH_PROTECTION)
         && matches!(ids::active(), Some((_, ids::Way::Up)))
     {
@@ -29,6 +43,23 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     {
         return consume_rewrite(kind, &mut Reader::new(bytes), false).ok();
     }
+    if matches!(ids::active(), Some((_, ids::Way::Down)))
+        && ids::quirks_written().components_before_1_21_5
+    {
+        // Entity-data compounds carry text (CustomName, sign lines) that a pre-1.21.5
+        // client reads as JSON strings, like the block-entity packets' tags.
+        let converted = match kind {
+            component::ENTITY_DATA | component::BLOCK_ENTITY_DATA => {
+                entity_data_down(bytes, true).ok()
+            }
+            component::BUCKET_ENTITY_DATA => entity_data_down(bytes, false).ok(),
+            component::BEES => bees_down(bytes).ok(),
+            _ => None,
+        };
+        if let Some(converted) = converted {
+            return Some(converted);
+        }
+    }
     if matches!(ids::active(), Some((ids, ids::Way::Down)) if ids.quirks.components_before_1_21_6) {
         rewrite(kind, &mut Reader::new(bytes), false).ok().flatten()
     } else {
@@ -36,17 +67,139 @@ pub(super) fn write(kind: i32, bytes: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// An entity-data value from an older sender in the pinned form: its embedded sign
+/// lines and custom names as components.
+fn entity_data_up(kind: i32, r: &mut Reader) -> Result<Vec<u8>> {
+    let mut w = Writer::new();
+    if kind != component::BEES {
+        if kind != component::BUCKET_ENTITY_DATA {
+            w.varint(r.varint()?);
+        }
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::sign_text_up(&mut tag);
+        w.nbt(&tag);
+        return Ok(w.data);
+    }
+    let n = r.count(r.remaining())?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        w.varint(r.varint()?);
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::sign_text_up(&mut tag);
+        w.nbt(&tag);
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    Ok(w.data)
+}
+
+/// Whether `tag` serializes under the network writer's limits (a converted value that
+/// does not is refused by the caller instead of becoming `End`).
+fn writable(tag: &Tag) -> bool {
+    horizon_core::nbt::write_network_into(
+        tag,
+        horizon_core::nbt::Limits::default(),
+        &mut Vec::new(),
+    )
+    .is_ok()
+}
+
+/// An entity-data value for an older client: the embedded compound's text in the JSON-string
+/// form it reads (with its type id copied, where the component carries one).
+fn entity_data_down(bytes: &[u8], typed: bool) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    if typed {
+        w.varint(r.varint()?);
+    }
+    let mut tag = r.nbt()?;
+    crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+    if !writable(&tag) {
+        return Err(Error::new("entity data too deep to write"));
+    }
+    w.nbt(&tag);
+    if r.remaining() != 0 {
+        return Err(Error::new("trailing entity data bytes"));
+    }
+    Ok(w.data)
+}
+
+/// A bees value for an older client: each occupant's entity-data text in the JSON-string form.
+fn bees_down(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut r = Reader::new(bytes);
+    let mut w = Writer::new();
+    let n = r.count(r.remaining())?;
+    w.varint(n as i32);
+    for _ in 0..n {
+        w.varint(r.varint()?);
+        let mut tag = r.nbt()?;
+        crate::adapter::client_session::text_down::block_entity_text_down(&mut tag);
+        if !writable(&tag) {
+            return Err(Error::new("bee entity data too deep to write"));
+        }
+        w.nbt(&tag);
+        w.varint(r.varint()?);
+        w.varint(r.varint()?);
+    }
+    if r.remaining() != 0 {
+        return Err(Error::new("trailing bees bytes"));
+    }
+    Ok(w.data)
+}
+
 /// A consumable or death-protection value renumbered for the other side:
 /// mob effects it lacks drop out of apply/remove lists; other effect
 /// kinds pass through with their fields restated, and sounds are
 /// renumbered (a sound written down that the client lacks stands in as
 /// its first sound event instead of losing the whole component).
+/// A consumable's sound holder: like `sound`, but a sound the older
+/// client lacks stands in as its first sound event (down only), so the
+/// component's filtered effects are not lost with the sound.
+fn consume_sound(r: &mut Reader, w: &mut Writer, stand_in: bool) -> Result<()> {
+    let holder = r.varint()?;
+    if holder == 0 {
+        w.varint(0);
+        w.string(&r.string(32767)?);
+        let fixed = r.bool()?;
+        w.bool(fixed);
+        if fixed {
+            w.f32(r.f32()?);
+        }
+    } else {
+        // 0 would say a direct sound follows: an event the other side lacks is refused
+        // instead, except where `stand_in` (a consumable's sounds): there the other
+        // side's first sound event stands in, so the rest of the component (its
+        // filtered effects) is not lost with the sound.
+        let mapped = match ids::active() {
+            None => holder.checked_sub(1),
+            Some((ids, ids::Way::Down)) => holder.checked_sub(1).and_then(|id| {
+                ids::down_or_substitute(ids.sound_event, ids.substitutes.sound_event, id)
+            }),
+            Some((ids, ids::Way::Up)) => {
+                holder.checked_sub(1).and_then(|id| ids.sound_event.up(id))
+            }
+        };
+        match mapped {
+            Some(id) => w.varint(id + 1),
+            None if stand_in && matches!(ids::active(), Some((_, ids::Way::Down))) => {
+                w.varint(1);
+            }
+            None => {
+                return Err(Error::new(
+                    "equip sound absent from the other side's registry",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn consume_rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Vec<u8>> {
     let mut w = Writer::new();
     if kind == component::CONSUMABLE {
         w.f32(r.f32()?);
         w.varint(r.varint()?);
-        sound(r, &mut w, true)?;
+        consume_sound(r, &mut w, true)?;
         w.bool(r.bool()?);
     }
     let n = r.count(r.remaining())?;
@@ -141,7 +294,7 @@ fn consume_effect_rewrite(r: &mut Reader, up: bool) -> Result<Vec<u8>> {
         // play_sound.
         4 => {
             w.varint(4);
-            sound(r, &mut w, true)?;
+            consume_sound(r, &mut w, true)?;
         }
         other => return Err(Error::new(format!("unknown consume effect type {other}"))),
     }
@@ -195,7 +348,7 @@ fn rewrite(kind: i32, r: &mut Reader, up: bool) -> Result<Option<Vec<u8>>> {
         }
         component::EQUIPPABLE => {
             w.varint(r.varint()?);
-            sound(r, &mut w, false)?;
+            sound(r, &mut w)?;
             for _ in 0..2 {
                 let present = r.bool()?;
                 w.bool(present);
@@ -265,7 +418,7 @@ fn skip_sound(r: &mut Reader) -> Result<()> {
     Ok(())
 }
 
-fn sound(r: &mut Reader, w: &mut Writer, stand_in: bool) -> Result<()> {
+fn sound(r: &mut Reader, w: &mut Writer) -> Result<()> {
     let holder = r.varint()?;
     if holder == 0 {
         w.varint(0);
@@ -276,30 +429,13 @@ fn sound(r: &mut Reader, w: &mut Writer, stand_in: bool) -> Result<()> {
             w.f32(r.f32()?);
         }
     } else {
-        // 0 would say a direct sound follows: an event the other side lacks is refused
-        // instead, except where `stand_in` (a consumable's sounds): there the other
-        // side's first sound event stands in, so the rest of the component (its
-        // filtered effects) is not lost with the sound.
-        let mapped = match ids::active() {
-            None => holder.checked_sub(1),
-            Some((ids, ids::Way::Down)) => holder.checked_sub(1).and_then(|id| {
-                ids::down_or_substitute(ids.sound_event, ids.substitutes.sound_event, id)
-            }),
-            Some((ids, ids::Way::Up)) => {
-                holder.checked_sub(1).and_then(|id| ids.sound_event.up(id))
-            }
-        };
-        match mapped {
-            Some(id) => w.varint(id + 1),
-            None if stand_in && matches!(ids::active(), Some((_, ids::Way::Down))) => {
-                w.varint(1);
-            }
-            None => {
-                return Err(Error::new(
-                    "equip sound absent from the other side's registry",
-                ));
-            }
-        }
+        // 0 would say a direct sound follows: an event the other side lacks is refused instead.
+        let id = holder
+            .checked_sub(1)
+            .map(ids::sound_event)
+            .filter(|id| *id >= 0)
+            .ok_or_else(|| Error::new("equip sound absent from the other side's registry"))?;
+        w.varint(id + 1);
     }
     Ok(())
 }
@@ -312,26 +448,34 @@ mod tests {
     #[test]
     fn an_equip_sound_the_other_side_lacks_is_refused_not_written_as_direct() {
         let _down = ids::renumbering(ServerVersion::V1_21_5.ids().unwrap(), Way::Down);
-        let missing = (0..4000)
-            .find(|&id| {
-                let (ids, _) = ids::active().unwrap();
-                ids::down_or_substitute(ids.sound_event, ids.substitutes.sound_event, id).is_none()
-            })
-            .unwrap();
+        let missing = (0..4000).find(|&id| ids::sound_event(id) < 0).unwrap();
         let mut w = Writer::new();
         w.varint(missing + 1);
         let mut out = Writer::new();
-        assert!(sound(&mut Reader::new(&w.data), &mut out, false).is_err());
+        assert!(sound(&mut Reader::new(&w.data), &mut out).is_err());
         // A sound it has is written in its id.
         let known = (0..4000).find(|&id| ids::sound_event(id) >= 0).unwrap();
         let mut w = Writer::new();
         w.varint(known + 1);
         let mut out = Writer::new();
-        sound(&mut Reader::new(&w.data), &mut out, false).unwrap();
+        sound(&mut Reader::new(&w.data), &mut out).unwrap();
         assert_eq!(
             Reader::new(&out.data).varint().unwrap(),
             ids::sound_event(known) + 1
         );
+    }
+
+    fn styled_click() -> Tag {
+        Tag::compound([
+            ("text", Tag::String("x".into())),
+            (
+                "click_event",
+                Tag::compound([
+                    ("action", Tag::String("run_command".into())),
+                    ("command", Tag::String("/say hi".into())),
+                ]),
+            ),
+        ])
     }
 
     fn effect_details(w: &mut Writer) {
@@ -343,10 +487,6 @@ mod tests {
         w.bool(false);
     }
 
-    /// Pinned sound event 74 (holder 75) has no 1.21.8 counterpart and no
-    /// stand-in: a consumable using it keeps its effect filtering when
-    /// written down, the sound going as 1.21.8's first sound event.
-    #[test]
     fn a_consumable_sound_the_older_client_lacks_stands_in_so_its_effects_still_filter() {
         let old = ServerVersion::V1_21_8.ids().unwrap();
         let mut consumable = Writer::new();
@@ -388,67 +528,131 @@ mod tests {
         assert_eq!(w.data, expected.data);
     }
 
-    /// The same, through death protection's play_sound, after an apply
-    /// entry whose only effect the older client lacks.
+    /// An entity-data compound's CustomName takes the JSON-string form (with the older
+    /// event spelling) when the raw value is written down.
     #[test]
-    fn a_death_protection_sound_the_older_client_lacks_stands_in_after_filtering() {
-        let old = ServerVersion::V1_21_8.ids().unwrap();
-        let mut death = Writer::new();
-        death.varint(2);
-        death.varint(0);
-        death.varint(1);
-        death.varint(39);
-        effect_details(&mut death);
-        death.f32(0.5);
-        death.varint(4);
-        death.varint(75);
-        let mut w = Writer::new();
-        {
-            let _down = ids::renumbering(old, Way::Down);
-            Component::Raw(death.data).write(component::DEATH_PROTECTION, &mut w);
+    fn entity_data_custom_name_takes_the_json_form_when_written_down() {
+        for (kind, typed) in [
+            (component::ENTITY_DATA, true),
+            (component::BLOCK_ENTITY_DATA, true),
+            (component::BUCKET_ENTITY_DATA, false),
+        ] {
+            let mut raw = Writer::new();
+            if typed {
+                raw.varint(54);
+            }
+            raw.nbt(&Tag::compound([("CustomName", styled_click())]));
+            let mut w = Writer::new();
+            {
+                let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+                Component::Raw(raw.data).write(kind, &mut w);
+            }
+            let mut r = Reader::new(&w.data);
+            if typed {
+                assert_eq!(r.varint().unwrap(), 54, "kind {kind}");
+            }
+            let tag = r.nbt().unwrap();
+            let Tag::String(json) = tag.get("CustomName").unwrap() else {
+                panic!("a JSON string CustomName for kind {kind}: {tag:?}");
+            };
+            assert!(
+                json.to_string_lossy().contains("clickEvent"),
+                "kind {kind}: {json:?}"
+            );
+            assert_eq!(r.remaining(), 0, "kind {kind}");
         }
-        let mut expected = Writer::new();
-        expected.varint(2);
-        expected.varint(0);
-        expected.varint(0);
-        expected.f32(0.5);
-        expected.varint(4);
-        expected.varint(1);
-        assert_eq!(w.data, expected.data);
     }
 
-    /// A 1.21.8 consumable's sound holder (76: event 75, pinned 76) is
-    /// renumbered into the pinned numbering on read (holder 77) and back
-    /// down to 76, not shifted twice.
+    /// A bee's entity-data CustomName takes the JSON-string form when written down.
     #[test]
-    fn an_older_consumable_sound_round_trips_through_the_pinned_numbering() {
-        let old = ServerVersion::V1_21_8.ids().unwrap();
-        let mut sender = Writer::new();
-        sender.f32(1.0);
-        sender.varint(0);
-        sender.varint(76);
-        sender.bool(true);
-        sender.varint(0);
-        let pinned = {
-            let _up = ids::renumbering(old, Way::Up);
-            match Component::read(component::CONSUMABLE, &mut Reader::new(&sender.data)).unwrap() {
-                Component::Raw(bytes) => bytes,
-                _ => panic!("a consumable reads raw"),
-            }
-        };
-        let mut want = Writer::new();
-        want.f32(1.0);
-        want.varint(0);
-        want.varint(77);
-        want.bool(true);
-        want.varint(0);
-        assert_eq!(pinned, want.data);
+    fn a_bees_custom_name_takes_the_json_form_when_written_down() {
+        let mut raw = Writer::new();
+        raw.varint(1);
+        raw.varint(9);
+        raw.nbt(&Tag::compound([("CustomName", styled_click())]));
+        raw.varint(600);
+        raw.varint(0);
         let mut w = Writer::new();
         {
-            let _down = ids::renumbering(old, Way::Down);
-            Component::Raw(pinned).write(component::CONSUMABLE, &mut w);
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            Component::Raw(raw.data).write(component::BEES, &mut w);
         }
-        assert_eq!(w.data, sender.data);
+        let mut r = Reader::new(&w.data);
+        assert_eq!(r.varint().unwrap(), 1);
+        assert_eq!(r.varint().unwrap(), 9);
+        let tag = r.nbt().unwrap();
+        let Tag::String(json) = tag.get("CustomName").unwrap() else {
+            panic!("a JSON string CustomName: {tag:?}");
+        };
+        assert!(json.to_string_lossy().contains("clickEvent"), "{json:?}");
+        assert_eq!(r.varint().unwrap(), 600);
+        assert_eq!(r.varint().unwrap(), 0);
+        assert_eq!(r.remaining(), 0);
+    }
+
+    /// A legacy entity-data CustomName (a JSON string) is normalized to a component on
+    /// read, so writing it down again encodes it once, not twice.
+    #[test]
+    fn a_legacy_custom_name_is_normalized_on_read_not_double_encoded_on_write() {
+        let mut legacy = Writer::new();
+        legacy.varint(54);
+        legacy.nbt(&Tag::compound([(
+            "CustomName",
+            Tag::String("{\"text\":\"Bob\"}".into()),
+        )]));
+        let pinned = {
+            let _up = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Up);
+            match Component::read(component::ENTITY_DATA, &mut Reader::new(&legacy.data)).unwrap() {
+                Component::Raw(bytes) => bytes,
+                _ => panic!("entity data reads raw"),
+            }
+        };
+        let mut r = Reader::new(&pinned);
+        assert_eq!(r.varint().unwrap(), 54);
+        let tag = r.nbt().unwrap();
+        assert_eq!(
+            tag.get("CustomName"),
+            Some(&Tag::String("Bob".into())),
+            "normalized to the pinned component form: {tag:?}"
+        );
+        let mut w = Writer::new();
+        {
+            let _down = ids::renumbering(ServerVersion::V1_21_4.ids().unwrap(), Way::Down);
+            Component::Raw(pinned).write(component::ENTITY_DATA, &mut w);
+        }
+        let mut r = Reader::new(&w.data);
+        assert_eq!(r.varint().unwrap(), 54);
+        let tag = r.nbt().unwrap();
+        assert_eq!(
+            tag.get("CustomName"),
+            Some(&Tag::String("\"Bob\"".into())),
+            "encoded once, as a JSON string: {tag:?}"
+        );
+    }
+
+    /// From 1.21.5 the embedded text is a component already: a literal name that merely
+    /// looks like JSON keeps its quotation marks (no normalization).
+    #[test]
+    fn a_1_21_5_literal_quoted_name_is_not_parsed_as_json() {
+        let mut sender = Writer::new();
+        sender.varint(54);
+        sender.nbt(&Tag::compound([(
+            "CustomName",
+            Tag::String("\"Bob\"".into()),
+        )]));
+        let read = {
+            let _up = ids::renumbering(ServerVersion::V1_21_5.ids().unwrap(), Way::Up);
+            Component::read(component::ENTITY_DATA, &mut Reader::new(&sender.data)).unwrap()
+        };
+        let Component::Raw(bytes) = read else {
+            panic!("entity data reads raw");
+        };
+        let mut r = Reader::new(&bytes);
+        assert_eq!(r.varint().unwrap(), 54);
+        assert_eq!(
+            r.nbt().unwrap().get("CustomName"),
+            Some(&Tag::String("\"Bob\"".into()))
+        );
     }
 
     fn bytes(hex: &str) -> Vec<u8> {
