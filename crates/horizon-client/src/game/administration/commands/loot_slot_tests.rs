@@ -452,3 +452,34 @@ fn loot_replace_uses_live_world_pack_tables() {
         assert_slot(game);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn block_container_takes_hotbar_and_inventory_slot_names() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 chest"));
+        assert!(game.run_command(
+            "item replace block 4 200 4 inventory.9 with minecraft:warped_planks"
+        ));
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 18))
+                .map(|s| (s.item.to_string(), s.count)),
+            Some(("minecraft:warped_planks".into(), 1))
+        );
+        assert!(game.run_command(
+            "item replace block 4 200 4 hotbar.0 with minecraft:stone"
+        ));
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 0))
+                .map(|s| (s.item.to_string(), s.count)),
+            Some(("minecraft:stone".into(), 1))
+        );
+        assert!(game.run_command(
+            "loot replace block 4 200 4 hotbar.1 loot minecraft:entities/pig"
+        ));
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 1)).map(|s| s.item.to_string()),
+            Some("minecraft:porkchop".into())
+        );
+    });
+}
