@@ -310,10 +310,14 @@ pub fn env_line(env: &BTreeMap<String, String>) -> String {
             if v.is_empty() || v.contains(needs_quotes) {
                 // Single quotes keep backslashes literal (and a trailing one
                 // safe); double quotes, escaping only the quote itself, when
-                // the value holds a single quote. `parse_env` reads both
-                // back exactly (see `split_args`).
+                // the value holds a single quote — with any trailing
+                // backslash run emitted outside the quotes, where it cannot
+                // escape the closing one. `parse_env` reads both back
+                // exactly (see `split_args`).
                 if v.contains('\'') {
-                    format!("{k}=\"{}\"", v.replace('"', "\\\""))
+                    let run = v.len() - v.trim_end_matches('\\').len();
+                    let (core, tail) = v.split_at(v.len() - run);
+                    format!("{k}=\"{}\"{tail}", core.replace('"', "\\\""))
                 } else {
                     format!("{k}='{v}'")
                 }

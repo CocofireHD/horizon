@@ -49,6 +49,9 @@ fn backslash_values_are_read_back_unchanged() {
         "\\\\server\\share\\dir",
         "say \"hi\" there",
         "it's here",
+        "it's\\",
+        "it's\\\\",
+        "'\\",
         "plain",
         "",
     ] {
