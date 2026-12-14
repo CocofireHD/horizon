@@ -1173,8 +1173,7 @@ pub fn create(spec: &NewServer, tag: Option<&str>, log: &dyn Fn(String)) -> Resu
 /// A copy of a world folder, holding its `session.lock` so the game cannot
 /// write it while it is read; the lock file itself stays out of the copy.
 fn copy_world(from: &Path, to: &Path) -> Result<(), String> {
-    let _lock = crate::worlds::lock_world(from)
-        .map_err(|e| format!("{} is open in the game ({e})", from.display()))?;
+    let _lock = crate::worlds::lock_world(from).map_err(|e| format!("{}: {e}", from.display()))?;
     copy_tree(from, to).map_err(|e| e.to_string())
 }
 
