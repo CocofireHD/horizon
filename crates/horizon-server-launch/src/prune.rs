@@ -56,12 +56,48 @@ impl Settings {
         if let Some(bad) = self
             .keep_files
             .iter()
-            .find(|f| Path::new(f).is_absolute() || f.split(['/', '\\']).any(|p| p == ".."))
+            // As the server-folder checks in `config.rs`: a rooted path or a
+            // Windows drive (`C:x`) escapes `world.join` too.
+            .find(|f| {
+                let path = Path::new(f);
+                path.is_absolute()
+                    || path.has_root()
+                    || f.contains(':')
+                    || f.split(['/', '\\']).any(|p| p == "..")
+            })
         {
             return Err(format!(
                 "prune_chunks.keep_files: {bad:?} must be a path inside the world folder"
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keep_files_must_stay_in_the_world_folder() {
+        let with = |keep_files: &[&str]| Settings {
+            keep_files: keep_files.iter().map(|f| (*f).to_string()).collect(),
+            ..Settings::default()
+        };
+        assert!(
+            with(&["horizon-smp/claims.json", "level.dat"])
+                .check()
+                .is_ok()
+        );
+        for bad in [
+            "C:claims.json",
+            "\\claims.json",
+            "/claims.json",
+            "../x.json",
+            "a/../../x",
+        ] {
+            let error = with(&[bad]).check().unwrap_err();
+            assert!(error.contains(bad), "{bad}: {error}");
+        }
     }
 }
