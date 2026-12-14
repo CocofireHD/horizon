@@ -855,7 +855,9 @@ impl Default for Scoreboard {
     }
 }
 fn ranked<T>(items: &mut [T], order: &OpenOrder, name: impl Fn(&T) -> &str) {
-    let rank: BTreeMap<&str, usize> = order
+    // A hash map, not a tree: this runs per peer add, and a board built from
+    // thousands of teams must not pay a log factor per entry per add.
+    let rank: std::collections::HashMap<&str, usize> = order
         .iter()
         .enumerate()
         .map(|(i, k)| (k.as_str(), i))
@@ -863,8 +865,10 @@ fn ranked<T>(items: &mut [T], order: &OpenOrder, name: impl Fn(&T) -> &str) {
     items.sort_by_key(|t| rank.get(name(t)).copied().unwrap_or(usize::MAX));
 }
 impl Scoreboard {
-    fn reorder(&mut self) {
+    fn reorder_objectives(&mut self) {
         ranked(&mut self.objectives, &self.objective_order, |o| &o.name);
+    }
+    fn reorder_teams(&mut self) {
         ranked(&mut self.teams, &self.team_order, |t| &t.name);
     }
     /// Charged bytes of the objectives and teams kept ([`MAX_SCOREBOARD_BYTES`]).
@@ -881,16 +885,18 @@ impl Scoreboard {
             )
             // Memberships naming no kept team (only a local caller can still
             // make one; `add_to_team` refuses) stay charged too.
-            .saturating_add(
+            .saturating_add({
+                let names: std::collections::HashSet<&str> =
+                    self.teams.iter().map(|t| t.name.as_str()).collect();
                 self.team_of
                     .iter()
-                    .filter(|(_, team)| self.team(team).is_none())
+                    .filter(|(_, team)| !names.contains(team.as_str()))
                     .fold(0usize, |sum, (player, team)| {
                         sum.saturating_add(
                             player.len().saturating_add(team.len()).saturating_add(32),
                         )
-                    }),
-            )
+                    })
+            })
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -969,7 +975,7 @@ impl Scoreboard {
             .or_default()
             .push(objective.name.clone());
         self.objectives.push(objective);
-        self.reorder();
+        self.reorder_objectives();
         true
     }
     /// `removeObjective`: holders left without scores stay tracked.
@@ -980,7 +986,7 @@ impl Scoreboard {
         self.objectives.retain(|o| o.name != name);
         self.objective_order.remove(name);
         // Removing shifts the keys after it back.
-        self.reorder();
+        self.reorder_objectives();
         self.display.retain(|_, o| o != name);
         if let Some(list) = self.by_criteria.get_mut(&criteria) {
             list.retain(|n| n != name);
@@ -1124,7 +1130,7 @@ impl Scoreboard {
         if self.team(name).is_none() {
             self.teams.push(Team::new(name));
             self.team_order.insert(name);
-            self.reorder();
+            self.reorder_teams();
         }
         self.team_mut(name).expect("just added")
     }
@@ -1148,9 +1154,11 @@ impl Scoreboard {
         {
             return None;
         }
+        // Appended in arrival order, no re-rank: re-sorting per peer add made
+        // building a many-team board quadratic. The streamed order (saving,
+        // spectator list) still comes from `team_order` (see `teams_streamed`).
         self.teams.push(Team::new(name));
         self.team_order.insert(name);
-        self.reorder();
         self.team_mut(name)
     }
     /// `getPlayerTeams().stream()` (what saving uses).
@@ -1170,7 +1178,7 @@ impl Scoreboard {
             self.team_of.remove(p);
         }
         self.team_order.remove(name);
-        self.reorder();
+        self.reorder_teams();
     }
     pub fn players_team(&self, player: &str) -> Option<&Team> {
         self.team(self.team_of.get(player)?)
