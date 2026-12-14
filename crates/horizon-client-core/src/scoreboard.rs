@@ -767,10 +767,6 @@ impl ScoreEntry {
 /// plugin-heavy servers stay in the low hundreds, so 1024 is generous. The
 /// cap also bounds the scan-and-sort each add performs.
 pub const MAX_OBJECTIVES: usize = 1024;
-/// The most teams one scoreboard keeps through [`Scoreboard::try_add_team`]
-/// (the peer-facing add; see its docs). Same reasoning as
-/// [`MAX_OBJECTIVES`]: real servers use handfuls of named teams.
-pub const MAX_TEAMS: usize = 1024;
 /// The most charged bytes of objectives plus teams (names, criteria, display
 /// components and team members; see [`Scoreboard::state_bytes`]). Names alone
 /// may be 32767 bytes each on the wire, so a count cap by itself would still
@@ -1133,19 +1129,22 @@ impl Scoreboard {
         self.team_mut(name).expect("just added")
     }
     /// [`Self::add_team`] for state a peer builds: `None` past
-    /// [`MAX_TEAMS`] teams or [`MAX_SCOREBOARD_BYTES`] charged bytes, so the
-    /// caller can refuse the connection instead of growing without bound.
+    /// [`MAX_SCOREBOARD_BYTES`] charged bytes, so the caller can refuse the
+    /// connection instead of growing without bound. There is no count cap:
+    /// vanilla's client adds every team a server sends, and plugin servers
+    /// commonly keep one team per player, NPC or hologram (rank prefixes,
+    /// name colours), which passes any count a handful-of-teams assumption
+    /// would pick; the byte cap is what bounds the memory instead.
     /// `add_team` itself stays uncapped for the local simulation (commands,
     /// mods), whose boards are the operator's own.
     pub fn try_add_team(&mut self, name: &str) -> Option<&mut Team> {
         if self.team(name).is_some() {
             return self.team_mut(name);
         }
-        if self.teams.len() >= MAX_TEAMS
-            || self
-                .state_bytes()
-                .saturating_add(team_charge(&Team::new(name)))
-                > MAX_SCOREBOARD_BYTES
+        if self
+            .state_bytes()
+            .saturating_add(team_charge(&Team::new(name)))
+            > MAX_SCOREBOARD_BYTES
         {
             return None;
         }
@@ -1495,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn objectives_and_teams_are_capped_by_count_and_bytes() {
+    fn objectives_are_capped_by_count_and_bytes_teams_by_bytes_only() {
         let mut sb = Scoreboard::default();
         for i in 0..MAX_OBJECTIVES {
             assert!(sb.try_add_objective(
@@ -1526,12 +1525,15 @@ mod tests {
             None,
         ));
 
+        // Teams have no count cap (vanilla adds every team a server sends;
+        // plugin servers keep one per player/NPC): past the old 1024 cap they
+        // are still accepted, and only the byte cap below refuses one.
         let mut sb = Scoreboard::default();
-        for i in 0..MAX_TEAMS {
-            assert!(sb.try_add_team(&format!("t{i}")).is_some());
+        for i in 0..1500 {
+            assert!(sb.try_add_team(&format!("t{i}")).is_some(), "team t{i}");
         }
-        assert!(sb.try_add_team("one-too-many").is_none());
-        // A kept team still resolves at the cap.
+        assert_eq!(sb.teams.len(), 1500);
+        // A kept team still resolves.
         assert!(sb.try_add_team("t0").is_some());
 
         let mut sb = Scoreboard::default();
