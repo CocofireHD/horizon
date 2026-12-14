@@ -1303,12 +1303,14 @@ impl Game<'_> {
             Some(None) => (!want, 0),
         })
     }
-    /// `ExecuteCommand.isChunkLoaded`: an entity-ticking loading status and
-    /// completed entity loading, rather than merely a retained lit column.
+    /// `ExecuteCommand.isChunkLoaded`: `getChunkNow` non-null (a resident
+    /// full column), entity-ticking full status, and entities loaded.
+    /// A force-loaded column far from any player is resident and ticking
+    /// without ever entering the client-render lit set, so lit-ness is
+    /// not one of vanilla's conditions.
     fn command_chunk_loaded(&self, x: i32, z: i32) -> bool {
         self.tickets.levels().loaded_entity_ticking(x, z)
             && self.world.chunks.contains_key(&(x, z))
-            && self.streaming.is_lit(x, z)
             // Streaming queues the saved tags before making the column resident;
             // spawn_loaded_entities applies them before this chunk's entities run.
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))
@@ -1582,6 +1584,31 @@ mod tests {
         assert!(!is_player_in_place(GUEST, a, Some(OWNER)));
         // No level player at all (a dedicated server): nobody is in place without a guest.
         assert!(!is_player_in_place(OWNER, None, None));
+    }
+}
+
+#[cfg(test)]
+mod loaded_condition_tests {
+    use crate::game::native_entity_refs::tests::with_game;
+    use horizon_core::position::ChunkPos;
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_far_forced_chunk_counts_as_loaded() {
+        with_game(|game| {
+            game.build_registries();
+            game.set_allow_commands(true);
+            game.world.chunks.insert(
+                (100, 100),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(100, 100)),
+            );
+            game.block_ticks
+                .add_empty_chunk(ChunkPos::new(100, 100))
+                .unwrap();
+            assert!(game.run_command("forceload add 1600 1600"));
+            assert!(game.run_command("execute if loaded 1600 64 1600"));
+            assert!(!game.run_command("execute if loaded 3200 64 3200"));
+        });
     }
 }
 
