@@ -436,8 +436,7 @@ fn an_instance_cache_in_the_sibling_game_home_can_be_cleared() {
         assert!(actor.status().unwrap().success());
         return;
     };
-    let root = PathBuf::from(root);
-    let install = backend::version_dir("modern");
+
     fs::create_dir_all(&install).unwrap();
     let image = install.join(backend::CLIENT);
     assert!(Command::new("cp")
