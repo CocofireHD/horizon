@@ -18,6 +18,19 @@ pub fn run(dir: &Path, command: &str, args: &[String]) -> Result<(), String> {
     let config = config::Config::load(dir)?;
     // Holding the folder's lock keeps the server from starting halfway through.
     let Ok(_lock) = supervisor::lock(dir) else {
+        // The supervisor is up but the game stopped (an in-game/RCON stop
+        // leaves it so): the lists are file-backed now, as the API's stopped
+        // edits do them — the console path below would only refuse.
+        if let Ok(Some(client)) = crate::api::Client::open(dir)
+            && client
+                .call("GET", "/api/v1/status", None)
+                .is_ok_and(|status| status["phase"] == "stopped")
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let edit = edit_locked(dir, &config, command, &args)?;
+            println!("{}", edit.message);
+            return Ok(());
+        }
         if let ("whitelist", [add, name]) = (command, args)
             && add == "add"
             && !config.server.online_mode
@@ -521,6 +534,32 @@ mod tests {
     /// `whitelist add` on a running offline server whose game is stopped refuses
     /// before the entry is written: a retry after the start then saves and
     /// reloads, instead of finding it already listed and never reloading.
+    /// Supervisor up, game stopped: the CLI edits the files directly, as the
+    /// API does, instead of refusing through the console path.
+    #[test]
+    fn a_list_edit_with_the_supervisor_up_and_the_game_stopped_edits_the_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-lists-stopped-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".horizon")).unwrap();
+        std::fs::write(dir.join(crate::config::FILE), crate::config::TEMPLATE).unwrap();
+        crate::config::update(&dir, "server", "online_mode", toml::Value::Boolean(false)).unwrap();
+        {
+            let _lock = crate::supervisor::lock(&dir).unwrap();
+            let shared = crate::api::Shared::new(&dir);
+            shared.set_phase(crate::api::Phase::Stopped);
+            let _api = crate::api::start(shared).unwrap();
+            run(&dir, "op", &["Alex".into()]).unwrap();
+            let ops = std::fs::read_to_string(dir.join("ops.json")).unwrap();
+            assert!(ops.contains("Alex"), "{ops}");
+            run(&dir, "whitelist", &["on".into()]).unwrap();
+            assert!(config::Config::load(&dir).unwrap().server.whitelist);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn an_offline_whitelist_add_with_the_game_stopped_writes_nothing() {
         let dir = std::env::temp_dir().join(format!(
