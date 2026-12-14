@@ -720,9 +720,8 @@ impl Goal for WalkToLookTarget {
         // pathfinder measures it) the path would be just the current node:
         // starting it would spin in place instead of approaching.
         let from = Self::block_of(m.position);
-        let manhattan = (block[0] - from[0]).abs()
-            + (block[1] - from[1]).abs()
-            + (block[2] - from[2]).abs();
+        let manhattan =
+            (block[0] - from[0]).abs() + (block[1] - from[1]).abs() + (block[2] - from[2]).abs();
         if manhattan <= 3 {
             return false;
         }
@@ -1115,9 +1114,9 @@ mod tests {
                     events: &mut events,
                 };
                 let mut goal = WalkToLookTarget {
-                speed: 1.0,
-                target_block: None,
-            };
+                    speed: 1.0,
+                    target_block: None,
+                };
                 assert!(!goal.can_use(&mut m, &mut cx), "player at {player_x}");
             }
         });
