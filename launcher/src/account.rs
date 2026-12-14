@@ -2332,12 +2332,31 @@ pub struct Launch {
     pub unsaved: Option<String>,
 }
 
-/// The last [`Launch::unsaved`], for the window or the terminal to show once.
-static UNSAVED: Mutex<Option<String>> = Mutex::new(None);
+/// Renewed sign-ins the keychain refused to keep since the last showing, for
+/// the window or the terminal to show once. Accumulated, not replaced: one
+/// launch can fail to save several accounts (the selected, then partners).
+static UNSAVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// What the last launch couldn't save in the keychain, once.
+/// What launches since the last showing couldn't save in the keychain, once each.
 pub fn take_unsaved() -> Option<String> {
-    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).take()
+    let mut held = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_empty() {
+        None
+    } else {
+        Some(std::mem::take(&mut *held).join("\n"))
+    }
+}
+
+fn note_unsaved(said: String) {
+    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).push(said);
+}
+
+fn unsaved_notice(name: &str, error: &str) -> String {
+    crate::i18n::trf(
+        "{account}'s renewed sign-in couldn't be saved in the keychain ({error}): you may \
+         have to sign in again next time.",
+        &[("account", name), ("error", error)],
+    )
 }
 
 /// The owner gate: the game starts only while an account in the launcher owns Minecraft: Java
@@ -2415,12 +2434,8 @@ pub fn launch(
             if let Some(text) = after {
                 // The game still starts; the player hears why the next launch may ask again.
                 if let Err(e) = store.set(&account.uuid, &text) {
-                    let said = format!(
-                        "{}'s renewed sign-in couldn't be saved in the keychain ({e}): you may \
-                         have to sign in again next time.",
-                        account.name
-                    );
-                    *UNSAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(said.clone());
+                    let said = unsaved_notice(&account.name, &e.to_string());
+                    note_unsaved(said.clone());
                     pass.unsaved = Some(said);
                 }
             }
@@ -2892,13 +2907,9 @@ fn account_sessions_until(
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
             if let Err(e) = store.set(&uuid, &text) {
-                let said = format!(
-                    "{}'s renewed sign-in couldn't be saved in the keychain ({e}): you may \
-                     have to sign in again next time.",
-                    partner_name
-                );
+                let said = unsaved_notice(&partner_name, &e.to_string());
                 log_line(format_args!("Horizon: {said}"));
-                *UNSAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
+                note_unsaved(said);
             }
         }
         drop(operation);

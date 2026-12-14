@@ -439,6 +439,7 @@ fn kept(store: &MemoryStore) -> Secrets {
 /// session this launch — and the loss is said, not silent.
 #[test]
 fn a_partner_whose_renewed_token_wont_save_is_said_so() {
+    let _guard = unsaved_guard();
     let _ = take_unsaved();
     let (_, ep) = mock(|m| m.partner_profile = true);
     let store = MemoryStore::default();
@@ -471,6 +472,19 @@ fn a_partner_whose_renewed_token_wont_save_is_said_so() {
         "{said}"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Several failed saves in one launch accumulate: taking shows them all,
+/// once, joined — a later partner's notice does not replace the selected
+/// account's.
+#[test]
+fn unsaved_notices_accumulate_until_taken() {
+    let _guard = unsaved_guard();
+    let _ = take_unsaved();
+    note_unsaved("one".into());
+    note_unsaved("two".into());
+    assert_eq!(take_unsaved().as_deref(), Some("one\ntwo"));
+    assert_eq!(take_unsaved(), None);
 }
 
 #[test]
@@ -653,8 +667,17 @@ impl SecretStore for Refusing {
     }
 }
 
+/// `UNSAVED` is one process-global slot: tests that produce or drain it hold
+/// this for their whole sequence, or a parallel test eats their notice.
+static UNSAVED_LOCK: Mutex<()> = Mutex::new(());
+
+fn unsaved_guard() -> std::sync::MutexGuard<'static, ()> {
+    UNSAVED_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn a_renewed_sign_in_the_keychain_refuses_still_plays_and_says_so() {
+    let _guard = unsaved_guard();
     let (_, ep) = mock(|_| {});
     let store = MemoryStore::default();
     let stale = Secrets {
