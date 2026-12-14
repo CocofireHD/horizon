@@ -382,12 +382,13 @@ impl Saved {
         std::fs::rename(tmp, path)
     }
 
-    /// Keeps the changes made while the service was answering: its reply was
-    /// built from a clone taken before them, so they are put back — shown on the
-    /// account they were applied to — and wait for the next sync.
-    pub fn absorb(&mut self, live: &Saved) {
+    /// Keeps the changes made after the trip started (`started_with` was already
+    /// waiting then, and its sync sent them): the reply was built from a clone
+    /// taken before them, so they are put back — shown on the account they were
+    /// applied to — and wait for the next sync.
+    pub fn absorb(&mut self, live: &Saved, started_with: &[Change]) {
         for change in &live.pending {
-            if !self.pending.contains(change) {
+            if !started_with.contains(change) && !self.pending.contains(change) {
                 self.change(change.clone());
             }
         }
