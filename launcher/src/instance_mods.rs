@@ -469,20 +469,31 @@ impl Launcher {
         if todo.is_empty() {
             return;
         }
+        let retry = todo.clone();
         let task = cx
             .background_executor()
             .spawn(async move { modrinth::icons(&todo) });
         cx.spawn(async move |this, cx| {
-            let Ok(found) = task.await else {
-                return;
-            };
+            let found = task.await;
             let _ = this.update(cx, |this, cx| {
-                let urls = &mut this.project_icons.urls;
-                urls.extend(found);
-                if let Ok(json) = serde_json::to_vec(urls) {
-                    let file = project_icons_file();
-                    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-                    let _ = std::fs::write(file, json);
+                match found {
+                    Ok(found) => {
+                        let urls = &mut this.project_icons.urls;
+                        urls.extend(found);
+                        if let Ok(json) = serde_json::to_vec(urls) {
+                            let file = project_icons_file();
+                            let _ =
+                                std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+                            let _ = std::fs::write(file, json);
+                        }
+                    }
+                    // Un-mark so a later call asks again instead of leaving
+                    // these icons missing for the whole session.
+                    Err(_) => {
+                        for id in &retry {
+                            this.project_icons.asked.remove(id);
+                        }
+                    }
                 }
                 cx.notify();
             });
