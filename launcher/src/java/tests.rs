@@ -100,7 +100,7 @@ fn installer_folder_homes_come_newest_name_first() {
         fs::create_dir_all(parent.join(name)).unwrap();
     }
     assert_eq!(
-        parent_homes(&[parent.clone()]),
+        parent_homes(std::slice::from_ref(&parent)),
         [
             parent.join("jdk-21.0.9"),
             parent.join("jdk-21.0.3"),
