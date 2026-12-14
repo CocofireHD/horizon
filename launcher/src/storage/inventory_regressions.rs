@@ -414,7 +414,7 @@ fn a_survey_is_summed_again_without_walking_the_folder_again() {
 fn an_instance_cache_in_the_sibling_game_home_can_be_cleared() {
     crate::test_support::assert_holder_capability();
     use std::process::Command;
-    let Some(root) = std::env::var_os("INSTANCE_CACHE_ROOT") else {
+    let Some(_root) = std::env::var_os("INSTANCE_CACHE_ROOT") else {
         let root = tempfile::tempdir().unwrap();
         let mut actor = Command::new(std::env::current_exe().unwrap());
         actor
