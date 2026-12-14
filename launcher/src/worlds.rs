@@ -17,7 +17,35 @@ impl Drop for WorldLock {
     fn drop(&mut self) {
         // A concurrent process spawn can inherit the file before exec closes it.
         // Release the lock explicitly rather than waiting for every handle to close.
+        #[cfg(target_os = "linux")]
+        let _ = whole_file_lock(&self.0, libc::F_UNLCK);
         let _ = self.0.unlock();
+    }
+}
+
+/// Java's `FileChannel.tryLock()` is a POSIX record lock (`fcntl`) on Unix, and
+/// Rust's `File::try_lock` is `flock`, which Linux keeps apart from it: a world
+/// open in java (a Java instance's game) would not stop the launcher's copy or
+/// backup (#20841). Linux's open file description lock conflicts with Java's and
+/// belongs to the opened file, so a second probe in this process still sees it.
+/// The `flock` is taken as well: another launcher build takes only that one.
+#[cfg(target_os = "linux")]
+fn whole_file_lock(file: &fs::File, kind: libc::c_int) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let whole = libc::flock {
+        l_type: kind as libc::c_short,
+        l_whence: libc::SEEK_SET as libc::c_short,
+        l_start: 0,
+        l_len: 0,
+        l_pid: 0,
+    };
+    // SAFETY: `file` holds an open descriptor for as long as it lives, and
+    // `whole` describes exactly that file from its start to its end.
+    let locked = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &whole) };
+    if locked == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -28,8 +56,23 @@ pub(crate) fn lock_world(path: &Path) -> Result<WorldLock, String> {
         .create(true)
         .truncate(false)
         .open(path.join(LOCK))
-        .map_err(|e| e.to_string())?;
-    lock.try_lock().map_err(|e| e.to_string())?;
+        .map_err(|e| format!("{}: {e}", path.join(LOCK).display()))?;
+    // Java's lock first, then the `flock`; a refusal releases the one just taken.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = whole_file_lock(&lock, libc::F_WRLCK) {
+        return Err(match e.kind() {
+            std::io::ErrorKind::WouldBlock => "it is open in the game".to_owned(),
+            _ => e.to_string(),
+        });
+    }
+    if let Err(e) = lock.try_lock() {
+        #[cfg(target_os = "linux")]
+        let _ = whole_file_lock(&lock, libc::F_UNLCK);
+        return Err(match e {
+            std::fs::TryLockError::WouldBlock => "it is open in the game".to_owned(),
+            std::fs::TryLockError::Error(e) => e.to_string(),
+        });
+    }
     Ok(WorldLock(lock))
 }
 
