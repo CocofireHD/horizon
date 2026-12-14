@@ -16,6 +16,35 @@ fn folder_names_are_plain() {
     assert_eq!(service_suffix(Path::new("/x/My World")), "my-world");
 }
 
+/// A server whose folder is unreadable right now stays listed: creating or
+/// forgetting another one writes back every entry the file held, not just the
+/// ones `list()` shows.
+#[test]
+fn a_mutation_keeps_servers_whose_folder_is_missing() {
+    let dir = scratch("keep-missing");
+    let file = dir.join("servers.json");
+    let entry = |name: &str, slug: &str| Entry {
+        name: name.into(),
+        dir: dir.join(slug),
+        host: None,
+    };
+    let present = entry("Present", "servers/present");
+    fs::create_dir_all(&present.dir).unwrap();
+    save_list_at(
+        &file,
+        &[present.clone(), entry("Unplugged", "servers/unplugged")],
+    )
+    .unwrap();
+    assert_eq!(list_in(&file).len(), 1, "the unplugged one is not shown");
+    add_in(&file, entry("Third", "servers/third")).unwrap();
+    let names: Vec<String> = entries_at(&file).into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["Present", "Unplugged", "Third"]);
+    forget_in(&file, &present.dir).unwrap();
+    let names: Vec<String> = entries_at(&file).into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["Unplugged", "Third"]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn create_asks_init_and_config_set() {
     let spec = NewServer {
