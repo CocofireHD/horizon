@@ -102,9 +102,9 @@ fn chat_type_styles_down(holder: &mut play::ChatTypeHolder) {
     }
 }
 
-/// An advancement update in 1.21.4's form: display titles and descriptions in its event
-/// spelling, and no trailing show flag (1.21.4 has none). A packet this step cannot read
-/// keeps the raw flag strip.
+// An advancement update in 1.21.4's form: display titles and descriptions in its event
+// spelling, and no trailing show flag (1.21.4 has none). A packet this step cannot read
+// keeps the raw flag strip.
 
 /// A packet that carries text components, with their click and hover events in 1.21.4's form: `None` for any
 /// other packet. Not converted yet: books, server links and the item components of a `show_item` hover.
