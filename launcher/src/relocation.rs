@@ -71,8 +71,12 @@ pub fn prepare_paths(stage: &Roots, source: &Roots, target: &Roots) -> Result<()
             "instances.json" => {
                 if let Some(entries) = value.get_mut("instances").and_then(Value::as_object_mut) {
                     for entry in entries.values_mut() {
-                        if let Some(v) = entry.get_mut("java").and_then(|j| j.get_mut("home")) {
-                            remap(v, source, target);
+                        // Both slots: a Java instance switched to Horizon keeps
+                        // its Java home in `java_kept`, restored on switching back.
+                        for key in ["java", "java_kept"] {
+                            if let Some(v) = entry.get_mut(key).and_then(|j| j.get_mut("home")) {
+                                remap(v, source, target);
+                            }
                         }
                     }
                 }

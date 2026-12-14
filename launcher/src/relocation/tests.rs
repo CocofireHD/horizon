@@ -67,8 +67,9 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
     ]);
     let instances = json!({"instances": {
         "managed": {"java": {"home": source.build.join("jdk")},
+            "java_kept": {"home": source.build.join("jdk-kept")},
             "launch": {"env": {"CUSTOM_HOME": source.game}, "wrapper": command}},
-        "external": {"java": {"home": external}},
+        "external": {"java": {"home": external}, "java_kept": {"home": external}},
         "automatic": {"java": {"home": null}},
         "future": {"unknown": source.launcher}
     }});
@@ -97,6 +98,8 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
     );
     let mut expected_instances = instances;
     expected_instances["instances"]["managed"]["java"]["home"] = json!(target.build.join("jdk"));
+    expected_instances["instances"]["managed"]["java_kept"]["home"] =
+        json!(target.build.join("jdk-kept"));
     assert_eq!(
         read_json(&stage.launcher.join("instances.json")),
         expected_instances
