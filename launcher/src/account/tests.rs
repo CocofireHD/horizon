@@ -18,6 +18,8 @@ struct Mock {
     busy: usize,
     xerr: Option<u64>,
     owns_game: bool,
+    /// The profile endpoint answers as the splitscreen partner (uuid `c`).
+    partner_profile: bool,
     no_profile: bool,
     /// What `launcher/login` answers instead of a token (an older service, an outage).
     launcher_login_refused: Option<u16>,
@@ -140,15 +142,22 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
             404,
             json!({"path": "/minecraft/profile", "errorType": "NOT_FOUND", "error": "NOT_FOUND"}),
         ),
-        ("GET", "/mc/minecraft/profile") => reply(
-            200,
-            json!({
-                "id": UUID, "name": "Notch",
-                "skins": [{"id": "s1", "state": "ACTIVE", "url": "http://textures.minecraft.net/texture/abc", "variant": "SLIM"}],
-                "capes": [{"id": "c1", "state": "INACTIVE", "url": "http://textures.minecraft.net/texture/cape1", "alias": "Migrator"},
-                          {"id": "c2", "state": "ACTIVE", "url": "http://textures.minecraft.net/texture/cape2", "alias": "Vanilla"}],
-            }),
-        ),
+        ("GET", "/mc/minecraft/profile") => {
+            let (pid, pname) = if mock.partner_profile {
+                ("c", "Cal")
+            } else {
+                (UUID, "Notch")
+            };
+            reply(
+                200,
+                json!({
+                    "id": pid, "name": pname,
+                    "skins": [{"id": "s1", "state": "ACTIVE", "url": "http://textures.minecraft.net/texture/abc", "variant": "SLIM"}],
+                    "capes": [{"id": "c1", "state": "INACTIVE", "url": "http://textures.minecraft.net/texture/cape1", "alias": "Migrator"},
+                              {"id": "c2", "state": "ACTIVE", "url": "http://textures.minecraft.net/texture/cape2", "alias": "Vanilla"}],
+                }),
+            )
+        }
         ("POST", "/session/session/minecraft/join") => {
             let v: Value = serde_json::from_str(body).unwrap();
             if mock.join_refused {
@@ -424,6 +433,44 @@ fn nowhere() -> PathBuf {
 
 fn kept(store: &MemoryStore) -> Secrets {
     secrets_in(store, UUID).unwrap()
+}
+
+/// A partner whose renewed token the keychain refuses to keep still gets a
+/// session this launch — and the loss is said, not silent.
+#[test]
+fn a_partner_whose_renewed_token_wont_save_is_said_so() {
+    let _ = take_unsaved();
+    let (_, ep) = mock(|m| m.partner_profile = true);
+    let store = MemoryStore::default();
+    let mut accounts = signed_in(&store, &secrets("mc-token", true));
+    let cal = Account {
+        uuid: "c".into(),
+        name: "Cal".into(),
+        skin: None,
+        cape: None,
+    };
+    let expired = Secrets {
+        minecraft_expires_at: 0,
+        ..secrets("old", true)
+    };
+    accounts.add(&store, cal, &expired).unwrap();
+    accounts.selected = Some(UUID.into());
+    let refusing = Refusing(store);
+    let dir = std::env::temp_dir().join(format!("hz-split-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let env = account_sessions(&ep, Some("test-client"), &refusing, &dir, &mut accounts);
+    let list: Vec<Value> = serde_json::from_str(&env[0].1).unwrap();
+    let cal = list.iter().find(|entry| entry["uuid"] == "c").unwrap();
+    assert!(
+        cal.get("file").is_some(),
+        "the session is still handed over: {cal}"
+    );
+    let said = take_unsaved().expect("the failed keep is reported");
+    assert!(
+        said.starts_with("Cal's renewed sign-in couldn't be saved"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

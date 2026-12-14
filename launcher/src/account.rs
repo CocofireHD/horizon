@@ -2863,6 +2863,7 @@ fn account_sessions_until(
         };
         let known = holds(&secrets, RENEW_BEFORE);
         let late = operation.is_err() || Instant::now() >= deadline;
+        let partner_name = account.name.clone();
         let (account, secrets) = match known {
             true => (Some(account), secrets),
             // Out of time: its token while it holds, else Sign in again.
@@ -2885,9 +2886,20 @@ fn account_sessions_until(
             },
         };
         // A renewed token, or the services' answer, kept for the next launch.
+        // A failed keep is said, as `launch` says it for the selected account:
+        // the rotated refresh token is otherwise lost, and this partner would
+        // silently stop being offered next launch.
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
-            let _ = store.set(&uuid, &text);
+            if let Err(e) = store.set(&uuid, &text) {
+                let said = format!(
+                    "{}'s renewed sign-in couldn't be saved in the keychain ({e}): you may \
+                     have to sign in again next time.",
+                    partner_name
+                );
+                log_line(format_args!("Horizon: {said}"));
+                *UNSAVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
+            }
         }
         drop(operation);
         let Some(account) = account else {
