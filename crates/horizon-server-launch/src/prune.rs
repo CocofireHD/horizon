@@ -89,11 +89,16 @@ mod tests {
                 .check()
                 .is_ok()
         );
-        let mut bad = vec!["C:claims.json", "/claims.json", "../x.json", "a/../../x"];
         // A leading backslash is rooted on Windows only; on Unix it is part
         // of a plain file name.
-        #[cfg(windows)]
-        bad.push("\\claims.json");
+        let bad: Vec<&str> = ["C:claims.json", "/claims.json", "../x.json", "a/../../x"]
+            .into_iter()
+            .chain(if cfg!(windows) {
+                Some("\\claims.json")
+            } else {
+                None
+            })
+            .collect();
         for bad in bad {
             let error = with(&[bad]).check().unwrap_err();
             assert!(error.contains(bad), "{bad}: {error}");
