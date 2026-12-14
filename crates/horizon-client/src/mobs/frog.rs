@@ -361,16 +361,19 @@ impl Goal for TryFindLand {
         ];
         // `canStandOn`: an empty collision shape at the cell (and no water in it),
         // a non-empty block below.
-        self.target = manhattan_box(at, 8).into_iter().filter(|p| {
-            LaySpawn::empty(cx.w, *p)
-                && !LaySpawn::empty(cx.w, [p[0], p[1] - 1, p[2]])
-                && cx.w.fluid(p[0], p[1], p[2]) != Fluid::Water
-        }).min_by_key(|p| {
-            let dx = f64::from(p[0]) + 0.5 - m.position.x;
-            let dy = f64::from(p[1]) - m.position.y;
-            let dz = f64::from(p[2]) + 0.5 - m.position.z;
-            (dx * dx + dy * dy + dz * dz).to_bits()
-        });
+        self.target = manhattan_box(at, 8)
+            .into_iter()
+            .filter(|p| {
+                LaySpawn::empty(cx.w, *p)
+                    && !LaySpawn::empty(cx.w, [p[0], p[1] - 1, p[2]])
+                    && cx.w.fluid(p[0], p[1], p[2]) != Fluid::Water
+            })
+            .min_by_key(|p| {
+                let dx = f64::from(p[0]) + 0.5 - m.position.x;
+                let dy = f64::from(p[1]) - m.position.y;
+                let dz = f64::from(p[2]) + 0.5 - m.position.z;
+                (dx * dx + dy * dy + dz * dz).to_bits()
+            });
         self.target.is_some()
     }
     fn can_continue(&mut self, m: &mut Mob, _cx: &mut Cx) -> bool {
@@ -1301,7 +1304,10 @@ mod tests {
                 let mut goal = TryFindLand::default();
                 assert!(goal.can_use(&mut m, &mut cx), "land at distance 4");
                 assert_eq!(goal.target, Some([4, 64, 0]));
-                assert!(!goal.can_use(&mut m, &mut cx), "inside the 60 tick cooldown");
+                assert!(
+                    !goal.can_use(&mut m, &mut cx),
+                    "inside the 60 tick cooldown"
+                );
                 goal.last_try -= 60;
                 assert!(goal.can_use(&mut m, &mut cx), "the cooldown has passed");
                 goal.start(&mut m, &mut cx);
