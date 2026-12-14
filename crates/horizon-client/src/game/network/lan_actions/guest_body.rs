@@ -285,9 +285,10 @@ impl Game<'_> {
             let _ = w.server_block_damage(start);
             let _ = w.update_soul_speed_block();
             let _ = w.tick_environment_damage();
-            let wake_pending = std::mem::take(&mut w.player.wake_sleeping_pending);
             let _ = w.apply_fire_contact();
             let _ = w.server_hazards_tick(in_wall);
+            // After every hazard above: fire contact and the hazards tick can mark it too.
+            let wake_pending = std::mem::take(&mut w.player.wake_sleeping_pending);
             // LivingEntity.aiStep: a Riptide spin counts down on the server's
             // copy too, or it would stay in the spin pose (eye 0.4) for good.
             // LivingEntity.tick: a changed scale rebuilds the box. Player.tick
