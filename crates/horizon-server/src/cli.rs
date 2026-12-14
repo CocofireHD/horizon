@@ -21,7 +21,7 @@ fn running(dir: &Path) -> Result<Client, String> {
 /// `cmd`, `kick` and `report` need the game itself. A supervisor that is up while the
 /// game is stopped (`stop` from in-game or RCON leaves it so) would otherwise wait
 /// `START_TIMEOUT` for a game that no one is starting.
-fn game_running(client: &Client) -> Result<(), String> {
+pub(crate) fn game_running(client: &Client) -> Result<(), String> {
     if client.call("GET", "/api/v1/status", None)?["phase"] == "stopped" {
         return Err("the game isn't running: `horizon-server start` starts it".into());
     }
