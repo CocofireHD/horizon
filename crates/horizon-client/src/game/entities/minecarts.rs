@@ -2298,7 +2298,6 @@ impl Game<'_> {
         }
         if burning && self.carts[i].kind == CartKind::Tnt {
             let mut c = self.carts[i].clone();
-<<<<<<< HEAD
             // `MinecartTNT.hurtServer`: a burning arrow sets the cart off with
             // a fresh `explosion(this, source.getEntity())`, not its recorded
             // ignition.
@@ -2307,14 +2306,6 @@ impl Game<'_> {
                 None => self.cart_ignition(crate::game::commands::Target::Projectile(arrow_id)),
             };
             if self.explode_cart(&mut c, arrow_velocity.length_squared(), igniter) {
-=======
-            // A cart blown up by the arrow itself takes the shot's owner
-            // as its igniter when it was not already primed.
-            if c.ignition.is_none() {
-                c.ignition = self.cart_ignition(CartHit::projectile(owner, guest));
-            }
-            if self.explode_cart(&mut c, arrow_velocity.length_squared()) {
->>>>>>> 31bc3e5c87 (fix(explosions): crystals and TNT carts carry their causing entity into the blast (#11334))
                 return;
             }
         }

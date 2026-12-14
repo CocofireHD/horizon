@@ -186,7 +186,7 @@ fn a_tnt_cart_primed_by_the_player_blasts_as_theirs() {
         .ignition
         .as_ref()
         .expect("the priming hit is the ignition");
-    assert!(ignition.player && ignition.guest.is_none());
+    assert!(ignition.who == Who::Player && ignition.guest.is_none());
     assert_eq!(ignition.entity, game.own_entity_id() as u32);
     game.player = Some(
         horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(10.5, 64.0, 8.5))
@@ -194,7 +194,8 @@ fn a_tnt_cart_primed_by_the_player_blasts_as_theirs() {
     );
     let own = game.own_entity_id() as u32;
     let mut cart = game.carts[0].clone();
-    assert!(game.explode_cart(&mut cart, 0.0));
+    let igniter = cart.ignition.clone();
+    assert!(game.explode_cart(&mut cart, 0.0, igniter));
     let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
     game.record_combat(&events);
     assert_eq!(

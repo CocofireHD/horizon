@@ -195,9 +195,6 @@ pub struct Minecart {
     pub push: Vec3,
     /// TNT minecarts: ticks until the explosion, -1 when not primed.
     pub fuse: i32,
-    /// TNT minecarts: `MinecartTNT.ignitionSource`, who primed the cart,
-    /// named as the blast's causing entity when it goes off.
-    pub ignition: Option<Ignition>,
     /// TNT minecarts: `explosionPowerBase` and `explosionSpeedFactor`, the
     /// blast's power at rest and its gain with the cart's speed.
     pub explosion_power: f32,
@@ -633,7 +630,6 @@ impl Minecart {
             ignition: None,
             explosion_power: DEFAULT_EXPLOSION_POWER,
             explosion_speed_factor: DEFAULT_EXPLOSION_SPEED_FACTOR,
-            ignition: None,
             enabled: true,
             loot: None,
             first_tick: true,
