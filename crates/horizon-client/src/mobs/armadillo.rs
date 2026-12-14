@@ -70,6 +70,10 @@ pub fn register(m: &mut Mob) {
     let tempt = Tempt::new(1.25, m.kind.food.clone(), false);
     g.add(4, Idle(ArmadilloTempt(tempt)));
     g.add(4, Idle(BabyFollowAdult::default()));
+    // `SetWalkTargetFromLookTarget.create(1.0, 3)` shares the idle movement
+    // RunOne with the plain stroll; ahead of it here, as the goal selector
+    // starts the first goal that may run.
+    g.add(5, Idle(WalkToLookTarget { speed: 1.0 }));
     g.add(5, Stroll::avoiding_water(1.0));
     g.add(6, LookAtPlayer::new(6.0));
     // ArmadilloAi: the brain's `RandomLookAround`, not the goal of that name.
@@ -652,6 +656,54 @@ impl Goal for ArmadilloTempt {
         self.0.tick(m, cx);
     }
 }
+/// `SetWalkTargetFromLookTarget.create(speed, 3)` of `ArmadilloAi`'s idle
+/// movement behaviours: walk toward the player being looked at
+/// (`SetEntityLookTargetSometimes(PLAYER, 6.0, 30..60)`) while farther than
+/// 3 blocks from it, at the behaviour's speed. The random look point sits
+/// ~1 block away — inside the close-enough distance — so it draws no walk.
+#[derive(Clone, Debug)]
+struct WalkToLookTarget {
+    speed: f64,
+}
+impl Goal for WalkToLookTarget {
+    goal_clone!();
+    fn flags(&self) -> u8 {
+        MOVE
+    }
+    fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        if !m.can_see_player(cx.w, 6.0) {
+            return false;
+        }
+        let Some(at) = cx.w.selected_player().map(|p| p.position) else {
+            return false;
+        };
+        if m.distance_sqr(at) <= 3.0 * 3.0 {
+            return false;
+        }
+        let block = [
+            at.x.floor() as i32,
+            at.y.floor() as i32,
+            at.z.floor() as i32,
+        ];
+        m.ai.pending_path = m.create_path_to(cx.w, block, 3);
+        m.ai.pending_path.is_some()
+    }
+    fn can_continue(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
+        !m.ai.nav.is_done()
+            && cx.w.selected_player().is_some_and(|p| {
+                let distance = m.distance_sqr(p.position);
+                distance > 3.0 * 3.0 && distance <= 6.0 * 6.0
+            })
+    }
+    fn start(&mut self, m: &mut Mob, cx: &mut Cx) {
+        let path = m.ai.pending_path.take();
+        m.nav_move_to_path(cx.w, path, self.speed);
+    }
+    fn stop(&mut self, m: &mut Mob, _: &mut Cx) {
+        m.nav_stop();
+    }
+}
+
 /// The behaviours that do not run while the armadillo is a ball: its
 /// `MoveToTargetSink` and the idle activity's walking and looking.
 #[derive(Clone, Debug)]
@@ -896,6 +948,77 @@ mod tests {
             }));
         });
         out
+    }
+
+    /// `SetWalkTargetFromLookTarget.create(1.0, 3)`: an armadillo walks
+    /// toward the player it looks at (within 6) while farther than 3 away,
+    /// and stops the approach once within 3.
+    #[test]
+    #[ignore = "daily"]
+    fn an_armadillo_walks_toward_the_player_it_looks_at() {
+        fn build(
+            world: &mut crate::world::World,
+            registry: &horizon_world::registry::BlockRegistry,
+        ) {
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for cx in -4..4 {
+                for cz in -4..4 {
+                    world
+                        .chunks
+                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                }
+            }
+            for x in -16..16 {
+                for z in -16..16 {
+                    world.set(x, -1, z, stone).unwrap();
+                }
+            }
+        }
+        let ran = crate::mobs::world::with_built_test_world(&[], build, |w, _| {
+            let mut test_level = crate::health::TestLevel::new(0);
+            let mut events = Vec::new();
+            let scenario = |player_x: f64| {
+                let mut w = w.clone();
+                w.player = Some(crate::mobs::world::test_player(Vec3::new(
+                    player_x, 0.0, 0.5,
+                )));
+                w
+            };
+            // Player 5 blocks away: the walk starts at 1.0, and stops inside 3.
+            let w = scenario(5.5);
+            let mut m = armadillo();
+            m.position = Vec3::new(0.5, 0.0, 0.5);
+            let mut cx = Cx {
+                w: &w,
+                level: &mut test_level.level(),
+                events: &mut events,
+            };
+            let mut goal = WalkToLookTarget { speed: 1.0 };
+            assert!(goal.can_use(&mut m, &mut cx), "a player 5 blocks away");
+            goal.start(&mut m, &mut cx);
+            assert_eq!(m.ai.nav.speed_modifier, 1.0, "walks at 1.0");
+            m.position = Vec3::new(4.5, 0.0, 0.5);
+            assert!(!goal.can_continue(&mut m, &mut cx), "within 3: stop");
+            m.position = Vec3::new(0.5, 0.0, 0.5);
+            assert!(
+                goal.can_continue(&mut m, &mut cx),
+                "still approaching from 5"
+            );
+            // Within 3 already, or past the look range: no walk starts.
+            for player_x in [2.5, 20.5] {
+                let w = scenario(player_x);
+                let mut m = armadillo();
+                m.position = Vec3::new(0.5, 0.0, 0.5);
+                let mut cx = Cx {
+                    w: &w,
+                    level: &mut test_level.level(),
+                    events: &mut events,
+                };
+                let mut goal = WalkToLookTarget { speed: 1.0 };
+                assert!(!goal.can_use(&mut m, &mut cx), "player at {player_x}");
+            }
+        });
+        assert!(ran, "vanilla data is missing");
     }
 
     #[test]
