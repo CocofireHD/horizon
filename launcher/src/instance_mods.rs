@@ -474,10 +474,8 @@ impl Launcher {
             .background_executor()
             .spawn(async move { modrinth::icons(&todo) });
         cx.spawn(async move |this, cx| {
-            let (found, error) = task.await;
+            let (found, completed, error) = task.await;
             let _ = this.update(cx, |this, cx| {
-                let got: std::collections::HashSet<String> =
-                    found.iter().map(|(id, _)| id.clone()).collect();
                 this.project_icons.urls.extend(found);
                 if let Ok(json) = serde_json::to_vec(&this.project_icons.urls) {
                     let file = project_icons_file();
@@ -487,10 +485,10 @@ impl Launcher {
                 // A failed chunk's ids are asked again later; the chunks that
                 // succeeded stay cached instead of being thrown away.
                 if error.is_some() {
-                    for id in &retry {
-                        if !got.contains(id) {
-                            this.project_icons.asked.remove(id);
-                        }
+                    // Only ids past the completed chunks are asked again: a
+                    // project with no icon in a finished chunk stays asked.
+                    for id in &retry[completed.min(retry.len())..] {
+                        this.project_icons.asked.remove(id);
                     }
                 }
                 cx.notify();
