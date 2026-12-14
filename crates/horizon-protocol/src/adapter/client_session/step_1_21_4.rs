@@ -972,7 +972,7 @@ mod tests {
     fn a_server_data_motd_takes_the_old_event_spelling() {
         let packet = play::Clientbound::ServerData(play::ServerData {
             motd: click_new(),
-            icon: None,
+            icon: Some(vec![1, 2, 3, 4]),
         })
         .encode();
         let mut r = Reader::new(&packet);
@@ -982,7 +982,7 @@ mod tests {
             panic!("server data");
         };
         assert_eq!(d.motd, click_old());
-        assert!(d.icon.is_none());
+        assert_eq!(d.icon.as_deref(), Some(&[1, 2, 3, 4][..]));
     }
 
     #[test]
