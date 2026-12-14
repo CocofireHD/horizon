@@ -2648,9 +2648,9 @@ mod tests {
         let s = ClientSession::new(ServerVersion::V1_21_11);
         s.reading.store(to_u8(State::Play), Ordering::Release);
         s.writing.store(to_u8(State::Play), Ordering::Release);
-        // Reasons 10 (elder guardian) and 11 (immediate respawn) are enum ids, not
+        // Reasons 9, 10 (elder guardian) and 11 (immediate respawn) are enum ids, not
         // registry ids: they reach the older client unchanged.
-        for event in [10u8, 11] {
+        for event in [9u8, 10, 11] {
             let packet = play::Clientbound::GameEvent(play::GameEvent { event, param: 1.5 });
             let sent = s.clientbound(&packet.encode()).unwrap().unwrap();
             let mut r = Reader::new(&sent);

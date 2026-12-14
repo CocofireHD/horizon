@@ -317,7 +317,6 @@ pub fn clientbound(
             }
             strip_id(p.encode())
         }
-
         (State::Play, cb::SECTION_BLOCKS_UPDATE) => {
             let mut p = decode_play(ids, id, payload)?;
             if let play::Clientbound::SectionBlocksUpdate(s) = &mut p {
