@@ -464,30 +464,75 @@ pub fn import(path: &Path, log: Log) -> Result<Imported, String> {
     load(&work)
 }
 
-/// `ports/<slug>`, else `<slug>-2`, `<slug>-3`, …: an existing folder is
-/// reused only when its `pack.json` describes this same pack (importing it
-/// again keeps its jars and ports). A different pack with the same name gets
-/// a folder of its own instead of overwriting that one's pack and mixing in
-/// its carried mods.
+/// `ports/<slug>`, else `<slug>-2`, `<slug>-3`, …: an earlier import of this
+/// same pack keeps its folder (and the jars and ports it already has), even
+/// when a lower name in between has become free again; a different pack with
+/// the same name gets a folder of its own instead of overwriting that one's
+/// pack and mixing in its carried mods.
 fn free_work_dir(ports: &Path, name: &str, pack: &Pack) -> PathBuf {
     let base = slug(name);
-    let free = |dir: &Path| {
-        !dir.exists()
-            || pipeline::read_json::<Pack>(&dir.join("pack.json"))
-                .is_ok_and(|existing| same_pack(&existing, pack))
-    };
-    let first = ports.join(&base);
-    if free(&first) {
-        return first;
+    if let Some(dir) = matching_import(ports, &base, pack) {
+        return dir;
     }
-    (2..)
-        .map(|n| ports.join(format!("{base}-{n}")))
-        .find(|dir| free(dir))
+    (1..)
+        .map(|n| {
+            if n == 1 {
+                ports.join(&base)
+            } else {
+                ports.join(format!("{base}-{n}"))
+            }
+        })
+        .find(|dir| !dir.exists())
         .expect("a number is free")
 }
 
+/// An earlier import of `pack` under `base`, `<base>-2`, … The earliest name
+/// wins (`base` before `base-2`, `base-2` before `base-10`).
+fn matching_import(ports: &Path, base: &str, pack: &Pack) -> Option<PathBuf> {
+    let belongs = |name: &str| {
+        name == base
+            || name
+                .strip_prefix(base)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut found: Vec<PathBuf> = fs::read_dir(ports)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| dir.is_dir())
+        .filter(|dir| {
+            dir.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(&belongs)
+        })
+        .filter(|dir| {
+            pipeline::read_json::<Pack>(&dir.join("pack.json"))
+                .is_ok_and(|existing| same_pack(&existing, pack))
+        })
+        .collect();
+    found.sort_by_key(|dir| {
+        let name = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        (name.len(), name)
+    });
+    found.into_iter().next()
+}
+
 /// Whether two `pack.json` documents describe the same pack: its format, game
-/// version, loader and exact file list (paths and checksums), plus overrides.
+/// version, loader and file list (paths, and checksums where the incoming pack
+/// knows them), plus overrides.
+///
+/// A preflight of an archive (`.mrpack`, CurseForge, Prism) only lists its
+/// files; the checksums are computed while staging, so the incoming pack has
+/// none for a jar inside the archive. Reading every jar twice to compare them
+/// would make reimporting a big pack cost a second full pass, and refusing the
+/// match would give an unchanged archive a new numbered profile instead of the
+/// documented "keeps the jars and ports it already has". The paths, loader,
+/// game version and overrides it does know still separate different packs.
 fn same_pack(a: &Pack, b: &Pack) -> bool {
     a.format == b.format
         && a.minecraft == b.minecraft
@@ -499,7 +544,7 @@ fn same_pack(a: &Pack, b: &Pack) -> bool {
         && a.files
             .iter()
             .zip(&b.files)
-            .all(|(x, y)| x.path == y.path && x.sha1 == y.sha1)
+            .all(|(x, y)| x.path == y.path && (y.sha1.is_none() || x.sha1 == y.sha1))
 }
 
 /// Ports what this computer can: the portable mods' jars (from `from` when the player has them,
@@ -827,6 +872,43 @@ pub(crate) mod tests {
         pipeline::write_json(&other.join("pack.json"), &second).unwrap();
         assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
         assert_eq!(free_work_dir(ports.path(), "Vanilla+", &first), dir);
+        // Removing the first one does not send the second's reimport into the
+        // name it left free: its jars and ports stay where they are.
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
+        // A fresh pack takes the free name.
+        let third = pack("mods/c.jar");
+        assert_eq!(free_work_dir(ports.path(), "Vanilla+", &third), dir);
+        // An archive's preflight knows no checksums (staging computes them):
+        // reimporting the unchanged archive still finds the profile it made.
+        let archive = |file: &str, sha: Option<&str>| Pack {
+            name: "Vanilla+".into(),
+            format: "prism".into(),
+            minecraft: "1.21.1".into(),
+            loader: "fabric".into(),
+            files: vec![horizon_port_pack::import::PackFile {
+                path: file.into(),
+                sha1: sha.map(str::to_owned),
+                ..Default::default()
+            }],
+            ..Pack::default()
+        };
+        let staged = ports.path().join("vanilla-3");
+        fs::create_dir_all(&staged).unwrap();
+        pipeline::write_json(
+            &staged.join("pack.json"),
+            &archive("mods/b.jar", Some("sha-mods/b.jar")),
+        )
+        .unwrap();
+        assert_eq!(
+            free_work_dir(ports.path(), "Vanilla+", &archive("mods/b.jar", None)),
+            staged
+        );
+        assert_ne!(
+            free_work_dir(ports.path(), "Vanilla+", &archive("mods/d.jar", None)),
+            staged,
+            "a different file list is not the same pack"
+        );
     }
 
     /// Two packs with the same name are told apart by the folder their jars
