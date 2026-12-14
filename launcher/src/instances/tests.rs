@@ -332,6 +332,7 @@ fn a_duplicate_keeps_the_build_pin_channel_and_launch_settings() {
     edit_in(&home, &data, "Source", |m| {
         m.version = Some("v0.3.0".into());
         m.channel = Some(Channel::Stable);
+        m.native_profile = Some(crate::native_mods::Profile::Optimized);
         m.launch.pre_launch = "echo hi".into();
         m.launch.env.insert("KEY".into(), "value".into());
     })
