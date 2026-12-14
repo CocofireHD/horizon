@@ -448,6 +448,25 @@ pub fn carried(work: &Path) -> Vec<PathBuf> {
     mods
 }
 
+/// The work folder for importing `name`: `ports/<slug>/`, except that an
+/// import laid down before slugs avoided Windows device names keeps its
+/// folder (`ports/con`) when its recorded pack name matches — re-importing
+/// it retains its jars and ports instead of starting a second profile at
+/// `ports/con-1`. Fresh imports always take the safe slug.
+fn work_dir_in(ports: &Path, name: &str) -> PathBuf {
+    let slug = slug(name);
+    if let Some(legacy) = slug.strip_suffix("-1") {
+        if crate::servers::device_slug(legacy) {
+            let dir = ports.join(legacy);
+            let existing: Option<Pack> = pipeline::read_json(&dir.join("pack.json")).ok();
+            if existing.is_some_and(|pack| pack.name == name) {
+                return dir;
+            }
+        }
+    }
+    ports.join(slug)
+}
+
 /// Imports the pack at `path` into `ports/<slug>/` and writes its coverage report from
 /// metadata (Modrinth answers by file hash; nothing is downloaded yet). Importing the same pack
 /// again keeps the jars and ports it already has.
@@ -460,7 +479,7 @@ pub fn import(path: &Path, log: Log) -> Result<Imported, String> {
     } else {
         pack.name.clone()
     };
-    let work = ports_dir().join(slug(&name));
+    let work = work_dir_in(&ports_dir(), &name);
     log(format!("Importing {name} into {}", work.display()));
     pipeline::import(path, &work, log)?;
     pipeline::inventory(&work, false, log)?;
@@ -746,6 +765,31 @@ pub(crate) mod tests {
         assert_eq!(slug("Com1"), "com1-1");
         assert_eq!(slug("console"), "console");
         assert_eq!(slug("com10"), "com10");
+    }
+
+    #[test]
+    fn a_legacy_device_named_import_keeps_its_folder() {
+        let ports = tempfile::tempdir().unwrap();
+        // A fresh import of a device-named pack takes the safe slug.
+        assert_eq!(work_dir_in(ports.path(), "CON"), ports.path().join("con-1"));
+        // An import laid down under the plain device slug resolves to it when
+        // its recorded name matches, so re-importing retains its content.
+        let legacy = ports.path().join("con");
+        fs::create_dir_all(&legacy).unwrap();
+        pipeline::write_json(
+            &legacy.join("pack.json"),
+            &Pack {
+                name: "CON".into(),
+                ..Pack::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(work_dir_in(ports.path(), "CON"), legacy);
+        // A different pack whose slug is also con-1 does not take it over.
+        assert_eq!(
+            work_dir_in(ports.path(), "Con 1"),
+            ports.path().join("con-1")
+        );
     }
 
     #[test]
