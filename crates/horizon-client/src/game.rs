@@ -1162,6 +1162,9 @@ struct Game<'a> {
     /// wanting it takes it again (`MouseHandler.grabMouse`, whose grab
     /// outlives the window's focus).
     regrab_on_refocus: bool,
+    /// The `mouse_grab_pre` hook is firing for a grab in progress: a listener
+    /// that asks for the grab again does not fire it a second time.
+    mouse_grab_hook_active: bool,
     /// Only the local player owning keyboard and mouse changes the native pointer.
     keyboard_mouse: bool,
     /// Offscreen rendering into a visible splitscreen window still accepts native input.
@@ -1881,6 +1884,10 @@ struct Game<'a> {
     native_net: native_net::NativeNet,
     /// The mod whose own screen is open (`Screen::Mod`).
     native_mod_screen: Option<String>,
+    /// The server menu `(window_id, generation)` a mod's sub-screen opened over
+    /// (`mod_screen_open_over_menu`), so closing the sub-screen returns to its
+    /// container screen without closing the menu.
+    native_mod_screen_menu: Option<(i32, u64)>,
     /// The menu that screen was over when the server closed it, detached
     /// for its reads and title until the screen is removed
     /// (`remote::DetachedMenu`).
@@ -10423,7 +10430,7 @@ impl Game<'_> {
                             self.right = false;
                             self.capture(false);
                         }
-                        self.regrab_on_refocus = held;
+                        self.regrab_on_refocus |= held;
                     }
                 }
                 WindowEvent::CursorMoved { position, .. } => {
@@ -11826,6 +11833,7 @@ impl<'a> Game<'a> {
             captured: false,
             capture_mode: None,
             regrab_on_refocus: false,
+            mouse_grab_hook_active: false,
             keyboard_mouse: true,
             split_window: false,
             view_at: [0, 0],
@@ -12225,6 +12233,7 @@ impl<'a> Game<'a> {
             mod_phase,
             native_net: Default::default(),
             native_mod_screen: None,
+            native_mod_screen_menu: None,
             mod_screen_detached_menu: None,
             native_screen_pointer: Default::default(),
             sky_darken_memo: Default::default(),
