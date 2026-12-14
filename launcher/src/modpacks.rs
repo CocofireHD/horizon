@@ -645,10 +645,32 @@ pub fn found_folder(found: &Found) -> PathBuf {
     }
 }
 
-/// The slug [`import`] gives `found`: imported once, the page opens it instead.
+/// The folder a first import of `found` goes to: `ports/<this>`. A different
+/// pack with the same name takes `<this>-2`, so the page tells them apart with
+/// [`imported_slug`] rather than this.
 pub fn found_slug(found: &Found) -> String {
     let folder = found_folder(found);
     slug(&folder.file_name().unwrap_or_default().to_string_lossy())
+}
+
+/// The slug `found` was imported as, if it was: an instance import records the
+/// jar files it read, so the folder they came from identifies the pack even
+/// when another one with the same name sits beside it.
+pub fn imported_slug(packs: &[Imported], found: &Found) -> Option<String> {
+    let folder = found_folder(found);
+    packs
+        .iter()
+        .find(|p| imported_from(&p.pack, &folder))
+        .map(|p| p.slug.clone())
+}
+
+/// Whether `pack` was imported from the instance folder `folder`.
+fn imported_from(pack: &Pack, folder: &Path) -> bool {
+    pack.format == "instance"
+        && pack
+            .files
+            .iter()
+            .any(|f| f.jar.as_ref().is_some_and(|jar| jar.starts_with(folder)))
 }
 
 /// One line on `found`, in the order of [`Imported::summary`]: the app it came from, then its
@@ -805,6 +827,38 @@ pub(crate) mod tests {
         pipeline::write_json(&other.join("pack.json"), &second).unwrap();
         assert_eq!(free_work_dir(ports.path(), "Vanilla+", &second), other);
         assert_eq!(free_work_dir(ports.path(), "Vanilla+", &first), dir);
+    }
+
+    /// Two packs with the same name are told apart by the folder their jars
+    /// came from, not by the slug alone.
+    #[test]
+    fn an_imported_pack_is_recognised_by_the_folder_it_came_from() {
+        let root = tempfile::tempdir().unwrap();
+        let (mine, other) = (
+            root.path().join("Vanilla+"),
+            root.path().join("Copy of Vanilla+"),
+        );
+        let pack = |folder: &std::path::Path| Pack {
+            name: "Vanilla+".into(),
+            format: "instance".into(),
+            files: vec![horizon_port_pack::import::PackFile {
+                path: "mods/a.jar".into(),
+                jar: Some(folder.join("mods/a.jar")),
+                ..Default::default()
+            }],
+            ..Pack::default()
+        };
+        assert!(imported_from(&pack(&mine), &mine));
+        assert!(!imported_from(&pack(&other), &mine));
+        // Never claims a jar of a folder whose name only starts the same way.
+        assert!(!imported_from(
+            &pack(&root.path().join("Vanilla+ old")),
+            &mine
+        ));
+        // Nor one that is not an instance import at all.
+        let mut mrpack = pack(&mine);
+        mrpack.format = "mrpack".into();
+        assert!(!imported_from(&mrpack, &mine));
     }
 
     #[test]
