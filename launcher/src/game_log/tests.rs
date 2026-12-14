@@ -44,13 +44,11 @@ fn a_single_huge_line_still_sends_its_end() {
     let text = "x".repeat(11 << 20);
     let sent = fit(&text);
     assert_eq!(sent.len(), MAX_BYTES, "the last 10 MiB of the one line");
-    let text = "é".repeat(6_000_000);
+    // 3-byte characters: the cut lands mid-character (12,000,000 - 10,485,760
+    // is 2 mod 3), so keeping the suffix whole exercises the boundary advance.
+    let text = "€".repeat(4_000_000);
     let sent = fit(&text);
-    assert!(
-        sent.len() <= MAX_BYTES && sent.len() > MAX_BYTES - 2,
-        "a multibyte line is cut at a char boundary, {} bytes",
-        sent.len()
-    );
+    assert_eq!(sent.len(), MAX_BYTES - 1, "cut at the next char boundary");
 }
 
 #[test]
