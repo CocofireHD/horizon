@@ -893,6 +893,50 @@ fn accented_names_match_case_insensitively_for_duplicates_and_lookup() {
         edit_in(&home, &data, "Other", |m| m.name = Some("CAFÉ".into())).is_err(),
         "renaming onto the folded name is refused"
     );
+    let mut store = Store::load(&data).unwrap();
+    let other = store
+        .instances
+        .iter()
+        .find(|(_, meta)| meta.name.as_deref() == Some("Other"))
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    // A case-only rename of `Café` onto `café`, held by another instance in
+    // the store, still validates: the check runs on exact inequality.
+    store.instances.entry(other.clone()).or_default().name = Some("café".into());
+    store.save(&data).unwrap();
+    assert!(
+        edit_in(&home, &data, "Café", |m| m.name = Some("café".into())).is_err(),
+        "a case-only rename onto an existing folded name is refused"
+    );
+    // Without the collision the same case-only rename succeeds.
+    store.instances.entry(other.clone()).or_default().name = Some("Else".into());
+    store.save(&data).unwrap();
+    assert!(
+        edit_in(&home, &data, "Café", |m| m.name = Some("café".into())).is_ok(),
+        "a case-only rename without a collision works"
+    );
+    // An ASCII case-only rename has the same hazard: the old predicate
+    // (`eq_ignore_ascii_case`) treated `Cafe` -> `cafe` as no rename at all
+    // and skipped validation, letting it collide with another `cafe`.
+    create_in(&home, &data, "Cafe", None, None).unwrap();
+    let mut store = Store::load(&data).unwrap();
+    store.instances.entry(other).or_default().name = Some("cafe".into());
+    store.save(&data).unwrap();
+    assert!(
+        edit_in(&home, &data, "Cafe", |m| m.name = Some("cafe".into())).is_err(),
+        "an ASCII case-only rename onto an existing name is refused"
+    );
+    let mut store = Store::load(&data).unwrap();
+    store
+        .instances
+        .iter_mut()
+        .filter(|(_, meta)| meta.name.as_deref() == Some("cafe"))
+        .for_each(|(_, meta)| meta.name = Some("Else".into()));
+    store.save(&data).unwrap();
+    assert!(
+        edit_in(&home, &data, "Cafe", |m| m.name = Some("cafe".into())).is_ok(),
+        "an ASCII case-only rename without a collision works"
+    );
     fs::remove_dir_all(&root).unwrap();
 }
 
