@@ -871,6 +871,31 @@ fn groups_sort_case_insensitively_with_their_names() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// Accented names fold Unicode case for duplicates and lookup, as they do
+/// in the lists' ordering: `CAFÉ` cannot be created beside `Café`, finds
+/// it, and cannot be renamed onto it.
+#[test]
+fn accented_names_match_case_insensitively_for_duplicates_and_lookup() {
+    let root = scratch("accent-name");
+    let (home, data) = (root.join("home"), root.join("data"));
+    player_home(&home);
+    create_in(&home, &data, "Café", None, None).unwrap();
+    assert!(
+        create_in(&home, &data, "CAFÉ", None, None).is_err(),
+        "the accented duplicate is refused"
+    );
+    assert_eq!(
+        find_in(&list_in(&home, &data), "CAFÉ").unwrap().name,
+        "Café"
+    );
+    create_in(&home, &data, "Other", None, None).unwrap();
+    assert!(
+        edit_in(&home, &data, "Other", |m| m.name = Some("CAFÉ".into())).is_err(),
+        "renaming onto the folded name is refused"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn deleted_instances_go_to_the_trash_and_are_forgotten() {
     let root = scratch("delete");
