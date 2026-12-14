@@ -306,9 +306,20 @@ pub fn parse_env(text: &str) -> Result<BTreeMap<String, String>, String> {
 /// The variables as [`parse_env`] reads them back.
 pub fn env_line(env: &BTreeMap<String, String>) -> String {
     env.iter()
-        .map(|(k, v)| match v.is_empty() || v.contains(needs_quotes) {
-            true => format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
-            false => format!("{k}={v}"),
+        .map(|(k, v)| {
+            if v.is_empty() || v.contains(needs_quotes) {
+                // Single quotes keep backslashes literal (and a trailing one
+                // safe); double quotes, escaping only the quote itself, when
+                // the value holds a single quote. `parse_env` reads both
+                // back exactly (see `split_args`).
+                if v.contains('\'') {
+                    format!("{k}=\"{}\"", v.replace('"', "\\\""))
+                } else {
+                    format!("{k}='{v}'")
+                }
+            } else {
+                format!("{k}={v}")
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")
