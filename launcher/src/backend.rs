@@ -5563,8 +5563,10 @@ mod tests {
         fs::write(newer.join(COMPLETE), b"").unwrap();
         // Following the removed tag is what the refresh rewrites; the default
         // instance resolves through the newer installed build meanwhile.
-        let mut settings = Settings::default();
-        settings.following = Some("v0.1.0".into());
+        let settings = Settings {
+            following: Some("v0.1.0".into()),
+            ..Settings::default()
+        };
         settings.save().unwrap();
         // The refresh's save writes `settings.{pid}.tmp` first: a directory
         // there makes it fail after the version is already removed.
