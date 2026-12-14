@@ -320,6 +320,41 @@ fn icons_are_a_texture_name_or_a_colour() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// Copying an instance whose world the game has open is refused instead of
+/// copying a world it is still writing, and the copy never carries the lock.
+#[test]
+fn copying_an_instance_whose_world_the_game_has_open_is_refused() {
+    let root = scratch("copy-open-world");
+    let (home, data) = (root.join("home"), root.join("data"));
+    player_home(&home);
+    let source = create_in(&home, &data, "Source", None, None).unwrap();
+    let world = source.home.join("saves/World");
+    fs::create_dir_all(world.join("region")).unwrap();
+    fs::write(world.join("level.dat"), b"level").unwrap();
+    fs::write(world.join("region/r.0.0.mca"), [7u8; 64]).unwrap();
+    {
+        let _game = crate::worlds::lock_world(&world).unwrap();
+        assert!(
+            create_in(&home, &data, "Copy", Some(&source), None).is_err(),
+            "an open world is not copied"
+        );
+        assert!(
+            !list_in(&home, &data).iter().any(|i| i.name == "Copy"),
+            "no instance is made"
+        );
+    }
+    let copy = create_in(&home, &data, "Copy", Some(&source), None).unwrap();
+    assert_eq!(
+        fs::read(copy.home.join("saves/World/level.dat")).unwrap(),
+        b"level"
+    );
+    assert!(
+        !copy.home.join("saves/World/session.lock").exists(),
+        "the lock file stays out of the copy"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn an_instance_keeps_its_own_version_until_it_follows_updates_again() {
     let root = scratch("version");
