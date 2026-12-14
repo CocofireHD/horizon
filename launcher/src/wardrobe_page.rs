@@ -541,7 +541,16 @@ impl Launcher {
             w.items = trip.items;
         }
         w.session = trip.session;
-        w.saved = trip.saved;
+        // A change made while the service was answering is not in the trip's
+        // clone; it waits for the next sync instead of being reverted.
+        let mut saved = trip.saved;
+        saved.absorb(&w.saved);
+        if saved != w.saved {
+            if let Err(e) = saved.save(&dir(), &w.uuid) {
+                eprintln!("Horizon: the outfit is not saved: {e}");
+            }
+        }
+        w.saved = saved;
         if trip.result.is_ok() {
             tell_the_game(&w.uuid, &w.saved);
         }

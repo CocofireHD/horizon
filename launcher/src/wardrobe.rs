@@ -382,6 +382,17 @@ impl Saved {
         std::fs::rename(tmp, path)
     }
 
+    /// Keeps the changes made while the service was answering: its reply was
+    /// built from a clone taken before them, so they are put back — shown on the
+    /// account they were applied to — and wait for the next sync.
+    pub fn absorb(&mut self, live: &Saved) {
+        for change in &live.pending {
+            if !self.pending.contains(change) {
+                self.change(change.clone());
+            }
+        }
+    }
+
     /// Make `change` here: the outfit shows it at once and it waits to be sent. A newer change of
     /// the same slot (or of visibility) replaces an older one still waiting.
     pub fn change(&mut self, change: Change) {
