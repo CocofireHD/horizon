@@ -37,11 +37,45 @@ fn a_mutation_keeps_servers_whose_folder_is_missing() {
     .unwrap();
     assert_eq!(list_in(&file).len(), 1, "the unplugged one is not shown");
     add_in(&file, entry("Third", "servers/third")).unwrap();
-    let names: Vec<String> = entries_at(&file).into_iter().map(|e| e.name).collect();
+    let names: Vec<String> = entries_at(&file)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
     assert_eq!(names, ["Present", "Unplugged", "Third"]);
     forget_in(&file, &present.dir).unwrap();
-    let names: Vec<String> = entries_at(&file).into_iter().map(|e| e.name).collect();
+    let names: Vec<String> = entries_at(&file)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
     assert_eq!(names, ["Unplugged", "Third"]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A list that is there but unreadable is not silently rewritten from
+/// nothing: another window's half-written file must not erase every server.
+#[test]
+fn an_unreadable_list_is_not_rewritten() {
+    let dir = scratch("unreadable-list");
+    let file = dir.join("servers.json");
+    fs::write(&file, "{not json").unwrap();
+    let entry = Entry {
+        name: "New".into(),
+        dir: dir.join("servers/new"),
+        host: None,
+    };
+    let error = add_in(&file, entry).unwrap_err();
+    assert!(error.contains("servers.json"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "{not json",
+        "the file is left as it is"
+    );
+    assert!(
+        list_in(&file).is_empty(),
+        "the page shows none rather than failing"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
