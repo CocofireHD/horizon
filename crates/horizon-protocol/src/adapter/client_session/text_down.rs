@@ -312,46 +312,6 @@ fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
     }
 }
 
-/// A text component in NBT form as a string of its JSON.
-pub(crate) fn json_text(tag: &Tag) -> Tag {
-    let mut tag = tag.clone();
-    component_down(&mut tag);
-    Tag::String(JavaString(json::to_stable_string(&text_json(&tag))))
-}
-
-fn text_json(tag: &Tag) -> Json {
-    match tag {
-        Tag::String(s) => Json::Str(s.0.clone()),
-        Tag::List(items) => Json::Arr(items.iter().map(text_json).collect()),
-        Tag::Compound(c) => {
-            // A list of mixed elements wraps each of them: `{"": element}`.
-            if let (1, Some(wrapped)) = (c.len(), c.get(&JavaString::from(""))) {
-                return text_json(wrapped);
-            }
-            Json::Obj(
-                c.iter()
-                    .map(|(key, value)| {
-                        let flag = [
-                            "bold",
-                            "italic",
-                            "underlined",
-                            "strikethrough",
-                            "obfuscated",
-                        ]
-                        .contains(&key.to_string_lossy().as_str());
-                        let value = match value {
-                            Tag::Byte(b) if flag => Json::Bool(*b != 0),
-                            value => text_json(value),
-                        };
-                        (key.0.clone(), value)
-                    })
-                    .collect(),
-            )
-        }
-        other => json::from_nbt(other),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

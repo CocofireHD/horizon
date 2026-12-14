@@ -25,7 +25,7 @@ use crate::{
     item::{Hashed, HashedSlot, Slot, Stack},
     packets::{configuration, play},
 };
-use horizon_core::nbt::{JavaString, Tag};
+use horizon_core::nbt::Tag;
 
 /// What becomes of a payload the 1.21.4 client sent.
 #[derive(Debug, PartialEq)]
