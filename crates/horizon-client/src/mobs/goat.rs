@@ -749,7 +749,6 @@ mod long_jump_save_tests {
         let mut m = goat();
         crate::mobs::ai::register(&mut m);
         assert!(!m.ai.goals.has("RandomLookAround"));
-
     }
 
     /// `GoatAi`'s `LONG_JUMP_COOLDOWN_TICKS` is a brain memory, and
