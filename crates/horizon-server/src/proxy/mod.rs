@@ -171,17 +171,11 @@ pub(crate) fn public_ip<'a>(
     }
 }
 
-/// The port players connect to: the proxy's, not the game's private one.
-pub(crate) fn public_port(config: &horizon_server_launch::config::Config, server_port: u16) -> u16 {
-    if proxied(config) {
-        config.server.port
-    } else {
-        server_port
-    }
-}
-
+/// `[proxy] enabled` as the supervisor applies it: with an automatic
+/// `game_port` it allocates one in memory and the stored value stays 0, while
+/// the file the game reads is still rewritten to loopback.
 fn proxied(config: &horizon_server_launch::config::Config) -> bool {
-    config.proxy.enabled && config.proxy.game_port != 0
+    config.proxy.enabled
 }
 
 pub fn start(
