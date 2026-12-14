@@ -612,8 +612,17 @@ impl SecretStore for Refusing {
     }
 }
 
+/// `UNSAVED` is one process-global slot: tests that produce or drain it hold
+/// this for their whole sequence, or a parallel test eats their notice.
+static UNSAVED_LOCK: Mutex<()> = Mutex::new(());
+
+fn unsaved_guard() -> std::sync::MutexGuard<'static, ()> {
+    UNSAVED_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn a_renewed_sign_in_the_keychain_refuses_still_plays_and_says_so() {
+    let _guard = unsaved_guard();
     let (_, ep) = mock(|_| {});
     let store = MemoryStore::default();
     let stale = Secrets {
@@ -754,6 +763,7 @@ fn the_game_plays_only_as_an_account_that_owns_it() {
 /// save left behind — in both directions.
 #[test]
 fn the_owner_gate_trusts_this_launch_when_the_save_fails() {
+    let _guard = unsaved_guard();
     let _ = take_unsaved();
     // Cached not-owner, services say Owns, keychain refuses the save: the
     // pass holds a session, so the game still plays (with the warning).
