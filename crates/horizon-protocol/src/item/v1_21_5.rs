@@ -487,6 +487,7 @@ mod tests {
         w.bool(false);
     }
 
+    #[test]
     fn a_consumable_sound_the_older_client_lacks_stands_in_so_its_effects_still_filter() {
         let old = ServerVersion::V1_21_8.ids().unwrap();
         let mut consumable = Writer::new();
