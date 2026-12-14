@@ -3797,12 +3797,24 @@ fn bind_address(server_ip: &str) -> std::result::Result<Option<std::net::IpAddr>
     if let Ok(ip) = server_ip.parse() {
         return Ok(Some(ip));
     }
-    (server_ip, 0)
+    let addresses = (server_ip, 0)
         .to_socket_addrs()
-        .map_err(|e| format!("server-ip {server_ip:?}: {e}"))?
-        .next()
-        .map(|address| Some(address.ip()))
+        .map_err(|e| format!("server-ip {server_ip:?}: {e}"))?;
+    preferred_address(addresses)
+        .map(Some)
         .ok_or_else(|| format!("server-ip {server_ip:?}: no address"))
+}
+
+/// The address vanilla would pick from a name's resolved addresses: Java's
+/// `InetAddress.getByName` prefers IPv4 (`java.net.preferIPv6Addresses` defaults
+/// to false), so a `localhost` that resolves to `[::1, 127.0.0.1]` is `127.0.0.1`
+/// there and clients that dial it first still reach the server.
+fn preferred_address(
+    addresses: impl Iterator<Item = std::net::SocketAddr>,
+) -> Option<std::net::IpAddr> {
+    let mut addresses: Vec<std::net::SocketAddr> = addresses.collect();
+    addresses.sort_by_key(std::net::SocketAddr::is_ipv6);
+    addresses.first().map(|address| address.ip())
 }
 
 #[cfg(test)]
@@ -3874,6 +3886,19 @@ mod tests {
         assert!(
             named.is_some_and(|ip| ip.is_loopback()),
             "localhost is loopback, not every address: {named:?}"
+        );
+        // Java prefers IPv4 among a name's addresses; so does the pick.
+        use std::net::{SocketAddr, SocketAddrV6};
+        let v6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 0, 0, 0));
+        let v4 = SocketAddr::V4(std::net::SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+        assert_eq!(
+            super::preferred_address(vec![v6, v4].into_iter()),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            "an IPv6-first resolver still binds IPv4, as vanilla does"
+        );
+        assert_eq!(
+            super::preferred_address(vec![v6].into_iter()),
+            Some(IpAddr::V6(Ipv6Addr::LOCALHOST))
         );
     }
 
