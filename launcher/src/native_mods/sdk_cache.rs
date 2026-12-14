@@ -526,6 +526,12 @@ impl Sdk {
         &self.index.build.commit
     }
 
+    /// The signed index's SHA-256: what slice stamps name, and what a build
+    /// key must not reuse across.
+    pub(super) fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     /// The build as people read it.
     pub(super) fn shown(&self) -> String {
         shown(self.commit(), self.index.build.nightly.as_deref())
