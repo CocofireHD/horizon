@@ -1451,6 +1451,12 @@ impl Lists {
             || self.white.contains(user)
             || self.bypasses_whitelist(user.id)
     }
+    /// Whether `user` counts as listed for the enforce-whitelist kick: on the
+    /// whitelist file, or admitted through a bypass prefix (the same exception
+    /// login makes in `whitelisted`). Operators are not spared here, as vanilla.
+    fn listed_for_kick(&self, user: &NameAndId) -> bool {
+        self.white.contains(user) || self.bypasses_whitelist(user.id)
+    }
     fn bypasses_whitelist(&self, id: u128) -> bool {
         let id = horizon_protocol::crypto::uuid_string(id);
         self.whitelist_bypass
@@ -3373,7 +3379,7 @@ impl Game<'_> {
                 return;
             }
             let listed = |id: u128, name: &str| {
-                l.white.contains(&NameAndId {
+                l.listed_for_kick(&NameAndId {
                     id,
                     name: name.to_owned(),
                 })
@@ -3382,6 +3388,7 @@ impl Game<'_> {
                 .hub
                 .guests
                 .iter()
+<<<<<<< HEAD
                 .filter(|g| g.participates_online() && !listed(g.uuid, &g.name))
                 .map(|g| g.uuid)
                 .collect();
@@ -4289,6 +4296,44 @@ mod tests {
             Ok((true, 100))
         );
         assert!(parse_entities("[entities]\nvillager_lobotomize_check_interval = 0\n").is_err());
+    }
+
+    /// A bypass-prefix player is admitted at login and must not be kicked as
+    /// unlisted; a plain unlisted player is still both refused and kickable.
+    #[test]
+    fn a_bypass_player_is_not_kicked_as_unlisted() {
+        use super::{Lists, NameAndId};
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-kick-bypass-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let lists = Lists {
+            ops: super::OpList::new(dir.join("ops.json")),
+            white: super::WhiteList::new(dir.join("whitelist.json")),
+            bans: super::BanList::new(dir.join("banned-players.json")),
+            ip_bans: super::IpBanList::new(dir.join("banned-ips.json")),
+            use_whitelist: true,
+            enforce_whitelist: true,
+            op_level: 4,
+            player_idle_timeout: 0,
+            stop: false,
+            autosave: true,
+            whitelist_bypass: vec!["00000000-0000-0000-0000-000000000001".into()],
+        };
+        let bridge = NameAndId {
+            id: 1,
+            name: "Bridge".into(),
+        };
+        let plain = NameAndId {
+            id: 2,
+            name: "Plain".into(),
+        };
+        assert!(lists.whitelisted(&bridge), "login admits by bypass");
+        assert!(lists.listed_for_kick(&bridge), "the kick spares the same player");
+        assert!(!lists.whitelisted(&plain));
+        assert!(!lists.listed_for_kick(&plain));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
