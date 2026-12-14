@@ -501,16 +501,18 @@ mod tests {
             let mut stdin = std::io::stdin();
             let mut buf = [0u8; 512];
             let mut total = 0u64;
-            loop {
+            let result = loop {
                 match stdin.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) => break Ok(total),
                     Ok(n) => total += n as u64,
+                    Err(e) => break Err(e.to_string()),
                 }
-            }
-            let _ = tx.send(total);
+            };
+            let _ = tx.send(result);
         });
         let verdict = match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(n) => format!("pipe={pipe} bytes={n}"),
+            Ok(Ok(n)) => format!("pipe={pipe} bytes={n}"),
+            Ok(Err(_)) => "read-error".to_string(),
             Err(_) => "blocked".to_string(),
         };
         let _ = fs::write(&marker, &verdict);
@@ -522,20 +524,24 @@ mod tests {
     /// pipe (the null device fails the spawn on some Windows installs) whose
     /// write end is already gone (the tool reads EOF, never blocks).
     #[test]
+    #[ignore = "daily"]
     fn probes_and_tools_get_a_dropped_pipe_for_stdin() {
         let dir = std::env::temp_dir().join(format!("horizon-java-stdin-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let marker = dir.join("stdin.txt");
         let exe = std::env::current_exe().unwrap();
-        std::env::set_var("HORIZON_TEST_FAKE_TOOL_STDIN", &marker);
         let recorded = |what: &str| {
             let text = fs::read_to_string(&marker)
                 .unwrap_or_else(|e| panic!("{what}: fake tool left no record: {e}"));
             assert_eq!(text, "pipe=true bytes=0", "{what}: {text}");
             fs::remove_file(&marker).unwrap();
         };
-        // The `run` path, end to end through its dropped pipe.
+        // The `run` path, end to end through its dropped pipe. The marker
+        // variable is set only for the spawned child, never for this
+        // process: a `fake_tool_records_stdin` running here concurrently
+        // would otherwise see it and exit the whole suite.
         let mut tool = command(&exe);
+        tool.env("HORIZON_TEST_FAKE_TOOL_STDIN", &marker);
         tool.args([
             "--exact",
             "java::tests::fake_tool_records_stdin",
@@ -553,7 +559,9 @@ mod tests {
             fs::write(
                 &shim,
                 format!(
-                    "#!/bin/sh\nexec '{}' --exact java::tests::fake_tool_records_stdin --nocapture\n",
+                    "#!/bin/sh\nHORIZON_TEST_FAKE_TOOL_STDIN='{}' exec '{}' --exact \
+                     java::tests::fake_tool_records_stdin --nocapture\n",
+                    marker.display(),
                     exe.display()
                 ),
             )
@@ -562,7 +570,6 @@ mod tests {
             assert_eq!(tool_major(&shim, "javac").unwrap(), 21);
             recorded("probe");
         }
-        std::env::remove_var("HORIZON_TEST_FAKE_TOOL_STDIN");
         fs::remove_dir_all(&dir).unwrap();
     }
 
