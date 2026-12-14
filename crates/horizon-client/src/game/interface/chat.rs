@@ -1,5 +1,7 @@
 //! Chat, the command registries and the per-world state behind commands
 //! (game rules, the world clock, difficulty), bound to the game.
+#[path = "chat/submit.rs"]
+mod submit;
 #[cfg(test)]
 #[path = "chat/suggestion_completion_tests.rs"]
 mod suggestion_completion_tests;
@@ -1255,6 +1257,13 @@ impl Game<'_> {
             capture.push(text);
             return;
         }
+        self.system_message_local(text);
+    }
+    /// `system_message` without the command capture: a line the window
+    /// shows itself even while a guest's command output is being captured
+    /// for that guest, so the line is not echoed back to them a second
+    /// time with the feedback.
+    pub(super) fn system_message_local(&mut self, text: Text) {
         // Connected to a server (single player's own included), the chat on
         // screen is the connection's: the game's own messages join it.
         if self.remote.is_some() {
@@ -1380,20 +1389,7 @@ impl Game<'_> {
                 self.close_chat(ChatExit::Intentional);
             }
             ChatAction::Submit(message) => {
-                // InBedChatScreen sends without closing (`closeOnSubmit` is
-                // false): the box empties and the screen stays.
-                if self.ui.in_bed_chat && self.sleeping.is_some() {
-                    screen.suggest_command(&m, &c, "");
-                    self.ui.chat.reset_scroll();
-                    self.ui.chat_screen = Some(screen);
-                } else {
-                    // The screen is taken here, so close_chat sees no text: a sent
-                    // message discards the draft (DONE).
-                    self.close_chat(ChatExit::Done);
-                }
-                if !message.is_empty() {
-                    self.handle_chat_input(&message);
-                }
+                self.submit_chat_line(screen, &message);
             }
             ChatAction::None => {
                 // charTyped: the text the key typed.

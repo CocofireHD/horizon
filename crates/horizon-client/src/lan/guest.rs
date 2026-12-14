@@ -684,6 +684,10 @@ pub struct Guest {
     pub drag: Option<(u8, Vec<usize>)>,
     /// The compound this player was loaded from, for fields Horizon does not model.
     pub saved: Option<horizon_core::nbt::Tag>,
+    /// `ServerPlayer.wardenSpawnTracker`: the player's own warning level toward
+    /// a warden, saved with them as `warden_spawn_tracker`. The game holds it
+    /// in `sculk.tracker` for the player's turn, as it holds `saved`.
+    pub warden: crate::sculk::WardenSpawnTracker,
     /// Server-owned attachment data for this player.
     pub attachments: horizon_mod_runtime::attachments::ResidentAttachments,
     /// `ServerPlayer.seenCredits`: the end poem has been shown.
@@ -1069,6 +1073,7 @@ impl Guest {
             menu_generation: menu_generation(),
             drag: None,
             saved: None,
+            warden: Default::default(),
             attachments: Default::default(),
             seen_credits: false,
             post_effects: Vec::new(),
@@ -3140,7 +3145,7 @@ mod tests {
             .encode()
         };
         let now = std::time::Instant::now();
-        seat.settle([0.0; 3], "minecraft:overworld", None);
+        seat.settle([0.0; 3], "minecraft:overworld", None, None);
         seat.request(&far_off(1), now);
         assert_eq!(tap.0.lock().unwrap().len(), 1);
         guest.send(&play::Clientbound::Respawn(play::Respawn {
@@ -3164,7 +3169,7 @@ mod tests {
             1,
             "judged against the old level"
         );
-        seat.settle([0.0; 3], "minecraft:the_nether", None);
+        seat.settle([0.0; 3], "minecraft:the_nether", None, None);
         assert_eq!(tap.0.lock().unwrap().len(), 2);
         // Any other packet leaves it settled.
         guest.send(&play::Clientbound::SetTime(play::SetTime {
