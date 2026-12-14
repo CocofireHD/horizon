@@ -65,6 +65,37 @@ fn edit_locked(
     command: &str,
     args: &[&str],
 ) -> Result<Edit, String> {
+    // One whole load-mutate-save at a time, across processes: two edits
+    // started together (CLI beside the panel, two CLIs) would otherwise each
+    // load the same snapshot and the last save would lose the other's entry.
+    // The supervisor lock alone does not serialize this: it is held for the
+    // supervisor's whole life, including while the game is stopped.
+    let _guard = lists_guard(dir)?;
+    edit_inner(dir, config, command, args)
+}
+
+/// The lists transaction lock (`.horizon/lists.lock`, beside the supervisor's
+/// own): held across one whole [`edit_inner`] load-mutate-save.
+fn lists_guard(dir: &Path) -> Result<std::fs::File, String> {
+    let state = dir.join(".horizon");
+    std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let file = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(state.join("lists.lock"))
+        .map_err(|e| format!("{}: {e}", state.join("lists.lock").display()))?;
+    file.lock()
+        .map_err(|e| format!("{}: {e}", state.join("lists.lock").display()))?;
+    Ok(file)
+}
+
+fn edit_inner(
+    dir: &Path,
+    config: &config::Config,
+    command: &str,
+    args: &[&str],
+) -> Result<Edit, String> {
     let ops_path = dir.join("ops.json");
     let white_path = dir.join("whitelist.json");
     let (changed, message) = match (command, args) {
@@ -536,6 +567,36 @@ mod tests {
     /// reloads, instead of finding it already listed and never reloading.
     /// Supervisor up, game stopped: the CLI edits the files directly, as the
     /// API does, instead of refusing through the console path.
+    /// Two stopped edits running at once (two CLIs, or CLI beside the panel)
+    /// both land: the whole load-mutate-save is serialized, so neither save
+    /// overwrites the other's snapshot.
+    #[test]
+    fn concurrent_stopped_list_edits_do_not_lose_each_other() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-lists-concurrent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".horizon")).unwrap();
+        std::fs::write(dir.join(crate::config::FILE), crate::config::TEMPLATE).unwrap();
+        crate::config::update(&dir, "server", "online_mode", toml::Value::Boolean(false)).unwrap();
+        let mut handles = vec![];
+        for name in ["Alex", "Steve"] {
+            let dir = dir.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..10 {
+                    edit_stopped(&dir, "op", &[name]).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let ops = std::fs::read_to_string(dir.join("ops.json")).unwrap();
+        assert!(ops.contains("Alex") && ops.contains("Steve"), "{ops}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_list_edit_with_the_supervisor_up_and_the_game_stopped_edits_the_files() {
         let dir = std::env::temp_dir().join(format!(
