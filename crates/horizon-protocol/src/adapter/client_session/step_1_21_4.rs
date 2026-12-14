@@ -109,7 +109,7 @@ fn chat_type_styles_down(holder: &mut play::ChatTypeHolder) {
 // keeps the raw flag strip.
 
 /// A packet that carries text components, with their click and hover events in 1.21.4's form: `None` for any
-/// other packet. Not converted yet: books, server links and the item components of a `show_item` hover.
+/// other packet. Not converted yet: books and the item components of a `show_item` hover.
 fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
     use play::Clientbound as P;
     let mut p = P::decode(id, payload)?;
@@ -191,8 +191,8 @@ fn server_links_down(links: &mut [configuration::ServerLink]) {
     }
 }
 
-/// The configuration packets with text components (the disconnect's reason, a resource pack's prompt), with their
-/// click and hover events in 1.21.4's form: `None` for any other packet.
+/// The configuration packets with text components (the disconnect's reason, a resource pack's prompt, and
+/// server links' custom labels), with their click and hover events in 1.21.4's form: `None` for any other packet.
 fn configuration_text_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
     use configuration::Clientbound as C;
     let mut p = C::decode(id, payload)?;
