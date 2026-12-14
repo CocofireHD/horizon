@@ -255,11 +255,10 @@ pub(crate) fn sign_text_up(tag: &mut Tag) {
     }
 }
 
-/// The text-bearing components of a `show_item`'s contents in 1.21.4's event spelling:
 /// The text-bearing components of a `show_item`'s contents in 1.21.4's form: JSON strings
-/// (the persistent codec a hover uses), events in 1.21.4's spelling:
-/// names, lore lines, written-book pages and sign messages. Every
-/// other component (nested stacks, custom data, ...) passes as it is.
+/// (the persistent codec a hover uses), events in 1.21.4's spelling: names, lore lines,
+/// written-book pages and sign messages. Every other component (nested stacks, custom
+/// data, ...) passes as it is.
 fn show_item_text_down(contents: &mut horizon_core::nbt::Compound) {
     let Some(Tag::Compound(components)) = contents.get_mut(&JavaString::from("components")) else {
         return;
