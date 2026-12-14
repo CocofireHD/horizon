@@ -849,17 +849,33 @@ fn find_in(all: &[Instance], query: &str) -> Result<Instance, String> {
 /// and forgets it: its choices, and the selection when Play started it. Horizon's own instance,
 /// the game's home, stays.
 pub fn delete(query: &str) -> Result<Instance, String> {
-    let (gone, saved) = delete_with_selection(query)?;
-    // The deletion stands either way: a failed follow-up save is reported,
+    let (gone, store_saved, selection_saved) = delete_with_selection(query)?;
+    // The deletion stands either way: failed follow-up saves are reported,
     // not turned into a failed removal.
-    if let Err(e) = saved {
-        eprintln!("Deleted {}, but the follow-up save failed: {e}", gone.name);
+    if let Err(e) = store_saved {
+        eprintln!(
+            "Deleted {}, but the instance list could not be saved: {e}",
+            gone.name
+        );
+    }
+    if let Err(e) = selection_saved {
+        eprintln!(
+            "Deleted {}, but the selection could not be saved: {e}",
+            gone.name
+        );
     }
     Ok(gone)
 }
 
-/// A completed deletion stays completed even if saving the new selection fails.
-pub fn delete_with_selection(query: &str) -> Result<(Instance, Result<(), String>), String> {
+/// A completed deletion stays completed even if a follow-up save fails: both
+/// the store save and the selection save are reported separately (the GUI
+/// shows the store one after its own settings save, whose outcome the
+/// selection save's is already covered by).
+/// A completed deletion and how its follow-up saves went: the store save's
+/// outcome, then the selection save's.
+pub type DeleteOutcome = (Instance, Result<(), String>, Result<(), String>);
+
+pub fn delete_with_selection(query: &str) -> Result<DeleteOutcome, String> {
     let (gone, store_saved) = delete_in(
         &backend::game_home(),
         &backend::data_dir(),
@@ -873,9 +889,8 @@ pub fn delete_with_selection(query: &str) -> Result<(Instance, Result<(), String
     } else {
         Ok(())
     };
-    let saved = store_saved.and(selection_saved);
     crate::storage::eviction::request_cleanup();
-    Ok((gone, saved))
+    Ok((gone, store_saved, selection_saved))
 }
 
 /// Deletes the instance's folder to the Trash, then forgets it in the store. The
