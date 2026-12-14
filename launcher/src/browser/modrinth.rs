@@ -263,29 +263,33 @@ impl OptionalDependency {
 /// Projects' icons (`GET /projects?ids=[…]`, at most 100 ids per request —
 /// chunked here so every id is actually asked for): id → icon URL, for those
 /// that have one.
-pub fn icons(ids: &[String]) -> Result<Vec<(String, String)>, String> {
+pub fn icons(ids: &[String]) -> (Vec<(String, String)>, Option<String>) {
     icons_with(ids, &|chunk| {
         let list = serde_json::to_string(chunk).map_err(|e| e.to_string())?;
         get(&format!("{API}/projects?ids={}", encode(&list)))
     })
 }
 
+/// The icons found, plus the error a later chunk failed with: a chunk that
+/// succeeded before it is still worth caching.
 fn icons_with(
     ids: &[String],
     fetch: &dyn Fn(&[String]) -> Result<Value, String>,
-) -> Result<Vec<(String, String)>, String> {
+) -> (Vec<(String, String)>, Option<String>) {
     let mut out = Vec::new();
     for chunk in ids.chunks(100) {
-        let v = fetch(chunk)?;
-        out.extend(
-            v.as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| Some((text(&p["id"]), p["icon_url"].as_str()?.to_owned())))
-                .filter(|(id, url)| !id.is_empty() && !url.is_empty()),
-        );
+        match fetch(chunk) {
+            Ok(v) => out.extend(
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| Some((text(&p["id"]), p["icon_url"].as_str()?.to_owned())))
+                    .filter(|(id, url)| !id.is_empty() && !url.is_empty()),
+            ),
+            Err(e) => return (out, Some(e)),
+        }
     }
-    Ok(out)
+    (out, None)
 }
 
 fn parse_search_page(found: &Value, query: &Query) -> Result<SearchPage, String> {
@@ -471,9 +475,40 @@ mod search_page_tests {
                     .collect(),
             ))
         };
-        let out = icons_with(&ids, &fetch).unwrap();
+        let (out, error) = icons_with(&ids, &fetch);
         assert_eq!(calls.lock().unwrap().as_slice(), [100, 100, 50]);
+        assert_eq!(error, None);
         assert_eq!(out.len(), 250);
         assert_eq!(out[249], ("id249".into(), "https://img/id249".into()));
+    }
+
+    /// A later chunk failing keeps the earlier chunks' icons: they are cached
+    /// and only the unfinished ids are asked again.
+    #[test]
+    fn icons_keep_chunks_that_succeeded_before_a_failure() {
+        use std::sync::Mutex;
+        let calls = Mutex::new(0);
+        let ids: Vec<String> = (0..150).map(|n| format!("id{n}")).collect();
+        let fetch = |chunk: &[String]| {
+            let nth = {
+                let mut n = calls.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            if nth == 2 {
+                return Err("boom".to_string());
+            }
+            Ok(serde_json::Value::Array(
+                chunk
+                    .iter()
+                    .map(
+                        |id| serde_json::json!({"id": id, "icon_url": format!("https://img/{id}")}),
+                    )
+                    .collect(),
+            ))
+        };
+        let (out, error) = icons_with(&ids, &fetch);
+        assert_eq!(out.len(), 100);
+        assert_eq!(error.as_deref(), Some("boom"));
     }
 }

@@ -474,23 +474,21 @@ impl Launcher {
             .background_executor()
             .spawn(async move { modrinth::icons(&todo) });
         cx.spawn(async move |this, cx| {
-            let found = task.await;
+            let (found, error) = task.await;
             let _ = this.update(cx, |this, cx| {
-                match found {
-                    Ok(found) => {
-                        let urls = &mut this.project_icons.urls;
-                        urls.extend(found);
-                        if let Ok(json) = serde_json::to_vec(urls) {
-                            let file = project_icons_file();
-                            let _ =
-                                std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
-                            let _ = std::fs::write(file, json);
-                        }
-                    }
-                    // Un-mark so a later call asks again instead of leaving
-                    // these icons missing for the whole session.
-                    Err(_) => {
-                        for id in &retry {
+                let got: std::collections::HashSet<String> =
+                    found.iter().map(|(id, _)| id.clone()).collect();
+                this.project_icons.urls.extend(found);
+                if let Ok(json) = serde_json::to_vec(&this.project_icons.urls) {
+                    let file = project_icons_file();
+                    let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+                    let _ = std::fs::write(file, json);
+                }
+                // A failed chunk's ids are asked again later; the chunks that
+                // succeeded stay cached instead of being thrown away.
+                if error.is_some() {
+                    for id in &retry {
+                        if !got.contains(id) {
                             this.project_icons.asked.remove(id);
                         }
                     }
