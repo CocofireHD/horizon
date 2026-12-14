@@ -679,14 +679,18 @@ impl WalkToLookTarget {
     /// look goal aimed there recently): a random look point, or none, does
     /// not count — the behaviour walks only to what is being looked at.
     fn looking_at_player(m: &Mob, cx: &Cx) -> bool {
-        cx.w.selected_player().is_some_and(|p| {
-            let wanted = Vec3::new(
-                m.ai.look.wanted[0],
-                m.ai.look.wanted[1],
-                m.ai.look.wanted[2],
-            );
-            wanted.distance_squared(Vec3::new(p.eye[0], p.eye[1], p.eye[2])) <= 0.25
-        })
+        // `cooldown` is the look control's recently-aimed timer (`set_look_at`
+        // refreshes it): an expired look leaves stale coordinates behind, and
+        // only a live one counts.
+        m.ai.look.cooldown > 0
+            && cx.w.selected_player().is_some_and(|p| {
+                let wanted = Vec3::new(
+                    m.ai.look.wanted[0],
+                    m.ai.look.wanted[1],
+                    m.ai.look.wanted[2],
+                );
+                wanted.distance_squared(Vec3::new(p.eye[0], p.eye[1], p.eye[2])) <= 0.25
+            })
     }
     fn block_of(at: Vec3) -> [i32; 3] {
         [
@@ -712,6 +716,16 @@ impl Goal for WalkToLookTarget {
             return false;
         }
         let block = Self::block_of(at);
+        // Within the path's arrival tolerance (block-Manhattan, as the
+        // pathfinder measures it) the path would be just the current node:
+        // starting it would spin in place instead of approaching.
+        let from = Self::block_of(m.position);
+        let manhattan = (block[0] - from[0]).abs()
+            + (block[1] - from[1]).abs()
+            + (block[2] - from[2]).abs();
+        if manhattan <= 3 {
+            return false;
+        }
         m.ai.pending_path = m.create_path_to(cx.w, block, 3);
         if m.ai.pending_path.is_some() {
             self.target_block = Some(block);
@@ -1038,6 +1052,7 @@ mod tests {
             let mut m = armadillo();
             m.position = Vec3::new(0.5, 0.0, 0.5);
             m.ai.look.wanted = [5.5, 1.62, 0.5];
+            m.ai.look.cooldown = 2;
             let mut cx = Cx {
                 w: &w,
                 level: &mut test_level.level(),
@@ -1061,6 +1076,7 @@ mod tests {
             let mut w2 = w.clone();
             w2.player = Some(crate::mobs::world::test_player(Vec3::new(0.5, 0.0, 5.5)));
             m.ai.look.wanted = [0.5, 1.62, 5.5];
+            m.ai.look.cooldown = 2;
             let mut cx = Cx {
                 w: &w2,
                 level: &mut test_level.level(),
@@ -1077,6 +1093,7 @@ mod tests {
             let mut m = armadillo();
             m.position = Vec3::new(0.5, 0.0, 0.5);
             m.ai.look.wanted = [1.5, 1.62, 0.5];
+            m.ai.look.cooldown = 2;
             let mut goal = WalkToLookTarget {
                 speed: 1.0,
                 target_block: None,
@@ -1086,11 +1103,12 @@ mod tests {
                 "the look target is a random point, not the player"
             );
             // Within 3 already, or past the look range: no walk starts.
-            for player_x in [2.5, 20.5] {
+            for player_x in [2.5, 3.6, 20.5] {
                 let w = scenario(player_x);
                 let mut m = armadillo();
                 m.position = Vec3::new(0.5, 0.0, 0.5);
                 m.ai.look.wanted = [player_x, 1.62, 0.5];
+                m.ai.look.cooldown = 2;
                 let mut cx = Cx {
                     w: &w,
                     level: &mut test_level.level(),
