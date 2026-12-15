@@ -606,7 +606,9 @@ fn riptide(
     for k in 0..n {
         let (_, yaw) = pilot.next(rng);
         if k == release {
-            let push = Launch::new(spin_strength(level), yaw, 0.0, false).push().map(|v| v * 1.02);
+            let push = Launch::new(spin_strength(level), yaw, 0.0, false)
+                .push()
+                .map(|v| v * 1.02);
             let c = &mut bench.client;
             c.velocity = c.velocity.add_vector(Vec3::new(push[0], push[1], push[2]));
             c.auto_spin_attack_ticks = i32::from(launch::SPIN);
