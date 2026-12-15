@@ -183,15 +183,18 @@ impl WorldRequest {
         let rand_sequences = super::trading::read_random_sequences(&save_root);
         let existing = Level::read_with_registry(&save_root, rule_registry.clone());
         let created = existing.is_none();
-        let level = existing.unwrap_or_else(|| Level {
-            name: name.unwrap_or(&folder).to_owned(),
-            // WorldOptions.randomSeed when no seed was given.
-            seed: seed.unwrap_or_else(|| {
+        let fallback_seed = || {
+            seed.unwrap_or_else(|| {
                 let t = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_nanos() as u64);
                 (t ^ (t >> 29)).wrapping_mul(0x9E37_79B9_7F4A_7C15) as i64
-            }),
+            })
+        };
+        let level = existing.unwrap_or_else(|| Level {
+            name: name.unwrap_or(&folder).to_owned(),
+            // WorldOptions.randomSeed when no seed was given.
+            seed: fallback_seed(),
             creative,
             day_time: 0,
             health: 20.0,
@@ -280,6 +283,15 @@ impl WorldRequest {
             level.dimension = d.clone();
             level.position = None;
         }
+        resolve_world_gen_snapshot(
+            &save_root,
+            &mut level,
+            created,
+            fallback_seed,
+            res,
+            pack,
+            options,
+        );
         // Persist new metadata on the worker too, before publishing the world, and before
         // the generation below reads the world's data pack selection and features from it:
         // a new world's `DataPacks` (Create World's `DataPackConfig`, which `WorldLoader`
@@ -306,6 +318,7 @@ impl WorldRequest {
             &options.resources,
             res.biomes(),
             &pack.additional_data,
+            level.world_gen_settings.as_ref(),
         );
         Dim::set_extra(shapes.extra.iter().map(|level| level.id));
         // The bounded registry-loader leaf slice: fail world preparation before streaming,
@@ -342,9 +355,14 @@ impl WorldRequest {
             biomes.clone(),
             None,
             None,
+            level.world_gen_settings.as_ref(),
         )?;
         drop(streaming_step);
-        streaming.radius = settings.render_distance;
+        streaming.radius = if options.execution_role.is_dedicated_server() {
+            -1
+        } else {
+            settings.render_distance
+        };
         let mut world = Game::world_for_mods(res.facts().air, level.seed);
         world.attachments = save.load_attachments();
         world.shape = shape;
@@ -721,7 +739,15 @@ pub(super) fn packed_biomes(
         .iter()
         .filter_map(|id| packs.iter().find(|p| &p.id == id))
         .collect();
-    let (overrides, _) = horizon_client::datapack::worldgen_overrides(&enabled, |_| true);
+    biomes_for_packs(resources, base, &enabled)
+}
+
+pub(super) fn biomes_for_packs(
+    resources: &std::path::Path,
+    base: &Arc<horizon_client::biome::Biomes>,
+    enabled: &[&horizon_client::datapack::DataPack],
+) -> Arc<horizon_client::biome::Biomes> {
+    let (overrides, _) = horizon_client::datapack::worldgen_overrides(enabled, |_| true);
     // The mods' spawns too: their biome modifiers go over the packs' biomes.
     let overrides = horizon_client::vanillagen::biome_modifiers_over_packs(
         &resources.join("worldgen"),
@@ -789,36 +815,15 @@ fn world_worldgen_overrides(
     overrides
 }
 
-/// The worldgen entries of the world's enabled data packs, and what the
-/// generator leaves out of them.
-fn worldgen_overrides_of(
-    world_root: &std::path::Path,
-    resources: &std::path::Path,
-    biomes: &horizon_client::biome::Biomes,
-    enabled_features: &[String],
-    additional: &[Arc<horizon_client::datapack::DataPack>],
-) -> (
-    horizon_world::worldgen::overrides::WorldgenOverrides,
-    Vec<String>,
-) {
-    let packs = super::pack_finders::data_repository(world_root, resources, additional);
-    let saved = horizon_client::save::data_pack_selection(world_root);
-    let enabled = horizon_client::datapack::enabled_ids(saved.as_ref(), &packs, enabled_features);
-    let enabled: Vec<_> = enabled
-        .iter()
-        .filter_map(|id| packs.iter().find(|p| &p.id == id))
-        .collect();
-    horizon_client::datapack::worldgen_overrides(&enabled, |b| biomes.contains(b))
-}
+use super::world_gen_snapshot::{resolve_world_gen_snapshot, worldgen_overrides_with_selection};
 
-/// The shapes of the world's levels: their dimension types, the world's
-/// enabled packs' stems, then saved preset/editor stems, over vanilla's. A refused type keeps the
-/// vanilla shape, with a warning.
+/// Resolve level shapes and sea levels using the same snapshot as terrain generation.
 pub(super) fn level_shapes(
     world_root: &std::path::Path,
     resources: &std::path::Path,
     biomes: &horizon_client::biome::Biomes,
     additional: &[Arc<horizon_client::datapack::DataPack>],
+    gen_settings: Option<&horizon_core::nbt::Tag>,
 ) -> horizon_client::chunk::LevelShapes {
     let packs = super::pack_finders::data_repository(world_root, resources, additional);
     let enabled_features = horizon_client::save::Level::read(world_root)
@@ -833,7 +838,7 @@ pub(super) fn level_shapes(
     // What the packs leave out is logged when the generator reads them.
     let (mut overrides, _) =
         horizon_client::datapack::worldgen_overrides(&enabled, |b| biomes.contains(b));
-    horizon_client::save::merge_saved_world_gen_dimensions(world_root, &mut overrides);
+    horizon_client::save::merge_saved_world_gen_dimensions_from(gen_settings, &mut overrides);
     let shapes = shapes_of(&overrides);
     set_level_sea_levels(
         &overrides,
@@ -843,12 +848,35 @@ pub(super) fn level_shapes(
     shapes
 }
 
+/// The worldgen entries of the world's enabled data packs, and what the
+/// generator leaves out of them.
+fn worldgen_overrides_of(
+    world_root: &std::path::Path,
+    resources: &std::path::Path,
+    biomes: &horizon_client::biome::Biomes,
+    enabled_features: &[String],
+    additional: &[Arc<horizon_client::datapack::DataPack>],
+) -> (
+    horizon_world::worldgen::overrides::WorldgenOverrides,
+    Vec<String>,
+) {
+    let saved = horizon_client::save::data_pack_selection(world_root);
+    worldgen_overrides_with_selection(
+        world_root,
+        resources,
+        biomes,
+        enabled_features,
+        saved.as_ref(),
+        additional,
+    )
+}
+
 /// The sea levels of the levels whose stem the mods or the data packs give: a mod's own
 /// (`DimensionSettings::sea_level`), else the `sea_level` of the noise settings their stem names,
 /// the packs' over the game's. The game's spawning, weather and maps then use them. A level of a
 /// generator that reads no noise settings has its built-in level's, and the three built-in levels
 /// too unless the packs replace their stem or their noise settings.
-fn set_level_sea_levels(
+pub(super) fn set_level_sea_levels(
     overrides: &horizon_world::worldgen::overrides::WorldgenOverrides,
     mods: &[horizon_world::worldgen::overrides::ModDimension],
     resources: &std::path::Path,
@@ -913,7 +941,7 @@ fn set_level_sea_levels(
 }
 
 /// The levels' shapes the mods' and packs' worldgen entries give.
-fn shapes_of(
+pub(super) fn shapes_of(
     overrides: &horizon_world::worldgen::overrides::WorldgenOverrides,
 ) -> horizon_client::chunk::LevelShapes {
     use horizon_client::chunk::{ExtraLevel, LevelShape, LevelShapes};
@@ -1047,6 +1075,7 @@ fn mod_terrain(
     seed: i64,
     structures: bool,
     runtime_stem: Option<&serde_json::Value>,
+    gen_settings: Option<&horizon_core::nbt::Tag>,
 ) -> Option<std::result::Result<(ModLevel, horizon_core::identifier::Identifier), String>> {
     use horizon_world::worldgen::{
         mod_biome_sources::mod_biome_sources, mod_generators::mod_chunk_generators,
@@ -1067,9 +1096,9 @@ fn mod_terrain(
             .find(|(level, _)| *level == dim.id())
             .and_then(|(_, stem)| serde_json::from_str(stem).ok())
             .or_else(|| {
-                horizon_client::save::world_gen_settings(world_root)
-                    .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
-                    .map(|stem| horizon_client::scoreboard::tag_to_json(&stem))
+                gen_settings
+                    .and_then(|s| s.get("dimensions")?.get(dim.id()))
+                    .map(horizon_client::scoreboard::tag_to_json)
             })
     })?;
     // A vanilla level a mod's generator owns (`replace_level_generator`): its stem, with that
@@ -1160,6 +1189,7 @@ pub(super) fn make_streaming(
     biomes: Arc<Biomes>,
     runtime: Option<&super::runtime_levels::Generate>,
     same_world: Option<&SaveDir>,
+    gen_settings: Option<&horizon_core::nbt::Tag>,
 ) -> Result<(
     Streaming,
     Arc<SaveDir>,
@@ -1202,13 +1232,19 @@ pub(super) fn make_streaming(
         biomes: &biomes,
         item_data: &res.core.item_data,
     };
+    let owned_gen_settings = if gen_settings.is_none() {
+        horizon_client::save::world_gen_settings(world_root)
+    } else {
+        None
+    };
+    let gen_settings = gen_settings.or(owned_gen_settings.as_ref());
     let mut locator = None;
     let flat = (dim == Dim::Overworld)
-        .then(|| horizon_client::save::world_gen_settings(world_root))
+        .then_some(gen_settings)
         .flatten()
         .and_then(|s| {
             horizon_client::flatgen::FlatTerrain::from_settings(
-                &s,
+                s,
                 pack.assets.registry,
                 res.biomes(),
                 shape,
@@ -1216,11 +1252,11 @@ pub(super) fn make_streaming(
         });
     // `DebugLevelSource`: the overworld of the Debug preset.
     let debug = (dim == Dim::Overworld)
-        .then(|| horizon_client::save::world_gen_settings(world_root))
+        .then_some(gen_settings)
         .flatten()
         .and_then(|s| {
             horizon_client::debugworld::DebugTerrain::from_settings(
-                &s,
+                s,
                 pack.assets.registry,
                 res.biomes(),
                 shape,
@@ -1229,12 +1265,13 @@ pub(super) fn make_streaming(
     // PlaceCommand.placeJigsaw/placeStructure generate directly, independently
     // of WorldOptions.generateStructures. Keep their flat locator available
     // even when automatic structure starts are disabled.
-    let automatic_structures =
-        horizon_client::save::WorldGen::read(world_root).is_none_or(|w| w.structures);
+    let automatic_structures = gen_settings
+        .map(horizon_client::save::WorldGen::from_settings)
+        .is_none_or(|w| w.structures);
     let flat_settings = (dim == Dim::Overworld)
-        .then(|| horizon_client::save::world_gen_settings(world_root))
+        .then_some(gen_settings)
         .flatten()
-        .and_then(|s| horizon_client::flatgen::FlatTerrain::pipeline_settings(&s));
+        .and_then(horizon_client::flatgen::FlatTerrain::pipeline_settings);
     // `adjustGenerationSettings`: a superflat world with features or lakes is decorated
     // whether or not its structures generate.
     let flat_decorates = flat_settings
@@ -1388,6 +1425,7 @@ pub(super) fn make_streaming(
             Some(super::runtime_levels::Generate::Stem(stem)) => Some(stem),
             _ => None,
         },
+        gen_settings,
     )
     .transpose()?
     {
@@ -1427,9 +1465,8 @@ pub(super) fn make_streaming(
             return Err(format!("{}: no generator builds this runtime level", dim.id()).into());
         }
         // WorldOptions.generateStructures, from the world's settings.
-        let structures =
-            horizon_client::save::WorldGen::read(world_root).is_none_or(|w| w.structures);
-        let preset = horizon_client::save::WorldGen::preset(world_root);
+        let structures = automatic_structures;
+        let preset = horizon_client::save::WorldGen::preset_from_settings(gen_settings);
         let overrides = world_worldgen_overrides(
             world_root,
             &options.resources,
@@ -1437,9 +1474,9 @@ pub(super) fn make_streaming(
             enabled_features,
             &pack.additional_data,
         );
-        let saved_stem = horizon_client::save::world_gen_settings(world_root)
-            .and_then(|s| s.get("dimensions")?.get(dim.id()).cloned())
-            .map(|stem| horizon_client::scoreboard::tag_to_json(&stem));
+        let saved_stem = gen_settings
+            .and_then(|s| s.get("dimensions")?.get(dim.id()))
+            .map(horizon_client::scoreboard::tag_to_json);
         // Region declarations and saves use multi-noise preset keys:
         // MultiNoiseBiomeSourceParameterLists.NETHER is "minecraft:nether", not the level id.
         let region_key = match dim {
@@ -1512,7 +1549,11 @@ pub(super) fn make_streaming(
         save.load_forced_chunks(),
         save.load_mod_tickets(|id| mod_api::TicketController::from_id(id).map(|c| c.slot())),
     );
-    streaming.radius = settings.render_distance;
+    streaming.radius = if options.execution_role.is_dedicated_server() {
+        -1
+    } else {
+        settings.render_distance
+    };
     streaming.biome_blend = settings.biome_blend;
     streaming.smooth_lighting = settings.smooth_lighting;
     streaming.cutout_leaves = settings.cutout_leaves;
@@ -1522,21 +1563,65 @@ pub(super) fn make_streaming(
         .horizon
         .leaf_culling_effective(pack.packs_override_leaves);
     streaming.biome_zoom = BiomeZoom::new(obfuscate_seed(seed));
-    let facts = horizon_world::dimension_type::DimensionFacts::of_builtin_level(
-        horizon_core::LevelKey::builtin_or_overworld(dim.id()),
-    );
-    streaming.sky_light = facts.height.has_skylight;
-    streaming.nether_shading =
-        facts.cardinal_light == horizon_world::dimension_type::CardinalLight::Nether;
+    (streaming.sky_light, streaming.nether_shading) = level_light(dim.id(), shape);
     // A server draws nothing: neither the integrated server nor the
     // dedicated one meshes sections.
     streaming.mesh = options.execution_role.is_client();
     Ok((streaming, save, locator, generator_type))
 }
 
+/// Level `level`'s (sky light, Nether shading), from its own dimension type, a data pack's
+/// included: `ChunkMap.<init>` gives the level a sky light engine when `DimensionType.hasSkyLight`
+/// (which `shape` holds, as the chunk encoder and the save read it), and
+/// `ClientLevel.cardinalLighting` shades by `DimensionType.cardinalLightType`.
+fn level_light(level: &str, shape: horizon_client::chunk::LevelShape) -> (bool, bool) {
+    use horizon_world::dimension_type::{CardinalLight, DimensionFacts};
+    let key = horizon_core::LevelKey::parse(level).unwrap_or(horizon_core::LevelKey::OVERWORLD);
+    let facts = DimensionFacts::of_level(key);
+    (
+        shape.sky_light,
+        facts.cardinal_light == CardinalLight::Nether,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A level takes its sky light and shading from its own type, not from the built-in level of
+    /// the same name or the Overworld's (#22376).
+    #[test]
+    fn levels_take_sky_light_and_shading_from_their_own_type() {
+        use horizon_client::chunk::LevelShape;
+        use horizon_core::LevelKey;
+        use horizon_world::dimension_type::{CardinalLight, DimensionFacts};
+        struct Forget(LevelKey);
+        impl Drop for Forget {
+            fn drop(&mut self) {
+                DimensionFacts::remove_level(self.0);
+            }
+        }
+        let skyless = LevelShape {
+            sky_light: false,
+            ..LevelShape::OVERWORLD
+        };
+        // A data pack level whose type has no sky and the Nether's cardinal light.
+        let key = LevelKey::parse("test:sky_light_pocket").unwrap();
+        let _forget = Forget(key);
+        let mut own = DimensionFacts::overworld().clone();
+        own.id = "test:sky_light_pocket".into();
+        own.height.has_skylight = false;
+        own.cardinal_light = CardinalLight::Nether;
+        DimensionFacts::add_level(key, Box::leak(Box::new(own)));
+        assert_eq!(level_light("test:sky_light_pocket", skyless), (false, true));
+        // A pack's Overworld type without sky light: the default cardinal light stays.
+        assert_eq!(level_light("minecraft:overworld", skyless), (false, false));
+        // A pack giving the Nether sky light keeps the Nether's shading.
+        assert_eq!(
+            level_light("minecraft:the_nether", LevelShape::OVERWORLD),
+            (true, true)
+        );
+    }
 
     /// A world whose level.dat does not read but whose level.dat_old does: only the
     /// dedicated server restores it unasked. Every role here carries the launch configuration
@@ -2043,6 +2128,7 @@ mod tests {
                 shape,
                 0,
                 true,
+                None,
                 None,
             )
         };
