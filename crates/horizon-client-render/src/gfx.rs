@@ -3086,6 +3086,10 @@ impl Renderer {
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the graphics device was lost".into());
         }
+        // The shared atlas is laid out for this device's texture limit from
+        // now on, noted before the adapter wait below wakes a load beside
+        // this renderer, so that load reads it.
+        crate::hud::note_atlas_limit(device.limits().max_texture_dimension_2d);
         // The next resource load plans its block textures for this adapter's arrays.
         note_adapter_sprite_arrays(&adapter.limits());
         // Computed once: the sprite arrays, the shaders' constants and the
@@ -8330,6 +8334,10 @@ impl Renderer {
             ],
             pbr: native_pbr,
             looks_layout: self.looks_layout.clone(),
+            mesh: self
+                .mesh_terrain
+                .as_ref()
+                .map(|m| m.mesh_shape(&self.device)),
         };
         let snapshot = self.native_build_snapshot();
         self.native_pack_loader
@@ -8496,6 +8504,10 @@ impl Renderer {
             self.looks_layout = Some(looks::layout(&self.device));
         }
         let native_pbr = self.native_pbr_maps();
+        let mesh_shape = self
+            .mesh_terrain
+            .as_ref()
+            .map(|m| m.mesh_shape(&self.device));
         let terrain = native_material::TerrainShape {
             globals: &self.terrain_layout,
             flat: self.flat.as_ref().map(|f| &f.draw_layout),
@@ -8511,6 +8523,7 @@ impl Renderer {
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
             pbr: native_pbr.as_ref(),
             looks: self.looks_layout.as_ref().filter(|_| terrain_looks),
+            mesh: mesh_shape.as_ref(),
         };
         let metadata = native_pack::Metadata::of(&report);
         let (pack, labels) = native_pack::NativePack::new(
@@ -12984,8 +12997,14 @@ impl Renderer {
                 }
                 Some(flat) if mesh_frame => {
                     let mesh_terrain = self.mesh_terrain.as_ref().expect("a mesh shader frame");
+                    let pack_mesh = material.and_then(|m| m.mesh);
                     pass.stage(self.own_timing.as_mut(), "solid terrain");
-                    mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                    if let Some(pack_mesh) = pack_mesh {
+                        pack_frame(&mut pass);
+                        mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
+                    } else {
+                        mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                    }
                     if mesh_occluding && let Some(cull) = self.cull.as_ref() {
                         drop(pass);
                         cull.build_hiz(&mut encoder, self.own_timing.as_mut());
@@ -13018,7 +13037,11 @@ impl Renderer {
                         pass.set_bind_group(0, &self.group, &[]);
                         pack_frame(&mut pass);
                         pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
-                        mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                        if let Some(pack_mesh) = pack_mesh {
+                            mesh_terrain.draw_pack_solid(&mut pass, flat, pack_mesh);
+                        } else {
+                            mesh_terrain.draw_solid(&mut pass, flat, hdr);
+                        }
                     }
                     // Far-terrain LOD solid draws run once after the near-section mesh pass(es):
                     // in two-phase Hi-Z frames this keeps LOD depth out of Phase 1's Hi-Z pyramid
@@ -14034,7 +14057,16 @@ impl Renderer {
             // or water behind them.
             if translucent_particle_quads > 0 && !oit_on {
                 pass.stage(self.own_timing.as_mut(), "translucent particles");
-                pass.set_pipeline(&self.entity_pipeline);
+                // The entity stage draws them too, blended as Horizon's own pipeline for them,
+                // writing the colour alone.
+                let translucent_stage = entity_stage.map(external::EntityLayers::colour_only);
+                external::set_entity_pipeline(
+                    &mut pass,
+                    translucent_stage,
+                    &self.entity_pipeline,
+                    false,
+                    self.entity_quads.group(),
+                );
                 pass.set_bind_group(0, &self.entity_group, &[]);
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_vertex_buffer(0, self.entity_buffer.slice(..));
@@ -14044,6 +14076,9 @@ impl Renderer {
                     0..1,
                 );
                 pass.set_bind_group(0, &self.group, &[]);
+                if translucent_stage.is_some() {
+                    pack_frame(&mut pass);
+                }
             }
             // Additive particles (`ParticleBlend::Additive` and Polytone `additive_translucent`),
             // depth-tested without depth writes after translucent particles.
