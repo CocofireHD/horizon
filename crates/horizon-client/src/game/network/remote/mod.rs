@@ -885,6 +885,9 @@ pub(super) struct Remote {
     /// `CommonPlayerSpawnInfo.isFlat`: the level is a superflat one.
     pub(super) flat: bool,
     death_message: Option<horizon_client::text::Text>,
+    /// A death that arrived before the player existed (dead on login): the
+    /// death screen, or the immediate respawn, is owed when it is created.
+    death_pending: bool,
     /// `LocalPlayer.showDeathScreen`: off with `immediate_respawn`.
     show_death_screen: bool,
     /// `Player.isReducedDebugInfo`: the server's `reduced_debug_info` rule.

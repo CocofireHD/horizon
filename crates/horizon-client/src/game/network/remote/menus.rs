@@ -1044,4 +1044,57 @@ mod tests {
             assert!(closed_windows(&mut reader).is_empty());
         });
     }
+
+    /// #19556: dead on login, a health of 0 (or the combat-kill packet) can
+    /// arrive before the first position sync creates the player; the death
+    /// screen must open when it does instead of being lost.
+    #[test]
+    #[ignore = "daily"]
+    fn dead_on_login_opens_the_death_screen_when_the_player_is_created() {
+        use horizon_core::nbt::Tag;
+
+        with_game(|game| {
+            let (_reader, _writer) = connect_menu_test(game);
+            spawn_menu_test(game);
+            game.handle_packet(C::SetHealth(play::SetHealth {
+                health: 0.0,
+                food: 20,
+                saturation: 0.0,
+            }))
+            .unwrap();
+            assert!(game.player.is_none(), "no player yet");
+            assert_ne!(game.screen, Screen::Dead, "nothing to show it on yet");
+            game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+                teleport: 1,
+                position: [0.5, 65.0, 0.5],
+                delta: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+                relatives: 0,
+            }))
+            .unwrap();
+            assert!(game.player.is_some());
+            assert_eq!(game.screen, Screen::Dead);
+        });
+        with_game(|game| {
+            let (_reader, _writer) = connect_menu_test(game);
+            spawn_menu_test(game);
+            game.handle_packet(C::PlayerCombatKill(play::PlayerCombatKill {
+                id: 7,
+                message: Tag::String("died".into()),
+            }))
+            .unwrap();
+            assert!(game.player.is_none(), "no player yet");
+            game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+                teleport: 1,
+                position: [0.5, 65.0, 0.5],
+                delta: [0.0; 3],
+                yaw: 0.0,
+                pitch: 0.0,
+                relatives: 0,
+            }))
+            .unwrap();
+            assert_eq!(game.screen, Screen::Dead);
+        });
+    }
 }

@@ -123,6 +123,7 @@ impl Game<'_> {
                     r.enforces_secure_chat = p.enforces_secure_chat;
                     r.entity_id = p.player_id;
                     r.local_entity_silent = false;
+                    r.death_pending = false;
                     // handleLogin: the new LocalPlayer is the camera.
                     r.camera = None;
                     self.spectated_camera_last.set(None);
@@ -1474,6 +1475,13 @@ impl Game<'_> {
                     self.input_feedback(horizon_client::input_source::Feedback::Hurt(damage));
                 }
                 self.apply_remote_health();
+                // Dead on login: the health can arrive before the player exists
+                // (created at the first position sync), so the death is owed then.
+                if self.player.is_none()
+                    && let Some(r) = self.remote.as_mut()
+                {
+                    r.death_pending = p.health <= 0.0;
+                }
                 // The death screen opens (or the respawn is asked for) with the
                 // death packet when the rule hides it.
                 let shown = self.remote.as_ref().is_none_or(|r| r.show_death_screen);
@@ -1497,6 +1505,9 @@ impl Game<'_> {
                 let me = self.remote.as_ref().is_some_and(|r| r.entity_id == p.id);
                 if let Some(r) = self.remote.as_mut() {
                     r.death_message = Some(message);
+                    if me && self.player.is_none() {
+                        r.death_pending = true;
+                    }
                 }
                 // ClientPacketListener.handlePlayerCombatKill: the death
                 // screen, whatever health was last sent, or `respawn()` at

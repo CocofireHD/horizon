@@ -141,6 +141,30 @@ impl Game<'_> {
             self.end.remote_eye_motion(id as u32, velocity);
         }
     }
+    /// A death that arrived before this player existed (dead on login: the
+    /// health, and on some servers the combat-kill packet, precede the first
+    /// position sync that creates the player; vanilla creates its LocalPlayer
+    /// at login, so its death screen opens at once): open the death screen,
+    /// or ask for the respawn at once when the rule hides it.
+    pub(super) fn apply_pending_death(&mut self) -> Result<()> {
+        let pending = self
+            .remote
+            .as_mut()
+            .is_some_and(|r| std::mem::replace(&mut r.death_pending, false));
+        if !pending || self.screen == Screen::Dead {
+            return Ok(());
+        }
+        if self.remote.as_ref().is_none_or(|r| r.show_death_screen) {
+            self.close_dialogs();
+            self.set_screen(Screen::Dead);
+            self.ui.death_time = 0;
+            self.ui.death_confirm = None;
+            self.capture(false);
+        } else {
+            self.respawn_player()?;
+        }
+        Ok(())
+    }
     pub(super) fn apply_remote_health_body(&mut self) {
         let Some((health, food, saturation)) = self.remote.as_ref().map(|r| r.health) else {
             return;
@@ -294,6 +318,7 @@ impl Game<'_> {
                 self.clock.reset();
                 self.apply_remote_health();
                 self.apply_remote_abilities();
+                self.apply_pending_death()?;
             }
         }
         entity_section_steps::player_teleport(self, had_player, current, position);
