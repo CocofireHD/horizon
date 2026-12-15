@@ -1259,10 +1259,6 @@ mod tests {
         ));
     }
 
-    /// `Frog.travelInWater`: the move uses `getSpeed` (the speed the move
-    /// control stored, here 0.25, not the movement attribute 1.0 and not the
-    /// turtle's 0.1), then the whole motion is scaled by 0.9. Out of water
-    /// this path does not run.
     /// `TryFindLand`: a frog in water heads for the nearest standable block within 8
     /// (not a random spot within 15), and looks again only after 60 ticks.
     #[test]
@@ -1319,6 +1315,10 @@ mod tests {
         assert!(ran, "vanilla data is missing");
     }
 
+    /// `Frog.travelInWater`: the move uses `getSpeed` (the speed the move
+    /// control stored, here 0.25, not the movement attribute 1.0 and not the
+    /// turtle's 0.1), then the whole motion is scaled by 0.9. Out of water
+    /// this path does not run.
     #[test]
     #[ignore = "daily"]
     fn water_travel_uses_get_speed_and_scales_by_nine_tenths() {
