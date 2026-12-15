@@ -164,3 +164,59 @@ fn no_phantoms_under_a_roof_the_sky_light_does_not_reach() {
         assert!(phantoms.is_empty(), "no phantom under {roof}");
     }
 }
+
+/// #20483: `NaturalSpawner.isValidEmptySpawnBlock` accepts blocks that are
+/// not air; here every cell the spawner can pick holds short grass.
+#[test]
+#[ignore = "daily"]
+fn phantoms_spawn_where_the_chosen_block_is_short_grass() {
+    let Some(root) = resources() else { return };
+    let mut resources = None;
+    let mut game = game(&root, &mut resources);
+    let tables = LightTables::load(&root, game.pack.assets.registry, game.res.facts()).unwrap();
+    let grass = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:short_grass")
+        .unwrap()
+        .0;
+    // The spawn box above the player at (2.5, 99, 2.5): 20..=34 above, ±10 sideways.
+    let mut chunks: std::collections::HashMap<(i32, i32), Chunk> = Default::default();
+    for bx in -8..=12 {
+        for bz in -8..=12 {
+            for by in 119..=133 {
+                chunks
+                    .entry((bx >> 4, bz >> 4))
+                    .or_insert_with(|| Chunk::empty(bx >> 4, bz >> 4))
+                    .set(bx & 15, by, bz & 15, grass);
+            }
+        }
+    }
+    for ((cx, cz), mut chunk) in chunks {
+        let region = [
+            [None, None, None],
+            [None, Some(&chunk), None],
+            [None, None, None],
+        ];
+        let lights = light_chunk(&region, &tables, true);
+        apply_lighting(&mut chunk, lights);
+        game.world.chunks.insert((cx, cz), Arc::new(chunk));
+    }
+    game.mobs.clear();
+    let mut spawned = Vec::new();
+    for _ in 0..64 {
+        game.stats.set_phantom_tick(0);
+        game.spawn_phantoms();
+        spawned = game
+            .mobs
+            .iter()
+            .filter(|m| m.species() == horizon_client::mobs::Species::Phantom)
+            .map(|m| m.position)
+            .collect();
+        if !spawned.is_empty() {
+            break;
+        }
+    }
+    assert!(!spawned.is_empty(), "phantoms spawn into short grass");
+}
