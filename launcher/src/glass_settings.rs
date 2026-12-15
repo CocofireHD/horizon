@@ -556,7 +556,7 @@ impl Launcher {
             ui::Tone::Accent(ui::look().accent_soft)
         } else if self.update_error.is_some() {
             ui::Tone::Warn
-        } else if self.checked.is_some() {
+        } else if self.checked.is_some() && !self.checking_updates {
             ui::Tone::Live
         } else {
             ui::Tone::Busy

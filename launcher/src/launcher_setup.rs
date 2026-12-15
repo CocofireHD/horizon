@@ -112,6 +112,7 @@ impl Launcher {
             long_list: cull::Cull::default(),
             updates: Updates::default(),
             checked: None,
+            checking_updates: false,
             update_error: None,
             // The installer the last Update or close started could not put the new launcher in place.
             self_update: horizon_launcher::update_handoff::take_failure()
@@ -509,6 +510,7 @@ impl Launcher {
     /// the updates, but a failed read keeps the list shown.
     pub(crate) fn check_updates(&mut self) {
         self.checked = Some(Instant::now());
+        self.checking_updates = true;
         let tx = self.tx.clone();
         // A failed Stable download is offered again only after a list read from the network.
         let failed = self.stable_failed.is_some();
@@ -669,6 +671,7 @@ impl Launcher {
 
     pub(crate) fn fetch_startup_releases(&mut self) {
         self.checked = Some(Instant::now());
+        self.checking_updates = true;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let updates = backend::releases_and_updates(|releases| {
