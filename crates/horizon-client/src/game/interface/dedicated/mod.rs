@@ -1512,6 +1512,12 @@ impl Lists {
             || self.white.contains(user)
             || self.bypasses_whitelist(user.id)
     }
+    /// Whether `user` counts as listed for the enforce-whitelist kick: on the
+    /// whitelist file, or admitted through a bypass prefix (the same exception
+    /// login makes in `whitelisted`). Operators are not spared here, as vanilla.
+    fn listed_for_kick(&self, user: &NameAndId) -> bool {
+        self.white.contains(user) || self.bypasses_whitelist(user.id)
+    }
     fn bypasses_whitelist(&self, id: u128) -> bool {
         let id = horizon_protocol::crypto::uuid_string(id);
         self.whitelist_bypass
@@ -2822,21 +2828,36 @@ impl Game<'_> {
         horizon_threads::release_everywhere();
     }
 
-    /// The chunks to keep loaded: the players' (lan_update_streaming). While
-    /// nobody is online a dedicated server keeps none (vanilla has no spawn
-    /// ticket), an integrated one the spawn chunk's.
-    pub(super) fn update_dedicated_streaming(&mut self) {
+    /// The first loading guest chunk in the level in place, if any.
+    fn loading_guest_chunk(&self) -> Option<(i32, i32)> {
         let rule = self
             .ui
             .rules
             .bool_at(horizon_client::gamerules::vanilla::SPECTATORS_GENERATE_CHUNKS);
-        let guest = self.lan.as_ref().and_then(|h| {
+        self.lan.as_ref().and_then(|h| {
             // A held player (arriving from another server) is sent the level too, so it
             // holds the world loaded around it as a placed player does.
             h.hub
                 .loading_chunks(|g| super::game_mode::loads_chunks(rule, g.spectator()))
                 .next()
-        });
+        })
+    }
+
+    /// Streaming radius for the level in place on a dedicated server: `-1` while
+    /// nobody is loading chunks in this level, `settings.render_distance` once someone is.
+    pub(super) fn dedicated_streaming_radius(&self) -> i32 {
+        streaming_radius(
+            self.is_dedicated_server(),
+            self.loading_guest_chunk().is_some(),
+            self.settings.render_distance,
+        )
+    }
+
+    /// The chunks to keep loaded: the players' (lan_update_streaming). While
+    /// nobody is online a dedicated server keeps none (vanilla has no spawn
+    /// ticket), an integrated one the spawn chunk's.
+    pub(super) fn update_dedicated_streaming(&mut self) {
+        let guest = self.loading_guest_chunk();
         self.streaming.radius = streaming_radius(
             self.is_dedicated_server(),
             guest.is_some(),
@@ -3446,7 +3467,7 @@ impl Game<'_> {
                 return;
             }
             let listed = |id: u128, name: &str| {
-                l.white.contains(&NameAndId {
+                l.listed_for_kick(&NameAndId {
                     id,
                     name: name.to_owned(),
                 })
@@ -4117,6 +4138,29 @@ mod tests {
     }
 
     #[test]
+    fn entering_unpopulated_dimension_keeps_dedicated_streaming_radius_disabled_with_overworld_guests()
+    {
+        let (mut hub, _rx_near, _rx_far) =
+            crate::game::lan_particles::tests::test_hub("ded-radius", Vec::new(), None);
+        let radius_for = |hub: &horizon_client::lan::hub::Hub| {
+            let has_guest = hub
+                .loading_chunks(|g| crate::game::game_mode::loads_chunks(true, g.spectator()))
+                .next()
+                .is_some();
+            super::streaming_radius(true, has_guest, 12)
+        };
+        // Guests are in the Overworld, so Overworld streams at render_distance.
+        assert_eq!(radius_for(&hub), 12);
+        // Once enter_level switches the hub to an unpopulated dimension before apply_settings(),
+        // loading_chunks finds no guests in the Nether and keeps radius disabled (-1).
+        hub.set_dimension("minecraft:the_nether");
+        assert_eq!(radius_for(&hub), -1);
+        // Returning to the Overworld restores the populated radius.
+        hub.set_dimension("minecraft:overworld");
+        assert_eq!(radius_for(&hub), 12);
+    }
+
+    #[test]
     #[ignore = "daily"]
     fn integrated_server_streaming_radius_follows_view_distance_changes() {
         use crate::game::execution_role::ExecutionRole;
@@ -4454,6 +4498,79 @@ mod tests {
         ] {
             assert!(parse_entities(bad).is_err(), "expected error for:\n{bad}");
         }
+    }
+
+    /// A bypass-prefix player is admitted at login and must not be kicked as
+    /// unlisted; a plain unlisted player is still both refused and kickable.
+    #[test]
+    fn a_bypass_player_is_not_kicked_as_unlisted() {
+        use super::{Lists, NameAndId};
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-kick-bypass-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let lists = Lists {
+            ops: super::OpList::new(dir.join("ops.json")),
+            white: super::WhiteList::new(dir.join("whitelist.json")),
+            bans: super::BanList::new(dir.join("banned-players.json")),
+            ip_bans: super::IpBanList::new(dir.join("banned-ips.json")),
+            use_whitelist: true,
+            enforce_whitelist: true,
+            op_level: 4,
+            player_idle_timeout: 0,
+            stop: false,
+            autosave: true,
+            whitelist_bypass: vec!["00000000-0000-0000-0000-000000000001".into()],
+        };
+        let bridge = NameAndId {
+            id: 1,
+            name: "Bridge".into(),
+        };
+        let plain = NameAndId {
+            id: 2,
+            name: "Plain".into(),
+        };
+        assert!(lists.whitelisted(&bridge), "login admits by bypass");
+        assert!(lists.listed_for_kick(&bridge), "the kick spares the same player");
+        assert!(!lists.whitelisted(&plain));
+        assert!(!lists.listed_for_kick(&plain));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The kick itself (not only its predicate): with enforce-whitelist on, a
+    /// bypass guest stays connected while an unlisted guest is kicked.
+    #[test]
+    #[ignore = "daily"]
+    fn enforce_whitelist_kick_spares_bypass_guests() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let dir = std::env::temp_dir().join(format!(
+                "horizon-kick-bypass-path-{}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let lists = super::Lists {
+                ops: super::OpList::new(dir.join("ops.json")),
+                white: super::WhiteList::new(dir.join("whitelist.json")),
+                bans: super::BanList::new(dir.join("banned-players.json")),
+                ip_bans: super::IpBanList::new(dir.join("banned-ips.json")),
+                use_whitelist: true,
+                enforce_whitelist: true,
+                op_level: 4,
+                player_idle_timeout: 0,
+                stop: false,
+                autosave: true,
+                whitelist_bypass: vec![horizon_protocol::crypto::uuid_string(12)],
+            };
+            let lists = std::sync::Arc::new(std::sync::Mutex::new(lists));
+            game.kick_unlisted_players(&lists);
+            let guests = &game.lan.as_ref().unwrap().hub.guests;
+            let bypassed = guests.iter().find(|g| g.uuid == 12).unwrap();
+            let plain = guests.iter().find(|g| g.uuid == 13).unwrap();
+            assert!(!bypassed.disconnect_pending, "the bypass guest is spared");
+            assert!(plain.disconnect_pending, "the unlisted guest is kicked");
+            let _ = fs::remove_dir_all(&dir);
+        });
     }
 
     #[test]
