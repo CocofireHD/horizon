@@ -1449,7 +1449,7 @@ struct Game<'a> {
     arrow_columns: crate::game::lan_actions::ArrowColumns,
     sculk: sculk::SculkState,
     raiding: raids::Raiding,
-    attack_ticks: u32,
+    attack_ticks: i32,
     /// The main hand's item at the last player tick, whose attack damage and
     /// speed modifiers apply (`LivingEntity.detectEquipmentUpdates`): a hotbar
     /// swap just before an attack keeps them, with the new item's enchantments
@@ -9367,8 +9367,9 @@ impl Game<'_> {
             hud: &hud,
             glint_alpha: self.glint_frame.alpha,
             glint_ticks: self.glint_frame.scroll_ticks(),
+            // LevelExtractor.extract / LevelRenderer.prepareTranslucents: the sampled
+            // color controls visibility, even for a dimension without an overworld skybox.
             clouds: (!title
-                && self.overworld_skybox()
                 && horizon_client::clouds::visible(&self.settings.clouds, sky.cloud_color[3]))
             .then(|| self.gui.atlas.sprites.get("horizon/white"))
             .flatten()
@@ -9376,6 +9377,7 @@ impl Game<'_> {
                 texture: &self.pack.clouds,
                 uv: [(white.u0 + white.u1) / 2.0, (white.v0 + white.v1) / 2.0],
                 camera,
+                height: sky.cloud_height,
                 time: self.world.game_time,
                 partial_tick: alpha,
                 range: self.settings.cloud_range,
