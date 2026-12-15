@@ -268,9 +268,27 @@ pub(super) fn serverbound(
 
 /// Entity data in 1.21.4's indexes, from 1.21.5's (`translate::client_layout_v1_21_4::remap_entity_data`, back). `kind` is the
 /// entity's type in the pinned ids, `None` when unknown, which leaves the data as it is.
-pub(super) fn entity_data(kind: Option<i32>, data: &mut play::SetEntityData) {
+pub(super) fn entity_data(
+    kind: Option<i32>,
+    data: &mut play::SetEntityData,
+    ids: Option<&crate::adapter::ids::Ids>,
+) {
     if let Some(kind) = kind {
         translate::client_layout_v1_21_4::remap_entity_data(kind, data, false);
+        // The minecart display state the remap created as a bare INT is still in the
+        // pinned numbering: renumber it like every other block state written down.
+        if translate::client_layout_v1_21_4::MINECARTS.contains(&kind)
+            && let Some(ids) = ids
+        {
+            for (index, ser, value) in &mut data.values {
+                if *index == 8
+                    && *ser == crate::entity_data::serializer::INT
+                    && let Value::Int(state) = value
+                {
+                    *state = super::state_down(ids, *state);
+                }
+            }
+        }
     }
     // A text component of any entry (a custom name, a text display's text) takes 1.21.4's event spelling.
     for (_, _, value) in &mut data.values {
@@ -1305,7 +1323,7 @@ mod tests {
         };
         translate::client_layout_v1_21_4::remap_entity_data(kind, &mut d, true);
         let newer = d.values.clone();
-        entity_data(Some(kind), &mut d);
+        entity_data(Some(kind), &mut d, None);
         (newer, d.values)
     }
 
@@ -1503,6 +1521,7 @@ mod tests {
         entity_data(
             Some(translate::client_layout_v1_21_4::EXPERIENCE_ORB),
             &mut d,
+            None,
         );
         assert!(d.values.is_empty());
     }
@@ -1535,6 +1554,7 @@ mod tests {
         entity_data(
             Some(translate::client_layout_v1_21_4::CHICKEN),
             &mut chicken,
+            None,
         );
         assert!(chicken.values.is_empty());
         let mut wolf = play::SetEntityData {
@@ -1544,7 +1564,11 @@ mod tests {
                 (23, serializer::WOLF_SOUND_VARIANT, Value::Id(2)),
             ],
         };
-        entity_data(Some(translate::client_layout_v1_21_4::WOLF), &mut wolf);
+        entity_data(
+            Some(translate::client_layout_v1_21_4::WOLF),
+            &mut wolf,
+            None,
+        );
         assert_eq!(
             wolf.values,
             vec![(22, serializer::WOLF_VARIANT, Value::Id(1))]
@@ -1561,13 +1585,13 @@ mod tests {
             id: 1,
             values: values.clone(),
         };
-        entity_data(Some(1), &mut d);
+        entity_data(Some(1), &mut d, None);
         assert_eq!(d.values, values);
         let mut unknown = play::SetEntityData {
             id: 1,
             values: values.clone(),
         };
-        entity_data(None, &mut unknown);
+        entity_data(None, &mut unknown, None);
         assert_eq!(unknown.values, values);
     }
 
