@@ -669,7 +669,7 @@ impl Launcher {
         // version since (#24312 review on #24311).
         let current = self
             .selected_instance()
-            .map(|instance| native_mods::playing(instance))
+            .map(native_mods::playing)
             .unwrap_or_default();
         let stay = Self::stay_choice_label(&current, &stake.base);
         div()
