@@ -193,8 +193,8 @@ mod tests {
             kind: Kind::Mod,
             game_versions: Vec::new(),
             loaders: Vec::new(),
-            blocked: None,
             built_for: None,
+            blocked: None,
         }
     }
 
