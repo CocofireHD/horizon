@@ -1709,7 +1709,76 @@ fn canonical_other_component(id: &str, tag: &Tag) -> Tag {
             }
         }
     }
+    // The component codecs read every numeric tag as their own type and
+    // write that type back: a FLOAT component never saves a Double, an
+    // attribute amount never saves an Int. Coerce the known fields here so
+    // a command's or a save's given tag type cannot leak through `other`.
+    match id {
+        "minecraft:potion_duration_scale" | "minecraft:minimum_attack_charge" => {
+            coerce_tag_float(&mut value);
+        }
+        "minecraft:food" => {
+            if let Tag::Compound(fields) = &mut value {
+                for key in ["saturation", "eat_seconds"] {
+                    if let Some(v) = fields.get_mut(&JavaString::from(key)) {
+                        coerce_tag_float(v);
+                    }
+                }
+            }
+        }
+        "minecraft:use_cooldown" => {
+            if let Tag::Compound(fields) = &mut value
+                && let Some(v) = fields.get_mut(&JavaString::from("seconds"))
+            {
+                coerce_tag_float(v);
+            }
+        }
+        "minecraft:tool" => {
+            if let Tag::Compound(fields) = &mut value
+                && let Some(Tag::List(rules)) = fields.get_mut(&JavaString::from("rules"))
+            {
+                for rule in rules.iter_mut() {
+                    if let Some(v) = rule.get_mut("speed") {
+                        coerce_tag_float(v);
+                    }
+                }
+            }
+        }
+        "minecraft:attribute_modifiers" => {
+            if let Tag::Compound(fields) = &mut value
+                && let Some(Tag::List(modifiers)) = fields.get_mut(&JavaString::from("modifiers"))
+            {
+                for modifier in modifiers.iter_mut() {
+                    if let Some(v) = modifier.get_mut("amount") {
+                        coerce_tag_double(v);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
     value
+}
+fn tag_as_f64(t: &Tag) -> Option<f64> {
+    match t {
+        Tag::Byte(v) => Some(f64::from(*v)),
+        Tag::Short(v) => Some(f64::from(*v)),
+        Tag::Int(v) => Some(f64::from(*v)),
+        Tag::Long(v) => Some(*v as f64),
+        Tag::Float(v) => Some(f64::from(f32::from_bits(*v))),
+        Tag::Double(v) => Some(f64::from_bits(*v)),
+        _ => None,
+    }
+}
+fn coerce_tag_float(t: &mut Tag) {
+    if let Some(v) = tag_as_f64(t) {
+        *t = Tag::Float((v as f32).to_bits());
+    }
+}
+fn coerce_tag_double(t: &mut Tag) {
+    if let Some(v) = tag_as_f64(t) {
+        *t = Tag::Double(v.to_bits());
+    }
 }
 /// The saved `DataComponentPatch.CODEC` compound, or None when default.
 /// A filled map's empty decorations equal its prototype (`Items.mapProperties`).
@@ -1753,11 +1822,17 @@ fn encode_stack_components(stack: &ItemStack, include_damage: bool, disk: bool) 
     Some(components)
 }
 
-/// The icon follows show_particles when omitted. Its default is true.
+/// The icon follows show_particles when omitted. Its default is true. An
+/// effect's amplifier is a byte in its codec.
 fn canonical_effect_icons(effects: &mut [Tag]) {
     for effect in effects {
         let shown = effect.get("show_particles").and_then(int).unwrap_or(1) != 0;
         if let Tag::Compound(fields) = effect {
+            if let Some(amp) = fields.get_mut(&JavaString::from("amplifier"))
+                && let Some(v) = tag_as_f64(amp)
+            {
+                *amp = Tag::Byte(v.clamp(0.0, 255.0) as u8 as i8);
+            }
             fields
                 .entry(JavaString::from("show_icon"))
                 .or_insert(Tag::Byte(i8::from(shown)));
@@ -3527,7 +3602,7 @@ mod tests {
         ] {
             let contents = |suffix: &str| {
                 format!(
-                    r#"{{potion:"minecraft:water",custom_color:123456,custom_effects:[{{id:"minecraft:speed",duration:100,amplifier:2{suffix}}}]}}"#
+                    r#"{{potion:"minecraft:water",custom_color:123456,custom_effects:[{{id:"minecraft:speed",duration:100,amplifier:2b{suffix}}}]}}"#
                 )
             };
             let input = parse(&format!(

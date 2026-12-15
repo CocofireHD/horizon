@@ -636,6 +636,116 @@ mod tests {
     }
 
     #[test]
+    fn component_numbers_encode_with_their_codec_tag_types() {
+        let stack = |components: Tag| {
+            item_from_nbt(&Tag::compound([
+                ("id", string("minecraft:stone")),
+                ("components", components),
+            ]))
+            .unwrap()
+        };
+        let encoded = |components: Tag| {
+            let stack = stack(components);
+            item_to_nbt(&stack)
+                .get("components")
+                .cloned()
+                .unwrap_or(Tag::Compound(Default::default()))
+        };
+        let float_bits = |v: f32| Tag::Float(v.to_bits());
+        let double_bits = |v: f64| Tag::Double(v.to_bits());
+        assert_eq!(
+            encoded(Tag::compound([(
+                "minecraft:potion_duration_scale",
+                double_bits(0.25),
+            )]))
+            .get("minecraft:potion_duration_scale"),
+            Some(&float_bits(0.25))
+        );
+        assert_eq!(
+            encoded(Tag::compound([(
+                "minecraft:minimum_attack_charge",
+                double_bits(0.25),
+            )]))
+            .get("minecraft:minimum_attack_charge"),
+            Some(&float_bits(0.25))
+        );
+        assert_eq!(
+            encoded(Tag::compound([(
+                "minecraft:food",
+                Tag::compound([("nutrition", Tag::Int(1)), ("saturation", double_bits(0.5)),]),
+            )]))
+            .get("minecraft:food")
+            .and_then(|food| food.get("saturation")),
+            Some(&float_bits(0.5))
+        );
+        assert_eq!(
+            encoded(Tag::compound([(
+                "minecraft:use_cooldown",
+                Tag::compound([("seconds", double_bits(0.5))]),
+            )]))
+            .get("minecraft:use_cooldown")
+            .and_then(|cd| cd.get("seconds")),
+            Some(&float_bits(0.5))
+        );
+        assert_eq!(
+            encoded(Tag::compound([(
+                "minecraft:tool",
+                Tag::compound([(
+                    "rules",
+                    Tag::List(vec![Tag::compound([("speed", double_bits(2.0))])]),
+                )]),
+            )]))
+            .get("minecraft:tool")
+            .and_then(|tool| tool.get("rules"))
+            .and_then(|rules| match rules {
+                Tag::List(rules) => rules.first(),
+                _ => None,
+            })
+            .and_then(|rule| rule.get("speed")),
+            Some(&float_bits(2.0))
+        );
+        assert_eq!(
+            encoded(Tag::compound([(
+                "minecraft:attribute_modifiers",
+                Tag::compound([(
+                    "modifiers",
+                    Tag::List(vec![Tag::compound([
+                        ("type", string("minecraft:generic.armor")),
+                        ("amount", Tag::Int(1)),
+                        ("operation", string("add_value")),
+                        ("slot", string("mainhand")),
+                    ])]),
+                )]),
+            )]))
+            .get("minecraft:attribute_modifiers")
+            .and_then(|mods| mods.get("modifiers"))
+            .and_then(|modifiers| match modifiers {
+                Tag::List(modifiers) => modifiers.first(),
+                _ => None,
+            })
+            .and_then(|modifier| modifier.get("amount")),
+            Some(&double_bits(1.0))
+        );
+        assert_eq!(
+            encoded(
+                horizon_core::nbt::parse_snbt(
+                    r#"{"minecraft:potion_contents":{custom_effects:[{id:"minecraft:speed",duration:100,amplifier:1}]}}"#,
+                )
+                .unwrap()
+                .0,
+            )
+            .get("minecraft:potion_contents")
+            .and_then(|potion| potion.get("custom_effects"))
+            .and_then(|effects| match effects {
+                Tag::List(effects) => effects.first(),
+                _ => None,
+            })
+            .and_then(|effect| effect.get("amplifier")),
+            Some(&Tag::Byte(1))
+        );
+    }
+
+    #[test]
     fn runtime_counts_remain_independent_of_the_nbt_decode_range() {
         let stack = crate::items::ItemStack::new("minecraft:diamond_sword", 1000);
         assert_eq!(stack.count, 1000);
