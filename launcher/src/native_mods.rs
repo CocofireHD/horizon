@@ -2171,35 +2171,58 @@ fn guard_worlds(
         return Ok(());
     }
     if !back_up {
-        let text = left
+        // One paragraph per world holding several plainly-unfit mods, instead
+        // of repeating the warning once per mod (#24312). Mods of mixed kinds
+        // (made for a newer build, or failed to build) keep their per-mod
+        // paragraphs, which say why each was left out.
+        let plain =
+            |l: &LeftOut| !matches!(l.why, isolate::Why::Newer(_) | isolate::Why::DidNotBuild);
+        let grouped: Vec<_> = at_stake
             .iter()
-            .filter_map(|l| {
-                let worlds: Vec<String> = at_stake
+            .filter_map(|(world, saved)| {
+                let mods: Vec<String> = left
                     .iter()
-                    .filter(|(_, mods)| mods.contains(&l.id))
-                    .map(|(world, _)| world.name.clone())
+                    .filter(|l| plain(l) && saved.contains(&l.id))
+                    .map(|l| l.id.clone())
                     .collect();
-                (!worlds.is_empty()).then(|| match l.why {
-                    isolate::Why::DidNotBuild => {
-                        fit::worlds_at_stake_unbuilt(&l.id, build, &worlds)
-                    }
-                    isolate::Why::Newer(_) => {
-                        let pinned = verdicts
-                            .iter()
-                            .find(|(id, _)| id == &l.id)
-                            .and_then(|(_, verdict)| verdict.newer_build());
-                        match pinned {
-                            Some(made_for) => {
-                                fit::worlds_at_stake_newer(&l.id, build, &worlds, made_for)
-                            }
-                            None => fit::worlds_at_stake(&l.id, build, &worlds),
-                        }
-                    }
-                    _ => fit::worlds_at_stake(&l.id, build, &worlds),
-                })
+                (mods.len() > 1).then_some((world, mods))
             })
-            .collect::<Vec<_>>()
-            .join("\n\n");
+            .collect();
+        let covered: Vec<&str> = grouped
+            .iter()
+            .flat_map(|(_, mods)| mods.iter().map(String::as_str))
+            .collect();
+        let mut paragraphs: Vec<String> = grouped
+            .iter()
+            .map(|(world, mods)| fit::worlds_at_stake_grouped(mods, build, &world.name))
+            .collect();
+        paragraphs.extend(left.iter().filter_map(|l| {
+            if covered.contains(&l.id.as_str()) {
+                return None;
+            }
+            let worlds: Vec<String> = at_stake
+                .iter()
+                .filter(|(_, mods)| mods.contains(&l.id))
+                .map(|(world, _)| world.name.clone())
+                .collect();
+            (!worlds.is_empty()).then(|| match l.why {
+                isolate::Why::DidNotBuild => fit::worlds_at_stake_unbuilt(&l.id, build, &worlds),
+                isolate::Why::Newer(_) => {
+                    let pinned = verdicts
+                        .iter()
+                        .find(|(id, _)| id == &l.id)
+                        .and_then(|(_, verdict)| verdict.newer_build());
+                    match pinned {
+                        Some(made_for) => {
+                            fit::worlds_at_stake_newer(&l.id, build, &worlds, made_for)
+                        }
+                        None => fit::worlds_at_stake(&l.id, build, &worlds),
+                    }
+                }
+                _ => fit::worlds_at_stake(&l.id, build, &worlds),
+            })
+        }));
+        let text = paragraphs.join("\n\n");
         return Err(Failed::Worlds(Box::new(AtStake {
             text,
             worlds: at_stake
@@ -4179,6 +4202,83 @@ mod tests {
             why: isolate::Why::DidNotBuild,
         };
         assert!(guard_worlds(&home, &[other], &[], build, false, &|_| {}).is_ok());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    /// #24312: several plainly-unfit mods saved into one world warn once for
+    /// that world instead of repeating the full paragraph per mod.
+    #[test]
+    fn several_unfit_mods_in_one_world_warn_once_per_world() {
+        use horizon_platform::world::nbt::{self, Limits, Tag};
+        let _guard = scratch_state();
+        let home = dir("guard-worlds-grouped");
+        let world = home.join("saves").join("Home");
+        fs::create_dir_all(&world).unwrap();
+        let record = |id: &str| {
+            Tag::compound([
+                ("ModId", Tag::String(id.into())),
+                ("ModVersion", Tag::String("1.0.0".into())),
+            ])
+        };
+        let level = Tag::compound([
+            (
+                "Data",
+                Tag::compound([("LevelName", Tag::String("Home".into()))]),
+            ),
+            (
+                "fml",
+                Tag::compound([(
+                    "LoadingModList",
+                    Tag::List(vec![record("greeter"), record("other")]),
+                )]),
+            ),
+        ]);
+        let bytes = nbt::write_named(
+            &nbt::NamedTag {
+                name: "".into(),
+                tag: level,
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        fs::write(world.join("level.dat"), bytes).unwrap();
+        let left = |id: &str, why| LeftOut {
+            id: id.into(),
+            version: "1.0.0".into(),
+            why,
+        };
+        let stopped = guard_worlds(
+            &home,
+            &[
+                left("greeter", isolate::Why::Unfit("why".into())),
+                left("other", isolate::Why::OtherVersion),
+            ],
+            &[],
+            "nightly-2026-11-20 (9a8b7c6)",
+            false,
+            &|_| {},
+        );
+        let Err(Failed::Worlds(stake)) = stopped else {
+            panic!("a world saved with the mods must stop the build");
+        };
+        assert_eq!(stake.worlds, ["Home"]);
+        assert_eq!(stake.mods, ["greeter", "other"]);
+        assert!(
+            stake.text.contains("greeter and other don't fit"),
+            "{}",
+            stake.text
+        );
+        assert_eq!(
+            stake.text.matches("Opening it without them").count(),
+            1,
+            "{}",
+            stake.text
+        );
+        assert!(
+            !stake.text.contains("Opening it without greeter"),
+            "{}",
+            stake.text
+        );
         fs::remove_dir_all(home).unwrap();
     }
 
