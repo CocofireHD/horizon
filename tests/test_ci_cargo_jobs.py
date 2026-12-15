@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,10 +28,9 @@ class CargoJobsTests(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual(cargo_jobs.jobs(*args), expected)
 
-    @unittest.skipUnless(sys.platform == "linux", "limits() reads a Linux runner's cgroup and CPU affinity")
     def test_limits_read_the_runner_cgroup(self):
-        machine_cpus = len(os.sched_getaffinity(0))
-        machine_memory = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        machine_cpus = cargo_jobs.machine_cpus()
+        machine_memory = cargo_jobs.machine_memory()
         small = min(machine_memory, 16 * GIB)
         cases = [
             # (files under the cgroup root, expected (cpus, memory))
@@ -52,6 +52,18 @@ class CargoJobsTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, ROOT / "tools/ci/cargo_jobs.py", "--job-mib", "3072",
                                          "--cgroup", cgroup], capture_output=True, text=True, check=True)
                 self.assertEqual(int(result.stdout), cargo_jobs.jobs(*expected, 3072))
+
+    def test_machine_limits_without_affinity_or_sysconf(self):
+        # A host with neither (Windows): cpu_count and the Windows RAM readout stand in,
+        # so limits() answers off Linux runners too instead of raising AttributeError.
+        with mock.patch.object(os, "sched_getaffinity", None, create=True), \
+                mock.patch.object(os, "sysconf", None, create=True):
+            self.assertEqual(cargo_jobs.machine_cpus(), os.cpu_count() or 1)
+            memory = cargo_jobs.machine_memory()
+        if sys.platform == "win32":
+            self.assertGreater(memory, 0)
+        else:
+            self.assertEqual(memory, 0)
 
     def test_cap_bounds_every_cargo_run_and_test_harness_of_the_job(self):
         with tempfile.TemporaryDirectory() as directory:
