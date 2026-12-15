@@ -127,4 +127,25 @@ fn a_failed_modifier_remove_leaves_the_attribute_saved() {
     );
     assert!(ok, "{said:?}");
     assert!(only(&said).contains("movement_efficiency"), "{said:?}");
+    // A pig loaded with a non-default base keeps it: the materialized
+    // instance takes the live base, not the command map's supplier default.
+    assert!(game.run_command(
+        "summon minecraft:pig 2.5 100 0.5 {NoAI:1b,Tags:[\"attrpig2\"],attributes:[{id:\"minecraft:movement_efficiency\",base:0.5}]}"
+    ));
+    let (ok, said) = run(
+        &mut game,
+        "attribute @e[tag=attrpig2,limit=1] minecraft:movement_efficiency modifier remove fz:x",
+    );
+    assert!(!ok, "{said:?}");
+    assert!(only(&said).contains("has no modifier"), "{said:?}");
+    let (ok, said) = run(
+        &mut game,
+        "data get entity @e[tag=attrpig2,limit=1] attributes",
+    );
+    assert!(ok, "{said:?}");
+    let said = only(&said);
+    assert!(
+        said.contains("movement_efficiency") && said.contains("0.5"),
+        "{said:?}"
+    );
 }

@@ -1698,7 +1698,7 @@ impl Game<'_> {
                                     .mobs
                                     .iter()
                                     .find(|m| m.id == mob_id)
-                                    .map_or(0.0, |m| finalize::base_value(m, attr));
+                                    .map_or(0.0, |m| finalize::made_base(m, attr));
                                 let _ = self.write_attribute(
                                     target,
                                     attribute,
@@ -1796,6 +1796,36 @@ impl Game<'_> {
                 .mobs
                 .iter()
                 .any(|m| m.id == id && m.species() == horizon_client::mobs::Species::SulfurCube)
+    }
+    /// The base of `attribute` on the target's live map (the record the
+    /// save packs), for a mob or an armor stand: a loaded base there beats
+    /// the command map's supplier default. None for other targets, or when
+    /// the type has no such attribute.
+    fn live_attribute_base(&self, target: Target, attribute: &str) -> Option<f64> {
+        let catalog = self.motion.attributes.clone();
+        match target {
+            Target::Mob(id) => {
+                let m = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
+                m.extra.live.read(
+                    &catalog,
+                    &m.kind.id,
+                    attribute,
+                    ValueKind::Base,
+                    || {
+                        crate::entity_nbt::attribute_entries(m)
+                            .into_iter()
+                            .map(|(_, entry)| entry)
+                            .collect()
+                    },
+                )
+            }
+            Target::Stand(id) => {
+                let a = self.armor_stands.iter().find(|a| a.id == id)?;
+                a.live
+                    .read(&catalog, "minecraft:armor_stand", attribute, ValueKind::Base, Vec::new)
+            }
+            _ => None,
+        }
     }
     /// AttributeCommand on a living entity through its generic attribute map.
     fn generic_attribute(
@@ -1931,7 +1961,13 @@ impl Game<'_> {
                 )
             }
             "attribute.modifier.remove" => {
-                let base = map.base_value(key).unwrap_or(0.0);
+                // The command map starts from supplier defaults; a loaded
+                // non-default base lives on the live map the save packs, so
+                // the materialized instance takes its base from there.
+                let cmd_base = map.base_value(key).unwrap_or(0.0);
+                let base = self
+                    .live_attribute_base(target, attribute)
+                    .unwrap_or(cmd_base);
                 let write = AttributeWrite::Remove(modifier_id.to_owned());
                 let removed = self.write_attribute(target, attribute, write);
                 if removed != Some(true) {
