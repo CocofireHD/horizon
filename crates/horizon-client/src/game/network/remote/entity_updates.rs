@@ -141,6 +141,18 @@ impl Game<'_> {
             self.end.remote_eye_motion(id as u32, velocity);
         }
     }
+    pub(super) fn apply_remote_health_body(&mut self) {
+        let Some((health, food, saturation)) = self.remote.as_ref().map(|r| r.health) else {
+            return;
+        };
+        if let Some(p) = self.player.as_mut() {
+            if (p.health.health() - health).abs() > f32::EPSILON {
+                let _ = p.set_health(health.max(0.0), false);
+            }
+            p.health.food.food = food;
+            p.health.food.saturation = saturation;
+        }
+    }
     /// A death that arrived before this player existed (dead on login: the
     /// health, and on some servers the combat-kill packet, precede the first
     /// position sync that creates the player; vanilla creates its LocalPlayer
@@ -164,18 +176,6 @@ impl Game<'_> {
             self.respawn_player()?;
         }
         Ok(())
-    }
-    pub(super) fn apply_remote_health_body(&mut self) {
-        let Some((health, food, saturation)) = self.remote.as_ref().map(|r| r.health) else {
-            return;
-        };
-        if let Some(p) = self.player.as_mut() {
-            if (p.health.health() - health).abs() > f32::EPSILON {
-                let _ = p.set_health(health.max(0.0), false);
-            }
-            p.health.food.food = food;
-            p.health.food.saturation = saturation;
-        }
     }
     /// `ServerPlayer.dismountTo` lands a rider at the ghast's own (x, maxY, z)
     /// (`HappyGhast.getDismountLocationForPassenger`). A vanilla client
