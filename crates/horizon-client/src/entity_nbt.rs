@@ -291,8 +291,9 @@ fn numeric_i64(t: &Tag) -> Option<i64> {
         Tag::Short(v) => Some(i64::from(*v)),
         Tag::Int(v) => Some(i64::from(*v)),
         Tag::Long(v) => Some(*v),
-        Tag::Float(v) => Some(i64::from(f32::from_bits(*v) as i32)),
-        Tag::Double(v) => Some(i64::from(f64::from_bits(*v) as i32)),
+        // `FloatTag`/`DoubleTag` intValue floors before narrowing.
+        Tag::Float(v) => Some(i64::from(f32::from_bits(*v).floor() as i32)),
+        Tag::Double(v) => Some(i64::from(f64::from_bits(*v).floor() as i32)),
         _ => None,
     }
 }
@@ -5111,6 +5112,14 @@ mod mob_hidden_speed_tests {
         assert_eq!(tag.get("Fire"), Some(&Tag::Short(-25536)));
         assert_eq!(tag.get("Air"), Some(&Tag::Short(-1)));
         assert_eq!(tag.get("PortalCooldown"), Some(&Tag::Int(0)));
+        // A negative fractional float floors (FloatTag.intValue), it does
+        // not round toward zero.
+        let raw = horizon_core::nbt::parse_snbt("{Fire:-1.5f,PortalCooldown:-1.5}")
+            .unwrap()
+            .0;
+        let tag = base.tag(Some(&raw));
+        assert_eq!(tag.get("Fire"), Some(&Tag::Short(-2)));
+        assert_eq!(tag.get("PortalCooldown"), Some(&Tag::Int(-2)));
     }
     // Added after the frozen old proof: modeled mutation and stale raw controls.
     #[test]
