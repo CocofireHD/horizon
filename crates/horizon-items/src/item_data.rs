@@ -1720,9 +1720,13 @@ fn canonical_other_component(id: &str, tag: &Tag) -> Tag {
             }
         }
         "minecraft:attribute_modifiers" => {
-            if let Tag::Compound(fields) = &mut value
-                && let Some(Tag::List(modifiers)) = fields.get_mut(&JavaString::from("modifiers"))
-            {
+            // Both the compound form and the retained bare-list form elide it.
+            let modifiers = match &mut value {
+                Tag::Compound(fields) => fields.get_mut(&JavaString::from("modifiers")),
+                list @ Tag::List(_) => Some(list),
+                _ => None,
+            };
+            if let Some(Tag::List(modifiers)) = modifiers {
                 for modifier in modifiers.iter_mut() {
                     if let Some(Tag::String(slot)) = modifier.get("slot")
                         && slot.to_string_lossy() == "any"
@@ -1914,6 +1918,12 @@ fn normalize_saved_stack(stack: &mut ItemStack) {
     for (key, value) in &mut data.other {
         match key.as_str() {
             "minecraft:map_decorations" => *value = canonical_other_component(key, value),
+            // The save elides these codec defaults; comparison must see the
+            // same forms or a reloaded stack would not match the saved one.
+            "minecraft:death_protection" | "minecraft:attribute_modifiers" => {
+                *value = canonical_other_component(key, value);
+                crate::item_nbt::canonicalize_component_for_comparison(key, value);
+            }
             "minecraft:lodestone_tracker" => canonical_lodestone_tracker(value),
             _ => crate::item_nbt::canonicalize_component_for_comparison(key, value),
         }

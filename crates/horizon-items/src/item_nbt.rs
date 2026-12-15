@@ -667,6 +667,36 @@ mod tests {
             })
             .expect("one modifier");
         assert_eq!(first.get("slot"), None, "{first:?}");
+        // The retained bare-list form elides the same default on save.
+        let entry = horizon_core::nbt::parse_snbt(
+            r#"{type:"minecraft:armor",amount:1.0d,operation:"add_value",slot:"any"}"#,
+        )
+        .unwrap()
+        .0;
+        let mut bare = crate::items::ItemStack::new("minecraft:stone", 1);
+        bare.data_mut().set_other(
+            "minecraft:attribute_modifiers",
+            Some(Tag::List(vec![entry])),
+        );
+        let saved = item_to_nbt(&bare);
+        let without_slot = horizon_core::nbt::parse_snbt(
+            r#"{type:"minecraft:armor",amount:1.0d,operation:"add_value"}"#,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(
+            saved
+                .get("components")
+                .and_then(|c| c.get("minecraft:attribute_modifiers")),
+            Some(&Tag::List(vec![without_slot]))
+        );
+        // A stack saved with a default elided still matches its reload.
+        for stack in [&death, &attrs, &bare] {
+            assert!(
+                stack.matches_saved(&item_from_nbt(&item_to_nbt(stack)).unwrap()),
+                "{stack:?}"
+            );
+        }
     }
 
     #[test]
