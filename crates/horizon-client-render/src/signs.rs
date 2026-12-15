@@ -256,7 +256,12 @@ impl SignData {
                     out.color = i as u8;
                 }
             }
-            out.glowing = nbt_flag(t, "has_glowing_text");
+            // `SignText.CODEC` reads the glow through its bool codec: a
+            // non-byte value fails the whole side, like a bad messages list.
+            if matches!(t.get("has_glowing_text"), Some(v) if !matches!(v, Tag::Byte(_))) {
+                return SignText::default();
+            }
+            out.glowing = matches!(t.get("has_glowing_text"), Some(Tag::Byte(b)) if *b != 0);
             out
         };
         self.front = side(tag.get("front_text"));
@@ -388,17 +393,28 @@ mod tests {
     }
 
     #[test]
-    fn waxed_and_glowing_text_take_any_number() {
+    fn waxed_takes_any_number_but_glowing_text_is_byte_typed() {
         let tag = Tag::compound([
             ("is_waxed", Tag::Int(1)),
             (
                 "front_text",
-                Tag::compound([("has_glowing_text", Tag::Short(1))]),
+                Tag::compound([("has_glowing_text", Tag::Byte(1))]),
             ),
         ]);
         let mut decoded = SignData::default();
         decoded.decode(&tag);
         assert!(decoded.waxed && decoded.front.glowing);
+        // Codec.BOOL reads a byte: an int glow fails the whole side.
+        let tag = Tag::compound([(
+            "front_text",
+            Tag::compound([
+                ("messages", Tag::List(vec![Tag::String("a".into())])),
+                ("has_glowing_text", Tag::Int(200)),
+            ]),
+        )]);
+        let mut decoded = SignData::default();
+        decoded.decode(&tag);
+        assert_eq!(decoded.front, SignText::default());
     }
     #[test]
     fn round_trips_nbt() {
