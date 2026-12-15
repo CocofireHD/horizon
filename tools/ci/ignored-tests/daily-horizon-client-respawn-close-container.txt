@@ -1,1 +1,2 @@
+horizon-client game::remote::menus::tests::dead_on_login_opens_the_death_screen_when_the_player_is_created lib daily resources
 horizon-client game::remote::menus::tests::death_leaves_open_container_and_respawn_closes_it_once lib daily resources
