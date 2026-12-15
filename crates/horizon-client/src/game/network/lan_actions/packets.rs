@@ -23,6 +23,31 @@ impl Game<'_> {
         .then_some(radius)
     }
 
+    /// The acting player's spawn square as its motion body carries it: the
+    /// radius `spawn_protection_for` precomputed for this turn (dedicated
+    /// server, a radius, a non-operator), kept only in the world spawn's
+    /// own dimension, as `may_interact_at`'s spawn arm tests it
+    /// (`spawn_protects`). Landing reads it through the motion world,
+    /// which knows neither this game nor its hub.
+    pub(in crate::game) fn acting_spawn_protection(
+        &self,
+    ) -> Option<horizon_client::motion::SpawnProtection> {
+        self.spawn_protection_area(self.lan_acting_spawn_protection)
+    }
+
+    /// [`Self::acting_spawn_protection`] for a radius known before the
+    /// turn installs it (a guest turn's entry, where the hub is borrowed).
+    pub(in crate::game) fn spawn_protection_area(
+        &self,
+        radius: Option<i32>,
+    ) -> Option<horizon_client::motion::SpawnProtection> {
+        let radius = radius?;
+        let spawn = self.level.world_spawn?;
+        (self.dim.id() == self.level.spawn_dimension()).then_some(
+            horizon_client::motion::SpawnProtection { spawn, radius },
+        )
+    }
+
     pub(in crate::game) fn spawn_protects(
         &self,
         radius: i32,
@@ -334,44 +359,30 @@ impl Game<'_> {
                         *dig_face = face;
                     }
                 }
-                3 => {
+                2 | 3 => {
                     let Some(host) = self.lan.as_mut() else {
                         return;
                     };
-                    host.hub.ack(conn, a.sequence);
-                    if !host.hub.guests.update(gi, |g| g.may_reach_block(a.pos)) {
-                        // Too far (handleBlockBreakAction's "too far"): the ack has the client
-                        // undo its prediction, and only the dig drops — `destroy_pos` and the
-                        // ticks since its START stay, so a STOP for the same block after the
-                        // guest comes back into reach counts them (arismoko/horizon#4124).
-                        host.play.entry(conn).or_default().dig_ended();
-                        return;
-                    }
-                    self.guest_stop_digging(conn, a.pos);
-                }
-                2 => {
-                    let Some(host) = self.lan.as_mut() else {
-                        return;
+                    let outcome = {
+                        let play = host.play.entry(conn).or_default();
+                        host.hub.guests.update(gi, |g| {
+                            apply_dig_end_action(g, play, a.action, a.pos, a.sequence)
+                        })
                     };
-                    host.hub.ack(conn, a.sequence);
-                    // handleBlockBreakAction: from out of reach ("too far") an ABORT still ends
-                    // a dig in progress (isDestroyingBlock), and does nothing else.
-                    let digging = host.play.get(&conn).is_some_and(|p| p.digging.is_some());
-                    if !digging && !host.hub.guests.update(gi, |g| g.may_reach_block(a.pos)) {
-                        return;
-                    }
-                    // ServerPlayerGameMode.abortDestroyBlock clears the dig and the crack, and
-                    // sends the guest no block (the ack settles its prediction); the clock
-                    // `destroy_pos` names is left to the next START (arismoko/horizon#4124).
-                    host.play.entry(conn).or_default().dig_ended();
-                    self.guest_crack_progress(conn, a.pos, -1);
-                    let Some(host) = self.lan.as_ref() else {
-                        return;
-                    };
-                    if mod_api::__private::listened(mod_api::HookId::BlockDamageAbort) {
-                        let guest = &host.hub.guests[gi];
-                        let (uuid, name) = (guest.uuid, guest.name.clone());
-                        self.native_block_damage_abort(uuid, &name, a.pos);
+                    match outcome {
+                        DigEndAction::Ignored => {}
+                        DigEndAction::Stop => self.guest_stop_digging(conn, a.pos),
+                        DigEndAction::Abort => {
+                            self.guest_crack_progress(conn, a.pos, -1);
+                            let Some(host) = self.lan.as_ref() else {
+                                return;
+                            };
+                            if mod_api::__private::listened(mod_api::HookId::BlockDamageAbort) {
+                                let guest = &host.hub.guests[gi];
+                                let (uuid, name) = (guest.uuid, guest.name.clone());
+                                self.native_block_damage_abort(uuid, &name, a.pos);
+                            }
+                        }
                     }
                 }
                 4 | 5 => {
@@ -984,6 +995,10 @@ impl Game<'_> {
                     // survives the reopen, so it follows the change.
                     self.level.set_difficulty(self.ui.difficulty);
                     self.sync_rules();
+                    // In a region: the global tick takes it, and every other region tells its players.
+                    self.global_change(crate::game::global_tick::Change::Difficulty {
+                        difficulty: self.ui.difficulty,
+                    });
                     if self.ui.difficulty == 0 {
                         self.mobs.retain(|m| !m.hostile());
                     }
@@ -999,6 +1014,9 @@ impl Game<'_> {
             }
             S::LockDifficulty(p) if permission >= 2 => {
                 self.level.difficulty_locked = p.locked;
+                self.global_change(crate::game::global_tick::Change::DifficultyLocked {
+                    locked: p.locked,
+                });
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
@@ -1210,18 +1228,7 @@ impl Game<'_> {
                     // The block's item, a part's in its place, then the block
                     // entity's data on whichever won (addBlockDataToItem).
                     let include_data = g.creative && p.include_data;
-                    let stack = g.clone_stack(p.pos, include_data);
-                    let state = g.world.block(p.pos[0], p.pos[1], p.pos[2]);
-                    let mut replacement = None;
-                    g.native_clone_item_stack(
-                        g.dim.level(),
-                        horizon_core::position::BlockPos::new(p.pos[0], p.pos[1], p.pos[2]),
-                        &g.res.facts().get(state).name,
-                        state,
-                        include_data,
-                        &mut replacement,
-                    );
-                    let mut stack = replacement.or(stack)?;
+                    let mut stack = g.acting_clone_stack(p.pos, include_data)?;
                     if include_data {
                         g.add_block_data(p.pos, &mut stack);
                     }
@@ -1232,7 +1239,7 @@ impl Game<'_> {
             S::PickItemFromEntity(p) => {
                 self.guest_pick_item(conn, true, [0; 3], p.id, |g| {
                     g.within_entity_range(p.id)
-                        .then(|| g.entity_pick_result(p.id))
+                        .then(|| g.pick_result_of(p.id))
                         .flatten()
                 });
                 self.guest_pick_avatar_profile(conn, p.id, p.include_data);
@@ -1432,6 +1439,8 @@ impl Game<'_> {
             .find(|g| g.placed && g.conn != own && g.uuid == uuid)
             .map(|g| (g.position, g.yaw, g.pitch, Dim::from_name(g.dimension)));
         let Some((at, yaw, pitch, dim)) = target else {
+            // A player another game holds (another region, another level).
+            self.spectate_remote(own, uuid);
             return;
         };
         if Dim::from_name(host.hub.guests[gi].dimension) != dim {
@@ -1446,9 +1455,11 @@ impl Game<'_> {
                 .push(crate::game::server_travel::LevelTeleport {
                     conn: own,
                     dim,
+                    from: None,
                     at,
                     rotation: Some([yaw, pitch]),
                     vehicle: None,
+                    hurt: None,
                 });
             return;
         }
@@ -1471,6 +1482,55 @@ impl Game<'_> {
             dimension: &dimension,
             cause: "spectate",
         });
+    }
+}
+
+/// Outcome of `STOP_DESTROY_BLOCK` (3) or `ABORT_DESTROY_BLOCK` (2) after acknowledging
+/// the packet's sequence and checking `ServerPlayerGameMode.handleBlockBreakAction`'s reach gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DigEndAction {
+    /// Out of reach (or ABORT with no active dig): acknowledged and ignored.
+    Ignored,
+    /// In-reach STOP: hand off to `guest_stop_digging`.
+    Stop,
+    /// ABORT (in reach, or out of reach with an active dig): `dig_ended()` has been called;
+    /// clear the crack and fire `BlockDamageAbort`.
+    Abort,
+}
+
+/// Applies `ServerPlayerGameMode.handleBlockBreakAction`'s reach gate and active-dig state
+/// update for `STOP_DESTROY_BLOCK` (3) and `ABORT_DESTROY_BLOCK` (2):
+/// - Both actions acknowledge `sequence` (`ackBlockChangesUpTo`).
+/// - From out of reach ("too far"), STOP is acknowledged and ignored without clearing the
+///   active dig (`digging`/`mining`) or its clock (`destroy_pos`/`dig_start`).
+/// - ABORT clears the active dig (`dig_ended()`) even from out of reach when a dig is active,
+///   leaving `destroy_pos`/`dig_start` for a later START (arismoko/horizon#4124).
+fn apply_dig_end_action(
+    guest: &mut horizon_client::lan::guest::Guest,
+    play: &mut GuestPlay,
+    action: i32,
+    pos: [i32; 3],
+    sequence: i32,
+) -> DigEndAction {
+    if sequence >= 0 {
+        guest.ack_up_to.set(guest.ack_up_to.get().max(sequence));
+    }
+    match action {
+        3 => {
+            if !guest.may_reach_block(pos) {
+                return DigEndAction::Ignored;
+            }
+            DigEndAction::Stop
+        }
+        2 => {
+            let digging = play.digging.is_some();
+            if !digging && !guest.may_reach_block(pos) {
+                return DigEndAction::Ignored;
+            }
+            play.dig_ended();
+            DigEndAction::Abort
+        }
+        _ => DigEndAction::Ignored,
     }
 }
 
@@ -1533,3 +1593,7 @@ mod creative_stack_bound_tests;
 #[cfg(test)]
 #[path = "tests/dead_player_packets_tests.rs"]
 mod dead_player_packets_tests;
+
+#[cfg(test)]
+#[path = "tests/stop_dig_reach_tests.rs"]
+mod stop_dig_reach_tests;

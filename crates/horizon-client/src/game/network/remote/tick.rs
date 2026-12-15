@@ -87,6 +87,7 @@ impl Game<'_> {
         // ClientLevel.tick: the End's sky flash, frozen or not.
         self.tick_end_flash();
         self.player_border();
+        self.player_spawn_protection();
         // The entities added after the player tick after it: their pushes
         // (from where they ended last tick, onto where the player ended)
         // reach its next move, this one.
@@ -156,11 +157,12 @@ impl Game<'_> {
         .then(|| self.local_player())
         .flatten();
         let player_from = entity_section_steps::player_before(self);
+        let pre_hook_gliding = self.player.as_ref().map(|p| p.fall_flying);
         if let Some(player) = player {
             self.native_player_tick_pre(mod_api::__private::PlayerTickPreCall { player });
         }
         let result = horizon_client::block_contact::in_client_level(self.dim.id(), || {
-            self.tick_local_player(entity_collisions, pushed, sprint_window)
+            self.tick_local_player(entity_collisions, pushed, sprint_window, pre_hook_gliding)
         });
         entity_section_steps::player_after(self, player_from);
         // `EntityEvent.Size` for the pose the tick set.
@@ -178,6 +180,7 @@ impl Game<'_> {
         entity_collisions: Vec<horizon_core::geometry::Aabb>,
         pushed: Vec3,
         sprint_window: i32,
+        was_gliding_before_hook: Option<bool>,
     ) -> Result<()> {
         // Player.tick's ItemCooldowns.tick, after Pre and after
         // handleKeybinds: this path replaces `tick_world`'s for a server's
@@ -255,8 +258,17 @@ impl Game<'_> {
         self.rope_rot_old = (self.yaw, self.pitch);
         // Before the tick, and a rider's toggle in `remote_ride`.
         let was_flying = self.player.as_ref().is_some_and(|p| p.flying);
+        // A dead player stays where it died, as on the death screen: also
+        // while the respawn it asked for is on its way (the server hides the
+        // screen), or while another screen is still open. It must not be
+        // driven by its vehicle either.
+        let dead = self.screen == Screen::Dead
+            || self
+                .player
+                .as_ref()
+                .is_some_and(|p| p.health.dead_or_dying());
         // A passenger moves with its vehicle (Entity.rideTick), not by itself.
-        let riding = self.screen != Screen::Dead && self.remote_ride(keys, sprint_window)?;
+        let riding = !dead && self.remote_ride(keys, sprint_window)?;
         // The server sends no passenger's position: they sit where their
         // vehicles are now.
         self.position_riders();
@@ -292,11 +304,7 @@ impl Game<'_> {
         let Some(player) = self.player.as_mut() else {
             return Ok(());
         };
-        let was_gliding = player.fall_flying;
-        // A dead player stays where it died, as on the death screen: also
-        // while the respawn it asked for is on its way, or while another
-        // screen is still open.
-        let dead = self.screen == Screen::Dead || player.health.health() <= 0.0;
+        let was_gliding = was_gliding_before_hook.unwrap_or(player.fall_flying);
         // LivingEntity.isImmobile: a sleeper lies still, even if its bed's
         // shape is unavailable here; only the server decides when to wake.
         if sleeping.is_some() {

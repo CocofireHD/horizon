@@ -103,7 +103,7 @@ pub(in crate::game) struct GuestPlay {
     /// This player entity's age and level-up sound cooldown.
     level_up_sound: horizon_client::entities::LevelUpSound,
     /// What last killed the guest outright (`/kill`): the death message's key.
-    death_cause: Option<String>,
+    pub(in crate::game) death_cause: Option<String>,
     /// The equipment modifiers on the guest's attributes (`apply_equipment`)
     /// and the armour and main hand they were put on for: the hub's player
     /// is a `ServerPlayer` too, whose worn armour counts
@@ -153,6 +153,8 @@ pub(super) struct GuestSwap {
         Option<horizon_world::living_fall::ImpulseContext>,
         Option<bool>,
     ),
+    /// Whether the game's own warden spawn tracker was loaded (`sculk.tracker_loaded`).
+    warden_loaded: bool,
     /// The guest's eye height and the game's.
     eye: (f32, f32),
     yaw: f32,
@@ -298,10 +300,9 @@ impl GuestPlay {
     fn dig_start_for(&self, pos: [i32; 3]) -> Option<u64> {
         (self.destroy_pos == Some(pos)).then_some(self.dig_start)
     }
-    /// A dig that ends without a break, an abort or a STOP from out of reach: the guest holds
-    /// attack no more (`digging` is `as_guest`'s left button and `tick_mining`'s `forced_hit`),
-    /// while the clock `destroy_pos` names stays for the STOP that comes when the guest is back
-    /// in reach (arismoko/horizon#4124).
+    /// A dig that ends without a break (such as an abort): the guest holds attack no more
+    /// (`digging` is `as_guest`'s left button and `tick_mining`'s `forced_hit`), while the clock
+    /// `destroy_pos` names stays for a STOP when the guest is in reach (arismoko/horizon#4124).
     fn dig_ended(&mut self) {
         self.digging = None;
         self.mining = None;
@@ -2447,8 +2448,8 @@ mod tests {
         assert_eq!(copied_respawn_point(true, Some([0.5, 64.0, 0.5])), None);
     }
 
-    /// arismoko/horizon#4124: a STOP is measured from the START that named its block (`destroyPos`) — an abort, or
-    /// a STOP from out of reach, ends the dig the guest's button held but leaves that clock — and
+    /// arismoko/horizon#4124: a STOP is measured from the START that named its block (`destroyPos`) —
+    /// an abort ends the dig the guest's button held but leaves that clock — and
     /// breaks the block at 70 % of the dig, or the server finishes it alone from the same START.
     /// A guest that reaches a block only at a jump's apex keeps its dig this way, and no other
     /// block or new body inherits the clock.

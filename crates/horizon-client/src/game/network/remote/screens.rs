@@ -75,7 +75,7 @@ impl Game<'_> {
         let dead = self
             .player
             .as_ref()
-            .is_some_and(|p| p.health.health() <= 0.0);
+            .is_some_and(|p| p.health.dead_or_dying());
         let screen_open = self.screen != Screen::Playing
             || self.remote_screen_up()
             || self.dialog_open()
@@ -272,7 +272,11 @@ impl Game<'_> {
         let Some(r) = &self.remote else { return };
         let atlas = &self.gui.atlas;
         let w = batch.width;
+        // DeathScreen draws the styled cause component; the TitleConfirmScreen
+        // replaces the death screen and keeps only its background
+        // (`DeathScreen.handleExitToTitleScreen`).
         if self.screen == Screen::Dead
+            && self.ui.death_confirm.is_none()
             && let Some(message) = &r.death_message
         {
             // DeathScreen draws the styled cause component.
