@@ -293,7 +293,7 @@ class ReleaseTrainTests(unittest.TestCase):
                 harness = root / "harness-bin"
                 harness.mkdir()
                 if os.name == "nt":
-                    shutil.copy(sys.executable, harness / "python3.exe")
+                    shutil.copy(getattr(sys, "base_executable", sys.executable), harness / "python3.exe")
                 env["PATH"] = os.pathsep.join([str(harness), str(Path(BASH).parent), env["PATH"]])
                 result = subprocess.run([BASH, "-e", "-c", script], cwd=root, capture_output=True,
                                         text=True, env=env)
