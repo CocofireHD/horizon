@@ -2334,7 +2334,14 @@ fn pipeline(
         .zip(declared)
         .filter(|(b, _)| !left_out.iter().any(|l| l.id == b.manifest.id))
         .unzip();
-    if mods.is_empty() && requested.iter().all(|b| b.manifest.wasm.is_none()) {
+    // A retry that left every native mod out (the player chose to build
+    // without what doesn't fit) still builds the stock game, recording
+    // them as left out; only a build that never had native mods to begin
+    // with has nothing to do (#24310).
+    if mods.is_empty()
+        && options.skip.is_empty()
+        && requested.iter().all(|b| b.manifest.wasm.is_none())
+    {
         return Err(Failed::Nothing);
     }
     let inputs: Vec<_> = mods
@@ -4026,6 +4033,47 @@ mod tests {
         let error = String::from(result.unwrap_err());
         assert!(error.contains("broken"), "{error}");
         assert!(error.ends_with("compiler failure"), "{error}");
+    }
+
+    /// #24310: when every native mod doesn't fit and the player builds
+    /// without them, the retry builds the stock game with them left out
+    /// instead of dead-ending: `pipeline` no longer answers
+    /// `Failed::Nothing` when mods were left out, so `isolated` returns
+    /// the build with the left-out mods recorded on it.
+    #[test]
+    fn building_without_the_unfit_mods_builds_the_stock_game() {
+        let _guard = scratch_state();
+        let unfit = LeftOut {
+            id: "earshot".into(),
+            version: "1.0.0".into(),
+            why: isolate::Why::Unfit("earshot doesn't fit".into()),
+        };
+        let mut calls = 0;
+        let result = isolated(
+            |skip| {
+                calls += 1;
+                if skip.is_empty() {
+                    return Err(Failed::Mods {
+                        left: vec![unfit.clone()],
+                        error: "earshot doesn't fit".into(),
+                        compiling: false,
+                    });
+                }
+                assert_eq!(skip.len(), 1);
+                assert_eq!(skip[0].id, unfit.id);
+                Ok(Built {
+                    version: "base".into(),
+                    plan: Plan::Prebuilt,
+                    profile: Profile::default(),
+                    secs: 0,
+                    left_out: skip.to_vec(),
+                })
+            },
+            &|_| {},
+        );
+        let built = result.unwrap();
+        assert_eq!(built.left_out, [unfit]);
+        assert_eq!(calls, 2);
     }
 
     #[test]
