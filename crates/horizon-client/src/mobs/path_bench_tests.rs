@@ -163,3 +163,44 @@ fn finder_bench_scene(hazards: bool) {
     );
     assert!(ran, "prepared vanilla resources are needed for this bench");
 }
+
+/// A polar bear (1.4 wide, 0.6 step) climbs one block onto sand topped with
+/// a snow layer, then down the other side (#22120).
+#[test]
+fn finder_climbs_snow_topped_sand() {
+    let ran = crate::mobs::world::with_built_test_world(
+        &[],
+        |world, registry| {
+            world.enable_path_type_cache();
+            for cx in -1..=1 {
+                for cz in -1..=1 {
+                    world
+                        .chunks
+                        .insert((cx, cz), std::sync::Arc::new(Chunk::empty(cx, cz)));
+                }
+            }
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let sand = registry.default_state("minecraft:sand").unwrap();
+            let snow = registry.default_state("minecraft:snow").unwrap();
+            for x in -8..=8 {
+                for z in -8..=8 {
+                    world.set(x, 64, z, stone).unwrap();
+                }
+            }
+            world.set(2, 65, 0, sand).unwrap();
+            world.set(2, 66, 0, snow).unwrap();
+        },
+        |w, _| {
+            let bear = test_path_mob(Vec3::new(0.5, 65.0, 0.5), 1.4, 1.4);
+            let path = Finder::new(w, &bear, Evaluator::Walk).find(&[[4, 65, 0]], 48.0, 0, 800);
+            let path = path.expect("bear finds a path over the snow-topped sand");
+            assert!(path.reached, "path reaches the far side: {:?}", path.nodes.iter().map(|n| (n.x, n.y, n.z)).collect::<Vec<_>>());
+            assert!(
+                path.nodes.iter().any(|n| n.x == 2 && n.y == 66 && n.z == 0),
+                "path stands on the snow layer: {:?}",
+                path.nodes.iter().map(|n| (n.x, n.y, n.z)).collect::<Vec<_>>()
+            );
+        },
+    );
+    assert!(ran, "prepared vanilla resources are needed for this test");
+}
