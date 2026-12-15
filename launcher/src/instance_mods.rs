@@ -135,7 +135,15 @@ pub(super) struct InstanceMods {
     pub(super) cull: cull::Cull,
     pub(super) shown: (usize, String),
     fingerprint: String,
+    /// When the fingerprint last changed: a read only starts once it has settled, so a
+    /// burst of file writes (a build finishing) does not retrigger a full rescan per draw.
+    fingerprint_since: Option<Instant>,
 }
+
+/// How long the native-file fingerprint must stay unchanged before a rescan starts: file
+/// writes landing during one would otherwise retrigger a full re-read of every `.hmod`
+/// on every draw until they settle (#24532).
+const FINGERPRINT_SETTLE: Duration = Duration::from_millis(250);
 
 impl InstanceMods {
     pub(super) fn pending_list(&self, scroll: &gpui::ScrollHandle) -> Div {
@@ -156,6 +164,16 @@ impl InstanceMods {
     fn invalidate(&mut self) {
         self.fresh = false;
         self.failed = None;
+        // An explicit invalidation (the player toggled a mod, an install ended) reads at once.
+        self.fingerprint_since = None;
+    }
+
+    /// Whether a read may start now: explicit invalidation is due at once; a fingerprint
+    /// change waits out the settle window so one burst of writes is one rescan, not many.
+    fn read_due(&self, now: Instant) -> bool {
+        !self
+            .fingerprint_since
+            .is_some_and(|since| now.duration_since(since) < FINGERPRINT_SETTLE)
     }
 
     /// Invalidates the cached list when the native-file fingerprint changes.
@@ -163,6 +181,7 @@ impl InstanceMods {
         if self.fingerprint != fingerprint {
             self.fingerprint = fingerprint;
             self.invalidate();
+            self.fingerprint_since = Some(Instant::now());
         }
     }
 
@@ -431,6 +450,9 @@ impl Launcher {
         };
         m.observe_fingerprint(fingerprint);
         if m.fresh || m.reading || m.failed.is_some() {
+            return;
+        }
+        if !m.read_due(Instant::now()) {
             return;
         }
         let read_fingerprint = m.begin_read();
@@ -920,6 +942,25 @@ mod tests {
 
     fn read(home: &Path, java_instance: bool) -> Vec<ModRow> {
         read_reporting(home, java_instance, |_| {}).unwrap()
+    }
+
+    #[test]
+    fn a_fingerprint_change_defers_rereads_until_it_settles() {
+        let mut mods = InstanceMods::default();
+        let now = Instant::now();
+        // Explicit invalidation reads at once.
+        mods.invalidate();
+        assert!(mods.read_due(now));
+        // A fingerprint change (background writes) starts the settle window.
+        mods.observe_fingerprint("a".to_string());
+        assert!(!mods.read_due(now));
+        assert!(!mods.read_due(now + FINGERPRINT_SETTLE / 2));
+        assert!(mods.read_due(now + FINGERPRINT_SETTLE + Duration::from_secs(1)));
+        // Another change restarts the window; explicit invalidation ends it.
+        mods.observe_fingerprint("b".to_string());
+        assert!(!mods.read_due(now + FINGERPRINT_SETTLE));
+        mods.invalidate();
+        assert!(mods.read_due(now + FINGERPRINT_SETTLE));
     }
 
     #[test]
