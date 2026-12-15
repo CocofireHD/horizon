@@ -401,7 +401,7 @@ impl Game<'_> {
     }
     /// Whether it rains (`Level.isRaining`: a rain level above 0.2).
     pub(super) fn level_is_raining(&self, level: LevelRef) -> Option<bool> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_read_world(level)?;
         Some(
             weather_flags(weather_for_world(
                 world,
@@ -441,7 +441,7 @@ impl Game<'_> {
     }
     /// Whether it thunders (`Level.isThundering`: a thunder level above 0.9).
     pub(super) fn level_is_thundering(&self, level: LevelRef) -> Option<bool> {
-        let world = self.native_level_world(level)?;
+        let world = self.native_level_read_world(level)?;
         Some(
             weather_flags(weather_for_world(
                 world,
@@ -975,6 +975,8 @@ mod tests {
             game.world.weather.rain_level = (0.0, 0.5);
             game.world.weather.thunder_level = (0.0, 0.75);
             assert_eq!(level.weather(game), Some((0.5, 0.375)));
+            assert_eq!(game.level_is_raining(level), Some(true));
+            assert_eq!(game.level_is_thundering(level), Some(false));
             let stale = LevelRef::new(WorldEpoch::new(level.epoch().get() + 1), level.dimension());
             assert_eq!(stale.weather(game), None);
             let absent = LevelRef::new(
@@ -1001,9 +1003,11 @@ mod tests {
                 "client shows only its current level"
             );
             assert_eq!(stale.weather(game), None);
-            // Only the weather pair is a both-side read; the server queries keep their guard.
-            assert_eq!(game.level_is_raining(level), None);
-            assert_eq!(game.level_is_thundering(level), None);
+            // The booleans read the synced level too, like the weather pair (#23773).
+            assert_eq!(game.level_is_raining(level), Some(true));
+            assert_eq!(game.level_is_thundering(level), Some(false));
+            assert_eq!(game.level_is_raining(stale), None);
+            assert_eq!(game.level_is_thundering(stale), None);
         });
     }
 
