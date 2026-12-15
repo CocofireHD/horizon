@@ -514,6 +514,7 @@ jobs:
             cargo +stable test --locked --workspace --lib --bins --tests --no-run $TIMINGS
             exit 0
           fi
+          set -o pipefail
           cargo +stable test --locked --workspace --lib --bins --tests --no-run $TIMINGS --message-format=json-render-diagnostics 2>&1 | tee "$RUNNER_TEMP/cargo-messages.json"
           # The build is done and Cargo holds no lock while tests run, so the three test phases share the 16 cores
           # (the build leaves them ~70% idle, and one binary at a time left them idle again: horizon-world's unit
