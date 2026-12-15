@@ -3,7 +3,7 @@ use super::{PoiType, saved_poi};
 use crate::chunk::BlockState;
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A POI identity scoped to one prepared snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,18 +45,18 @@ impl PoiIdentity {
 /// pair as strings), so the sorted `states` vec answers lookups identically.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct PackedState {
-    name: Rc<str>,
-    properties: Rc<[(Rc<str>, Rc<str>)]>,
+    name: Arc<str>,
+    properties: Arc<[(Arc<str>, Arc<str>)]>,
 }
 
 impl PackedState {
-    fn from_block(state: &BlockState, pool: &mut HashMap<String, Rc<str>>) -> Self {
-        fn intern(pool: &mut HashMap<String, Rc<str>>, text: &str) -> Rc<str> {
+    fn from_block(state: &BlockState, pool: &mut HashMap<String, Arc<str>>) -> Self {
+        fn intern(pool: &mut HashMap<String, Arc<str>>, text: &str) -> Arc<str> {
             match pool.get(text) {
-                Some(shared) => Rc::clone(shared),
+                Some(shared) => Arc::clone(shared),
                 None => {
-                    let shared: Rc<str> = Rc::from(text);
-                    pool.insert(text.to_owned(), Rc::clone(&shared));
+                    let shared: Arc<str> = Arc::from(text);
+                    pool.insert(text.to_owned(), Arc::clone(&shared));
                     shared
                 }
             }
@@ -103,10 +103,10 @@ impl PackedState {
 
 #[derive(Debug, Default)]
 pub struct PoiSnapshot {
-    names: Vec<Rc<str>>,
-    by_name: HashMap<Rc<str>, u32>,
+    names: Vec<Arc<str>>,
+    by_name: HashMap<Arc<str>, u32>,
     /// Every distinct string the packed states use, once (see `PackedState`).
-    pool: HashMap<String, Rc<str>>,
+    pool: HashMap<String, Arc<str>>,
     /// (state, identity) sorted by state, as the BTreeMap this replaces ordered them.
     states: Vec<(PackedState, PoiIdentity)>,
 }
@@ -128,7 +128,7 @@ impl PoiSnapshot {
     pub fn name(&self, poi: PoiIdentity) -> Option<&str> {
         match poi {
             PoiIdentity::Vanilla(p) => Some(p.id()),
-            PoiIdentity::Custom(i) => self.names.get(i as usize).map(Rc::as_ref),
+            PoiIdentity::Custom(i) => self.names.get(i as usize).map(Arc::as_ref),
         }
     }
     pub fn custom(&self, state: &BlockState) -> Option<PoiIdentity> {
@@ -158,8 +158,8 @@ impl PoiSnapshot {
             *index
         } else {
             let index = u32::try_from(self.names.len()).map_err(|_| "POI slots exhausted")?;
-            let shared: Rc<str> = Rc::from(name);
-            self.names.push(Rc::clone(&shared));
+            let shared: Arc<str> = Arc::from(name);
+            self.names.push(Arc::clone(&shared));
             self.by_name.insert(shared, index);
             index
         };
