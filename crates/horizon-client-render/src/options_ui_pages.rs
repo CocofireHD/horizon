@@ -140,6 +140,9 @@ impl OptionsUi {
             ),
             Row::Buttons(agent, Some(self.extra_button(s, crate::extras::Item::NoAi))),
             Row::Buttons(open("horizon.mods.browse", Page::ModBrowser), None),
+            // Horizon-only (vanilla 26.3 has no Raw Input toggle): the grabbed-camera
+            // motion source, beside the pages it sits between.
+            Row::Buttons(option_widget(s, Opt::RawMouseInput, 0.0, 0.0, 150.0), None),
         ];
         self.added_entries(&mut rows);
         rows

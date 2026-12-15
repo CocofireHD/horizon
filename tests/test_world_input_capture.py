@@ -727,10 +727,11 @@ impl Replay { fn playing(&self) -> bool { self.driver.is_some() } }
 struct StudioFreecam { active: bool }
 struct Studio { freecam: StudioFreecam }
 impl Studio { fn flying(&self) -> bool { self.freecam.active } }
+struct Settings { raw_mouse_input: bool }
 struct Game {
     pending_save: Option<()>, captured: bool, focused: bool, keyboard_mouse: bool, split_window: bool,
     options: Options, screen: Screen, mouse: MouseLook, last_input: Instant, pad: Pad, scripted: bool,
-    unclaimed_window: bool, replay: Replay, studio: Studio, native_screen_pointer: ModScreenPointer,
+    unclaimed_window: bool, replay: Replay, studio: Studio, native_screen_pointer: ModScreenPointer, settings: Settings,
 }
 impl Game {
     fn scripted_run(&self) -> bool { self.scripted }
@@ -741,6 +742,14 @@ impl Game {
     fn pad_yield_input(&mut self, _: &ActiveEventLoop) {}
     // `game/pad/capture.rs`: the radial menu owns the pad while it is open.
     fn pad_radial_captures(&self) -> bool { self.pad.radial.is_open() }
+    fn camera_motion(&mut self, _: &ActiveEventLoop, x: f64, y: f64) {
+        if self.pad_radial_captures() { return; }
+        if self.replay.playing() && !self.studio.flying() { return; }
+        if x != 0.0 || y != 0.0 { self.pad_yield_input(&ActiveEventLoop); }
+        self.note_input(input_trace::InputOrigin::User, input_trace::TraceKind::Motion { x, y });
+        self.mouse.on_move(0.0, 0.0, x, y, true, true);
+        self.last_input = Instant::now();
+    }
 METHOD
 }
 fn main() {
@@ -767,7 +776,7 @@ fn main() {
                 mouse: MouseLook::default(), last_input: Instant::now(), pad: Pad { radial: Radial(radial) },
                 scripted, unclaimed_window: unclaimed, replay: Replay { driver: replay.then_some(()) },
                 studio: Studio { freecam: StudioFreecam { active: freecam } },
-                native_screen_pointer: ModScreenPointer::default(),
+                native_screen_pointer: ModScreenPointer::default(), settings: Settings { raw_mouse_input: true },
             };
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (0.0, 0.0) });
             game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
@@ -788,7 +797,7 @@ fn main() {
             last_input: Instant::now(), pad: Pad { radial: Radial(false) }, scripted: false,
             unclaimed_window: false, replay: Replay { driver: None },
             studio: Studio { freecam: StudioFreecam { active: false } },
-            native_screen_pointer: ModScreenPointer { grab, motion: [0.0; 2] },
+            native_screen_pointer: ModScreenPointer { grab, motion: [0.0; 2] }, settings: Settings { raw_mouse_input: true },
         };
         game.device_event(&ActiveEventLoop, DeviceId, DeviceEvent::MouseMotion { delta: (20.0, -10.0) });
         let look = LookOptions { sensitivity: 0.5, smooth_camera: false, scoping: false, invert_x: false, invert_y: false, yaw_scale: 1.0 };

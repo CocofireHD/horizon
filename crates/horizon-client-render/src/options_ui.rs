@@ -176,7 +176,6 @@ pub(crate) const MOUSE_OPTIONS: &[Opt] = &[
     Opt::DiscreteScroll,
     Opt::InvertX,
     Opt::InvertY,
-    Opt::RawMouseInput,
     Opt::AllowCursorChanges,
 ];
 
