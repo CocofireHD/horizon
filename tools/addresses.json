@@ -50,8 +50,6 @@
     "crates/horizon-port-pack/src/worldgen.rs maven.neoforged.net",
     "crates/horizon-server/src/service.rs github.com",
     "launcher/src/backend.rs api.github.com",
-    "launcher/src/backend.rs github.com",
-    "launcher/src/backend.rs gitlab.com",
     "launcher/src/backend.rs playhorizon.dev",
     "launcher/src/browser.rs modrinth.com",
     "launcher/src/browser/curseforge.rs api.curseforge.com",

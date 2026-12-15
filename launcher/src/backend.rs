@@ -948,14 +948,13 @@ impl Links {
     }
 }
 
-/// Moves a link off the pre-GitHub host: the signed list still carries the old
-/// `gitlab.com/horizon-rust/horizon/-/blob/...` docs address, and until it is
-/// republished every launcher reading it would open GitLab. Other projects'
-/// GitLab addresses are untouched.
+/// Moves a link off the pre-GitHub host: the signed list still carries the docs
+/// address in its old form ([`GITLAB_REPO_PREFIX`]), and until it is republished
+/// every launcher reading it would open the old host. Other projects' addresses
+/// on that host are untouched.
 fn migrated_link(url: &str) -> String {
-    const STALE: &str = "https://gitlab.com/horizon-rust/horizon/-/";
-    match url.strip_prefix(STALE) {
-        Some(rest) => format!("https://github.com/horizon-rust/horizon/{rest}"),
+    match url.strip_prefix(horizon_addresses::GITLAB_REPO_PREFIX) {
+        Some(rest) => format!("{}{rest}", horizon_addresses::GITHUB_REPO_PREFIX),
         None => url.to_string(),
     }
 }
@@ -8258,17 +8257,28 @@ pub fn {f}("
             }
         );
         // The signed list still carries the pre-GitHub docs address; it moves to the
-        // GitHub spelling (any other project's GitLab address is untouched).
-        assert_eq!(
-            Links::parse(r#"{"docs":"https://gitlab.com/horizon-rust/horizon/-/blob/main/docs/modding/src/introduction.md"}"#).docs,
-            "https://github.com/horizon-rust/horizon/blob/main/docs/modding/src/introduction.md"
+        // GitHub spelling (any other project's address on the old host is untouched).
+        let stale = format!(
+            "{}{}",
+            horizon_addresses::GITLAB_REPO_PREFIX,
+            "blob/main/docs/modding/src/introduction.md"
         );
         assert_eq!(
-            Links::parse(
-                r#"{"docs":"https://gitlab.com/someone-else/project/-/blob/main/README.md"}"#
+            Links::parse(&format!(r#"{{"docs":"{stale}"}}"#)).docs,
+            format!(
+                "{}{}",
+                horizon_addresses::GITHUB_REPO_PREFIX,
+                "blob/main/docs/modding/src/introduction.md"
             )
-            .docs,
-            "https://gitlab.com/someone-else/project/-/blob/main/README.md"
+        );
+        let other = format!(
+            "{}blob/main/README.md",
+            horizon_addresses::GITLAB_REPO_PREFIX
+                .replace("horizon-rust/horizon", "someone-else/project")
+        );
+        assert_eq!(
+            Links::parse(&format!(r#"{{"docs":"{other}"}}"#)).docs,
+            other
         );
         // The file on main says the same thing as the defaults.
         assert_eq!(Links::parse(include_str!("../links.json")), defaults);
