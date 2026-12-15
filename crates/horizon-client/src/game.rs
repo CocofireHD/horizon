@@ -70,6 +70,16 @@ macro_rules! world_biomes {
         }
     };
 }
+/// Converts a wire/protocol signed entity id to its bit-exact `u32` form.
+pub(in crate::game) const fn wire_entity_id_to_u32(id: i32) -> u32 {
+    u32::from_ne_bytes(id.to_ne_bytes())
+}
+
+/// Converts a `u32` entity id to its bit-exact wire/protocol `i32` form.
+pub(in crate::game) const fn entity_id_to_wire(id: u32) -> i32 {
+    i32::from_ne_bytes(id.to_ne_bytes())
+}
+
 /// The world's packs' content files, as a field-level borrow (see the macros).
 fn pack_files(world_tables: &Option<Arc<WorldTables>>) -> horizon_world::loot::PackOverlay<'_> {
     match world_tables {
@@ -2070,9 +2080,18 @@ struct Game<'a> {
     /// (`LocalPlayer.raycastHitResult`: a spear's `attack_range`), before the
     /// tick's number keys change it.
     tick_mob: Option<Option<(usize, f64, [f64; 3])>>,
-    /// Number keys since the last tick (`keyHotbarSlots[i].consumeClick`):
-    /// `Minecraft.handleKeybinds` selects them after the tick's pick.
-    hotbar_presses: horizon_client::input_queue::InputQueue<usize>,
+    /// Number keys queued by mods via `ClientHost::click_mapping`: FIFO, 64 per drain, 1,024 max.
+    hotbar_presses: horizon_client::input_queue::InputQueue<(u64, usize)>,
+    /// Physical keyboard/gamepad hotbar number keys (`keyHotbarSlots[i].consumeClick`):
+    /// `Minecraft.handleKeybinds` visits slots `0..9` in ascending order, at most once per slot
+    /// per tick.
+    physical_hotbar_presses: horizon_client::input_queue::HotbarQueue,
+    /// Shared arrival order for physical and mod clicks.
+    hotbar_seq: u64,
+    physical_hotbar_stamps: [std::collections::VecDeque<u64>; 9],
+    /// Set while a mod's `ClientHost::click_mapping` runs `key_pressed`: its number keys
+    /// queue into `hotbar_presses` instead of `physical_hotbar_presses`.
+    mod_hotbar_click: bool,
     /// `Player.entityInteractionRange` and `blockInteractionRange`, refreshed
     /// each tick from the attribute (a server's reach modifier, creative's
     /// +2): the pick helpers' `&self` reach.
@@ -4842,7 +4861,15 @@ impl Game<'_> {
             });
         }
         let state = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
-        if self.res.facts().get(state).hardness < 0.0 {
+        // An unbreakable block counts its destroy ticks without a swing, unless a
+        // block part answers its dig: the answer replaces the whole rule, hardness
+        // included, so an answered dig there runs the normal path below.
+        let answered = if self.res.facts().get(state).hardness < 0.0 {
+            self.destroy_progress_answered(hit.pos)
+        } else {
+            None
+        };
+        if self.res.facts().get(state).hardness < 0.0 && answered.is_none() {
             // The server still counts its destroy ticks on an unbreakable block.
             let m = self.mining.as_mut().ok_or("mining")?;
             m.per_tick = 0.0;
@@ -4851,7 +4878,10 @@ impl Game<'_> {
             self.destroy_progress_event(pos, hit.face, ticks);
             return Ok(());
         }
-        let progress = self.destroy_progress(hit.pos);
+        let progress = match answered {
+            Some(progress) => progress,
+            None => self.destroy_progress(hit.pos),
+        };
         self.swing_arm();
         let m = self.mining.as_mut().ok_or("mining")?;
         m.per_tick = progress;
@@ -12419,6 +12449,12 @@ impl<'a> Game<'a> {
             tick_hit: Default::default(),
             tick_mob: None,
             hotbar_presses: horizon_client::input_queue::InputQueue::new(hand::HOTBAR_PRESSES),
+            physical_hotbar_presses: horizon_client::input_queue::HotbarQueue::new(
+                hand::PHYSICAL_HOTBAR_PRESSES,
+            ),
+            hotbar_seq: 0,
+            physical_hotbar_stamps: std::array::from_fn(|_| Default::default()),
+            mod_hotbar_click: false,
             entity_reach: 3.0,
             block_reach: 4.5,
             client_targeting: Default::default(),
