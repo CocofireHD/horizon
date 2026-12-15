@@ -1110,6 +1110,14 @@ fn optimized_container(palette: &Tag, data: &Tag) -> Tag {
     if bits <= expected {
         return paletted(palette.clone(), Some(data.clone()));
     }
+    // A width no packed 4096-cell container can carry (4096 palette
+    // entries need 12 bits) cannot come from well-formed packed data:
+    // a byte-array BlockStates expands one long per byte above, and
+    // padding to such a width would allocate ~2^(bits-1) entries
+    // (#24277). Keep the container unpadded instead.
+    if bits > 20 {
+        return paletted(palette.clone(), Some(data.clone()));
+    }
     let air = Tag::compound([("Name", string("minecraft:air"))]);
     let minimum = (1i64 << (bits - 1)) + 1;
     for _ in 0..(minimum - list.len() as i64) {
@@ -1621,3 +1629,38 @@ const CAVES_AND_CLIFFS: &[(&str, &str)] = &[
     ("minecraft:lofty_peaks", "minecraft:jagged_peaks"),
     ("minecraft:snowcapped_peaks", "minecraft:frozen_peaks"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn palette3() -> Tag {
+        Tag::List(vec![
+            Tag::compound([("Name", string("minecraft:stone"))]),
+            Tag::compound([("Name", string("minecraft:dirt"))]),
+            Tag::compound([("Name", string("minecraft:grass_block"))]),
+        ])
+    }
+
+    #[test]
+    fn optimized_container_does_not_pad_a_byte_array_into_oblivion() {
+        // #24277: a 4096-byte BlockStates derives bits=64 (one long per
+        // byte) and used to pad ~2^63 air entries. The container now
+        // falls back unpadded instead.
+        let palette = palette3();
+        let data = Tag::ByteArray(vec![0; 4096]);
+        let out = optimized_container(&palette, &data);
+        assert_eq!(out.get("palette"), Some(&palette));
+        assert_eq!(out.get("data"), Some(&data));
+    }
+
+    #[test]
+    fn optimized_container_still_pads_a_real_packed_width() {
+        // 256 longs at 4 bits over a 3-entry palette pads to the 4-bit
+        // minimum of 9 entries, as before.
+        let palette = palette3();
+        let data = Tag::LongArray(vec![0; 256]);
+        let out = optimized_container(&palette, &data);
+        assert_eq!(stream(out.get("palette")).len(), 9);
+    }
+}
