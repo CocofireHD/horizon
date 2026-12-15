@@ -176,6 +176,7 @@ pub(crate) const MOUSE_OPTIONS: &[Opt] = &[
     Opt::DiscreteScroll,
     Opt::InvertX,
     Opt::InvertY,
+    Opt::RawMouseInput,
     Opt::AllowCursorChanges,
 ];
 
@@ -250,6 +251,7 @@ impl Opt {
             Opt::WheelSensitivity => "options.mouseWheelSensitivity",
             Opt::InvertX => "options.invertMouseX",
             Opt::InvertY => "options.invertMouseY",
+            Opt::RawMouseInput => "options.rawMouseInput",
             Opt::DiscreteScroll => "options.discrete_mouse_scroll",
             Opt::AllowCursorChanges => "options.allowCursorChanges",
             Opt::Volume(_) => "soundCategory.master",
@@ -834,6 +836,7 @@ impl Opt {
             Opt::HighContrastBlockOutlines => on_off(s.file.bool("highContrastBlockOutline")),
             Opt::InvertX => on_off(s.invert_x),
             Opt::InvertY => on_off(s.invert_y),
+            Opt::RawMouseInput => on_off(s.raw_mouse_input),
             Opt::DiscreteScroll => on_off(s.discrete_scroll),
             Opt::AllowCursorChanges => on_off(s.allow_cursor_changes),
             Opt::ViewBobbing => on_off(s.view_bobbing),
@@ -1151,6 +1154,7 @@ impl Opt {
             }
             Opt::InvertX => s.invert_x = !s.invert_x,
             Opt::InvertY => s.invert_y = !s.invert_y,
+            Opt::RawMouseInput => s.raw_mouse_input = !s.raw_mouse_input,
             Opt::DiscreteScroll => s.discrete_scroll = !s.discrete_scroll,
             Opt::AllowCursorChanges => s.allow_cursor_changes = !s.allow_cursor_changes,
             Opt::ViewBobbing => s.view_bobbing = !s.view_bobbing,

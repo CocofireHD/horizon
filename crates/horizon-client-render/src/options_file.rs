@@ -191,6 +191,7 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
         b("hideLightningFlashes", false),
         b("hideSplashTexts", false),
         u("mouseSensitivity", 0.5),
+        b("rawMouseInput", true),
         u("damageTiltStrength", 1.0),
         b("highContrast", false),
         b("highContrastBlockOutline", false),

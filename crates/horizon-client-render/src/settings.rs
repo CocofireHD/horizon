@@ -157,6 +157,9 @@ pub struct Settings {
     pub simulation_distance: i32,
     /// 0..1, vanilla default 0.5.
     pub sensitivity: f32,
+    /// Vanilla's Raw Input toggle (`rawMouseInput`, default on): grabbed camera look reads
+    /// untransformed device motion when on, OS-accelerated pointer motion when off.
+    pub raw_mouse_input: bool,
     /// 0..1 (soundCategory_master).
     pub master_volume: f32,
     /// Volumes of every other sound source, indexed like SOUND_SOURCES.
@@ -279,6 +282,7 @@ impl Default for Settings {
             render_distance: 12,
             simulation_distance: 12,
             sensitivity: 0.5,
+            raw_mouse_input: true,
             master_volume: 1.0,
             volumes: [1.0; 11],
             sound_device: String::new(),
@@ -568,6 +572,7 @@ impl Settings {
             render_distance: f.int("renderDistance"),
             simulation_distance: f.int("simulationDistance"),
             sensitivity: f.double("mouseSensitivity") as f32,
+            raw_mouse_input: f.bool("rawMouseInput"),
             master_volume: volumes[0],
             volumes,
             sound_device: f.string("soundDevice"),
@@ -680,6 +685,7 @@ impl Settings {
         put_i(&mut f, "renderDistance", self.render_distance);
         put_i(&mut f, "simulationDistance", self.simulation_distance);
         put_f(&mut f, "mouseSensitivity", self.sensitivity);
+        put_b(&mut f, "rawMouseInput", self.raw_mouse_input);
         for (i, source) in SOUND_SOURCES.iter().enumerate() {
             let v = if i == 0 {
                 self.master_volume
@@ -922,6 +928,7 @@ pub enum Opt {
     DiscreteScroll,
     InvertX,
     InvertY,
+    RawMouseInput,
     AllowCursorChanges,
     Volume(usize),
     /// Setting `.1` of the native mod in row `.0` of Options > Mods, a range on a slider.
@@ -1073,6 +1080,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_mouse_input_defaults_on_and_roundtrips() {
+        assert!(Settings::default().raw_mouse_input);
+        let mut s = Settings::parse("");
+        assert!(s.raw_mouse_input);
+        s.raw_mouse_input = false;
+        let s = Settings::parse(&s.serialize());
+        assert!(!s.raw_mouse_input);
+    }
 
     #[test]
     fn better_grass_keeps_explicit_off_distinct_from_pack_default() {

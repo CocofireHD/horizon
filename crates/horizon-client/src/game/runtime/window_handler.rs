@@ -609,6 +609,77 @@ impl Game<'_> {
     }
 }
 
+/// The camera delta of a cursor move and where to warp back to (the previous position):
+/// `None` when the cursor did not move.
+fn cursor_delta(previous: (f64, f64), position: (f64, f64)) -> Option<((f64, f64), (f64, f64))> {
+    let delta = (position.0 - previous.0, position.1 - previous.1);
+    (delta.0 != 0.0 || delta.1 != 0.0).then_some((delta, previous))
+}
+
+impl Game<'_> {
+    /// `MouseHandler.onMove` with the pointer grabbed; applied once per frame. Shared by
+    /// the raw device-motion path and the non-raw cursor path (`cursor_camera`).
+    fn camera_motion(&mut self, event_loop: &ActiveEventLoop, x: f64, y: f64) {
+        if self.pad_radial_captures() {
+            return;
+        }
+        // A replay's first-person view belongs to the recording, not to the mouse.
+        if self.replay.playing() && !self.studio.flying() {
+            return;
+        }
+        if x != 0.0 || y != 0.0 {
+            self.pad_yield_input(event_loop);
+        }
+        self.note_input(
+            input_trace::InputOrigin::User,
+            input_trace::TraceKind::Motion { x, y },
+        );
+        self.mouse.on_move(0.0, 0.0, x, y, true, true);
+        self.last_input = Instant::now();
+    }
+
+    /// Non-raw grabbed look from one cursor position (`rawMouseInput` off): the delta from
+    /// the last position, then the pointer warps back there so the next move starts from
+    /// the same point. The warp's own echo event is not motion.
+    fn cursor_camera(&mut self, event_loop: &ActiveEventLoop, x: f64, y: f64) {
+        let pos = (x, y);
+        if self.cursor_warp == Some(pos) {
+            self.cursor_warp = None;
+            self.cursor_last = Some(pos);
+            return;
+        }
+        let conditions = self.pending_save.is_none()
+            && !self.loading_overlay_preview_active()
+            && !self.scripted_run()
+            && !self.unclaimed_window
+            && self.captured
+            && self.focused
+            && self.keyboard_mouse
+            && (!self.options.offscreen || self.split_window)
+            && self.screen == Screen::Playing;
+        if !conditions {
+            self.cursor_last = None;
+            self.cursor_warp = None;
+            return;
+        }
+        let Some(previous) = self.cursor_last.replace(pos) else {
+            return;
+        };
+        let Some((delta, warp_to)) = cursor_delta(previous, pos) else {
+            return;
+        };
+        self.camera_motion(event_loop, delta.0, delta.1);
+        if let Some(window) = &self.window
+            && window
+                .set_cursor_position(winit::dpi::PhysicalPosition::new(warp_to.0, warp_to.1))
+                .is_ok()
+        {
+            self.cursor_warp = Some(warp_to);
+        }
+    }
+
+}
+
 impl ApplicationHandler for Game<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -687,6 +758,14 @@ impl ApplicationHandler for Game<'_> {
         } else {
             None
         };
+        // Without raw input the grabbed camera reads OS-accelerated cursor motion instead
+        // of device deltas (the device path above is gated on the setting).
+        if !self.settings.raw_mouse_input
+            && let WindowEvent::CursorMoved { position, .. } = &event
+        {
+            let (x, y) = (position.x, position.y);
+            self.cursor_camera(event_loop, x, y);
+        }
         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
         if let Some((event, modifiers)) = key
             && !self.loading_overlay_preview_active()
@@ -743,25 +822,10 @@ impl ApplicationHandler for Game<'_> {
             && self.keyboard_mouse
             && (!self.options.offscreen || self.split_window)
             && self.screen == Screen::Playing
+            && self.settings.raw_mouse_input
             && let DeviceEvent::MouseMotion { delta: (x, y) } = event
         {
-            if self.pad_radial_captures() {
-                return;
-            }
-            // A replay's first-person view belongs to the recording, not to the mouse.
-            if self.replay.playing() && !self.studio.flying() {
-                return;
-            }
-            if x != 0.0 || y != 0.0 {
-                self.pad_yield_input(event_loop);
-            }
-            // MouseHandler.onMove with the pointer grabbed; applied once per frame.
-            self.note_input(
-                input_trace::InputOrigin::User,
-                input_trace::TraceKind::Motion { x, y },
-            );
-            self.mouse.on_move(0.0, 0.0, x, y, true, true);
-            self.last_input = Instant::now();
+            self.camera_motion(event_loop, x, y);
         }
     }
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -1125,6 +1189,15 @@ mod tests {
             WindowEvent::ModifiersChanged(Modifiers::from(ModifiersState::empty())),
             WindowEvent::Ime(Ime::Commit("a".into())),
         ]
+    }
+
+    #[test]
+    fn cursor_deltas_are_the_move_and_the_warp_back_point() {
+        assert_eq!(
+            cursor_delta((10.0, 20.0), (13.0, 18.0)),
+            Some(((3.0, -2.0), (10.0, 20.0)))
+        );
+        assert_eq!(cursor_delta((10.0, 20.0), (10.0, 20.0)), None);
     }
 
     #[test]

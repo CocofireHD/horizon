@@ -1222,6 +1222,12 @@ struct Game<'a> {
     video_modes: horizon_client::window::VideoModeList,
     /// MouseHandler's accumulated look and wheel state.
     mouse: MouseLook,
+    /// Last cursor position for non-raw camera look: the OS-accelerated pointer path
+    /// when `rawMouseInput` is off (see `cursor_camera`).
+    cursor_last: Option<(f64, f64)>,
+    /// Cursor position the last non-raw recentering warp sent the pointer to: its echo
+    /// event is not motion.
+    cursor_warp: Option<(f64, f64)>,
     /// An agent moved the mouse (`mouse-move`) since the pointer was last
     /// grabbed or released: its motion turns the view like a grabbed pointer.
     agent_pointer: bool,
@@ -11490,6 +11496,8 @@ impl<'a> Game<'a> {
             fullscreen: horizon_client::window::FullscreenState::new(false),
             video_modes: Default::default(),
             mouse: MouseLook::default(),
+            cursor_last: None,
+            cursor_warp: None,
             agent_pointer: false,
             smooth_camera: false,
             toggles: Default::default(),
