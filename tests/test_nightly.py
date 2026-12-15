@@ -1092,7 +1092,6 @@ class PrebuiltGameSecretsTests(unittest.TestCase):
         self.assertNotIn("secrets", jobs["build"])
 
 
-@unittest.skipUnless(POSIX_BASH, "needs a bash that is not WSL's")
 class PrebuiltGameBaseTests(unittest.TestCase):
     """prebuilt-game.yml's commit gets the Nightly's base rule (nightly.py base): on main, or in a dry run with
     `off_main` only, a commit a dry-run/* branch holds. Runs the source job's own `rule` and `source` steps, in order
@@ -1152,11 +1151,11 @@ class PrebuiltGameBaseTests(unittest.TestCase):
                    **{key: values[key] for key in step["env"]}}
             # The steps call nested `bash tools/ci/...` and `python3` as a runner resolves them; on
             # Windows both names can be stubs (WSL, the Store), so the harness bash's folder and a
-            # folder holding a python3 copy of this interpreter go first on PATH.
+            # folder holding a python3 copy of the base interpreter (not a venv redirector) go first.
             harness = folder / "harness-bin"
             harness.mkdir(exist_ok=True)
             if os.name == "nt":
-                shutil.copy(sys.executable, harness / "python3.exe")
+                shutil.copy(getattr(sys, "base_executable", sys.executable), harness / "python3.exe")
             env["PATH"] = os.pathsep.join([str(harness), str(Path(BASH).parent), env["PATH"]])
             done = subprocess.run([BASH, "-c", step["run"]], cwd=folder / step["working-directory"],
                                   env=env, capture_output=True, text=True)
@@ -1165,6 +1164,7 @@ class PrebuiltGameBaseTests(unittest.TestCase):
                 break
         return done.returncode, text, [line for line in output.read_text().splitlines() if line]
 
+    @unittest.skipUnless(POSIX_BASH, "needs a bash that is not WSL's")
     def test_the_source_job_takes_main_or_a_dry_run_branch_marked_off_main(self):
         with tempfile.TemporaryDirectory() as temp:
             folder, shas = self.workspace(Path(temp))
@@ -1179,6 +1179,7 @@ class PrebuiltGameBaseTests(unittest.TestCase):
             self.assertEqual(code, 0, text)
             self.assertEqual(outputs, [f"commit={shas['main']}", "publish=true"])
 
+    @unittest.skipUnless(POSIX_BASH, "needs a bash that is not WSL's")
     def test_the_source_job_refuses_everything_else_before_it_writes_an_output(self):
         with tempfile.TemporaryDirectory() as temp:
             folder, shas = self.workspace(Path(temp))
@@ -1209,6 +1210,7 @@ class PrebuiltGameBaseTests(unittest.TestCase):
                         self.assertRegex(text, why)
                     self.assertEqual(outputs, [])
 
+    @unittest.skipUnless(POSIX_BASH, "needs a bash that is not WSL's")
     def test_a_candidate_that_brings_its_own_judge_and_symlinks_is_judged_by_mains(self):
         with tempfile.TemporaryDirectory() as temp:
             folder, shas = self.workspace(Path(temp))
