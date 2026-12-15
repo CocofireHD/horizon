@@ -923,7 +923,11 @@ impl Links {
                         || url.is_empty()
                         || crate::browser::details::https(url).is_some()
                     {
-                        *slot = url.to_string();
+                        *slot = if key == "official_server" {
+                            url.to_string()
+                        } else {
+                            migrated_link(url)
+                        };
                     }
                 }
             }
@@ -941,6 +945,18 @@ impl Links {
             }
         }
         links
+    }
+}
+
+/// Moves a link off the pre-GitHub host: the signed list still carries the old
+/// `gitlab.com/horizon-rust/horizon/-/blob/...` docs address, and until it is
+/// republished every launcher reading it would open GitLab. Other projects'
+/// GitLab addresses are untouched.
+fn migrated_link(url: &str) -> String {
+    const STALE: &str = "https://gitlab.com/horizon-rust/horizon/-/";
+    match url.strip_prefix(STALE) {
+        Some(rest) => format!("https://github.com/horizon-rust/horizon/{rest}"),
+        None => url.to_string(),
     }
 }
 
@@ -8240,6 +8256,19 @@ pub fn {f}("
                 docs: String::new(),
                 ..defaults.clone()
             }
+        );
+        // The signed list still carries the pre-GitHub docs address; it moves to the
+        // GitHub spelling (any other project's GitLab address is untouched).
+        assert_eq!(
+            Links::parse(r#"{"docs":"https://gitlab.com/horizon-rust/horizon/-/blob/main/docs/modding/src/introduction.md"}"#).docs,
+            "https://github.com/horizon-rust/horizon/blob/main/docs/modding/src/introduction.md"
+        );
+        assert_eq!(
+            Links::parse(
+                r#"{"docs":"https://gitlab.com/someone-else/project/-/blob/main/README.md"}"#
+            )
+            .docs,
+            "https://gitlab.com/someone-else/project/-/blob/main/README.md"
         );
         // The file on main says the same thing as the defaults.
         assert_eq!(Links::parse(include_str!("../links.json")), defaults);
