@@ -1745,14 +1745,35 @@ fn canonical_other_component(id: &str, tag: &Tag) -> Tag {
             }
         }
         "minecraft:attribute_modifiers" => {
-            if let Tag::Compound(fields) = &mut value
-                && let Some(Tag::List(modifiers)) = fields.get_mut(&JavaString::from("modifiers"))
-            {
+            // Both the compound form and the retained bare-list form: the
+            // amount encodes as a double, the default slot is elided.
+            let modifiers = match &mut value {
+                Tag::Compound(fields) => fields.get_mut(&JavaString::from("modifiers")),
+                list @ Tag::List(_) => Some(list),
+                _ => None,
+            };
+            if let Some(Tag::List(modifiers)) = modifiers {
                 for modifier in modifiers.iter_mut() {
                     if let Some(v) = modifier.get_mut("amount") {
                         coerce_tag_double(v);
                     }
+                    if let Some(Tag::String(slot)) = modifier.get("slot")
+                        && slot.to_string_lossy() == "any"
+                        && let Tag::Compound(entry) = modifier
+                    {
+                        entry.remove(&JavaString::from("slot"));
+                    }
                 }
+            }
+        }
+        // Codec defaults are elided on encode: an empty `death_effects`
+        // list and an attribute modifier's default `slot:"any"` (both
+        // below, in their arms).
+        "minecraft:death_protection" => {
+            if let Tag::Compound(fields) = &mut value
+                && matches!(fields.get(&JavaString::from("death_effects")), Some(Tag::List(effects)) if effects.is_empty())
+            {
+                fields.remove(&JavaString::from("death_effects"));
             }
         }
         _ => {}
@@ -1963,6 +1984,12 @@ fn normalize_saved_stack(stack: &mut ItemStack) {
     for (key, value) in &mut data.other {
         match key.as_str() {
             "minecraft:map_decorations" => *value = canonical_other_component(key, value),
+            // The save elides these codec defaults; comparison must see the
+            // same forms or a reloaded stack would not match the saved one.
+            "minecraft:death_protection" | "minecraft:attribute_modifiers" => {
+                *value = canonical_other_component(key, value);
+                crate::item_nbt::canonicalize_component_for_comparison(key, value);
+            }
             "minecraft:lodestone_tracker" => canonical_lodestone_tracker(value),
             _ => crate::item_nbt::canonicalize_component_for_comparison(key, value),
         }
