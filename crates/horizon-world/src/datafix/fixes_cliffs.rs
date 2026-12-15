@@ -1115,7 +1115,7 @@ fn optimized_container(palette: &Tag, data: &Tag) -> Tag {
     // a byte-array BlockStates expands one long per byte above, and
     // padding to such a width would allocate ~2^(bits-1) entries
     // (#24277). Keep the container unpadded instead.
-    if bits > 20 {
+    if bits > 12 {
         return paletted(palette.clone(), Some(data.clone()));
     }
     let air = Tag::compound([("Name", string("minecraft:air"))]);
@@ -1652,6 +1652,13 @@ mod tests {
         let out = optimized_container(&palette, &data);
         assert_eq!(out.get("palette"), Some(&palette));
         assert_eq!(out.get("data"), Some(&data));
+        // A truncated 1280-byte array derives bits=20: still far beyond
+        // any width a 4096-cell palette can need, so it falls back too
+        // instead of padding to 524,289 entries.
+        let truncated = Tag::ByteArray(vec![0; 1280]);
+        let out = optimized_container(&palette, &truncated);
+        assert_eq!(out.get("palette"), Some(&palette));
+        assert_eq!(out.get("data"), Some(&truncated));
     }
 
     #[test]
