@@ -5768,10 +5768,6 @@ mod brute_home_tests {
         );
     }
 
-    /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
-    /// the home it walks back to. `PiglinAi.wasHurtBy` erases
-    /// CELEBRATE_LOCATION, which is the same field for a piglin.
-
     /// `InteractWith.of(PIGLIN, 8, ..., 0.6, 2)` and its `PIGLIN_BRUTE` twin:
     /// a brute walks to the nearest visible piglin or brute within 8 blocks
     /// at 0.6, and goes to neither one already within 2 nor one past 8.
@@ -5919,7 +5915,6 @@ mod brute_home_tests {
     /// `PiglinBruteAi.wasHurtBy` erases nothing: a hit does not cost the brute
     /// the home it walks back to. `PiglinAi.wasHurtBy` erases
     /// CELEBRATE_LOCATION, which is the same field for a piglin.
-
     #[test]
     #[ignore = "daily"]
     fn a_hit_leaves_the_brutes_home_alone() {
