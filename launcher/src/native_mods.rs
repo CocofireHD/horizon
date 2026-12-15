@@ -2484,9 +2484,20 @@ fn pipeline(
             if let Some(home) = options.worlds {
                 guard_worlds(home, &left, &unusable, &shown, options.back_up, progress)?;
             }
+            // Several mods that don't fit read as one refusal, not one
+            // paragraph per mod (#24312); mixed verdicts keep theirs.
+            let error = if unusable.len() > 1
+                && unusable
+                    .iter()
+                    .all(|(_, verdict)| matches!(verdict, fit::Verdict::DoesNotFit { .. }))
+            {
+                fit::refusal_grouped(&unusable, &shown)
+            } else {
+                texts.join("\n\n")
+            };
             return Err(Failed::Mods {
                 left,
-                error: texts.join("\n\n"),
+                error,
                 compiling: false,
             });
         }

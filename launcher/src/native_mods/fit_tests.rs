@@ -313,6 +313,43 @@ fn every_message_names_the_mod_the_builds_and_the_worlds() {
     assert!(worlds_at_stake("Greeter", build, &["Home".into()]).contains("One of your worlds"));
 }
 
+/// #24312: several mods that don't fit read as one grouped refusal, not
+/// one paragraph per mod.
+#[test]
+fn several_unfit_mods_get_one_grouped_refusal() {
+    let mods: Vec<(String, Verdict)> = ["Earshot", "Greeter"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_string(),
+                Verdict::DoesNotFit {
+                    made_for: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                    age: Age::Older,
+                    misfits: vec![Misfit {
+                        id: "hook:player_logged_in".into(),
+                        change: Change::Changed,
+                    }],
+                },
+            )
+        })
+        .collect();
+    let said = refusal_grouped(&mods, "the Dec 13 update");
+    assert!(
+        said.starts_with("2 mods aren't compatible with the Dec 13 update."),
+        "{said}"
+    );
+    assert!(
+        said.contains("Earshot (another Horizon version) and Greeter (another Horizon version) haven't been updated"),
+        "{said}"
+    );
+    assert!(said.contains("Details are in the build log."), "{said}");
+    assert!(
+        said.contains("built without them; they stay installed"),
+        "{said}"
+    );
+    assert_eq!(said.matches("aren't compatible").count(), 1, "{said}");
+}
+
 #[test]
 fn mods_made_for_a_newer_build_tell_the_player_to_update_the_instance() {
     let build = "the Nov 13 update";

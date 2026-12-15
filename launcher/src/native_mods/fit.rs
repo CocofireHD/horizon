@@ -596,6 +596,30 @@ pub fn refusal(name: &str, verdict: &Verdict, build: &str) -> String {
     )
 }
 
+/// [`refusal`] for several mods that don't fit: one headline and one way on
+/// for the group instead of a paragraph per mod (#24312). Every verdict
+/// must be [`Verdict::DoesNotFit`]; the caller checks.
+pub fn refusal_grouped(mods: &[(String, Verdict)], build: &str) -> String {
+    let named = list(mods.iter().map(|(name, verdict)| match verdict {
+        Verdict::DoesNotFit { made_for, .. } => {
+            format!("{name} ({})", sdk_cache::known_name(made_for))
+        }
+        _ => name.clone(),
+    }));
+    format!(
+        "{}\n{}\n{}",
+        trf(
+            "{count} mods aren't compatible with {build}.",
+            &[("count", &mods.len().to_string()), ("build", build)],
+        ),
+        trf(
+            "{mods} haven't been updated for this version. Details are in the build log.",
+            &[("mods", &named)],
+        ),
+        tr("The game will be built without them; they stay installed. Ask their authors for an update made for this game."),
+    )
+}
+
 /// The message after a mod judged to fit didn't compile.
 pub fn did_not_build(name: &str) -> String {
     trf(
