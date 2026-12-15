@@ -748,6 +748,7 @@ mod long_jump_save_tests {
     fn a_goat_registers_no_random_look_around() {
         let mut m = goat();
         crate::mobs::ai::register(&mut m);
+        assert!(m.ai.goals.has("LookAtPlayer"));
         assert!(!m.ai.goals.has("RandomLookAround"));
     }
 
