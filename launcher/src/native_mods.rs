@@ -2188,22 +2188,22 @@ fn guard_worlds(
                 (mods.len() > 1).then_some((world, mods))
             })
             .collect();
-        let covered: Vec<&str> = grouped
+        // A mod in a grouped world is still warned about for its other
+        // worlds: suppression is per world, not per mod.
+        let grouped_worlds: Vec<&str> = grouped
             .iter()
-            .flat_map(|(_, mods)| mods.iter().map(String::as_str))
+            .map(|(world, _)| world.name.as_str())
             .collect();
         let mut paragraphs: Vec<String> = grouped
             .iter()
             .map(|(world, mods)| fit::worlds_at_stake_grouped(mods, build, &world.name))
             .collect();
         paragraphs.extend(left.iter().filter_map(|l| {
-            if covered.contains(&l.id.as_str()) {
-                return None;
-            }
             let worlds: Vec<String> = at_stake
                 .iter()
                 .filter(|(_, mods)| mods.contains(&l.id))
                 .map(|(world, _)| world.name.clone())
+                .filter(|name| !grouped_worlds.contains(&name.as_str()))
                 .collect();
             (!worlds.is_empty()).then(|| match l.why {
                 isolate::Why::DidNotBuild => fit::worlds_at_stake_unbuilt(&l.id, build, &worlds),
@@ -4242,6 +4242,32 @@ mod tests {
         )
         .unwrap();
         fs::write(world.join("level.dat"), bytes).unwrap();
+        // A second world holding only greeter: its warning must survive
+        // greeter's Home paragraph being grouped with other's.
+        let solo = home.join("saves").join("Solo");
+        fs::create_dir_all(&solo).unwrap();
+        let solo_level = Tag::compound([
+            (
+                "Data",
+                Tag::compound([("LevelName", Tag::String("Solo".into()))]),
+            ),
+            (
+                "fml",
+                Tag::compound([("LoadingModList", Tag::List(vec![record("greeter")]))]),
+            ),
+        ]);
+        fs::write(
+            solo.join("level.dat"),
+            nbt::write_named(
+                &nbt::NamedTag {
+                    name: "".into(),
+                    tag: solo_level,
+                },
+                Limits::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let left = |id: &str, why| LeftOut {
             id: id.into(),
             version: "1.0.0".into(),
@@ -4261,7 +4287,7 @@ mod tests {
         let Err(Failed::Worlds(stake)) = stopped else {
             panic!("a world saved with the mods must stop the build");
         };
-        assert_eq!(stake.worlds, ["Home"]);
+        assert_eq!(stake.worlds, ["Solo", "Home"]);
         assert_eq!(stake.mods, ["greeter", "other"]);
         assert!(
             stake.text.contains("greeter and other don't fit"),
@@ -4274,8 +4300,11 @@ mod tests {
             "{}",
             stake.text
         );
+        // Greeter's Solo world keeps its own warning even though greeter
+        // is covered by Home's grouped paragraph.
+        assert!(stake.text.contains("Solo"), "{}", stake.text);
         assert!(
-            !stake.text.contains("Opening it without greeter"),
+            stake.text.contains("Opening it without greeter"),
             "{}",
             stake.text
         );
