@@ -1,7 +1,9 @@
 //! World-owned POI identities and compiled custom block-state membership.
 use super::{PoiType, saved_poi};
 use crate::chunk::BlockState;
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// A POI identity scoped to one prepared snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,11 +38,77 @@ impl PoiIdentity {
 }
 
 /// Custom membership is resolved before publication, never on a villager tick.
+/// A custom state packed for retention: its name and property strings are interned in the
+/// snapshot's pool (one allocation per distinct string however many states use it), and
+/// the pairs sit in one boxed slice instead of a B-tree node's per-property allocations.
+/// Ordered exactly as the `BlockState` it came from (`BlockProperties` compares pair by
+/// pair as strings), so the sorted `states` vec answers lookups identically.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PackedState {
+    name: Rc<str>,
+    properties: Rc<[(Rc<str>, Rc<str>)]>,
+}
+
+impl PackedState {
+    fn from_block(state: &BlockState, pool: &mut HashMap<String, Rc<str>>) -> Self {
+        fn intern(pool: &mut HashMap<String, Rc<str>>, text: &str) -> Rc<str> {
+            match pool.get(text) {
+                Some(shared) => Rc::clone(shared),
+                None => {
+                    let shared: Rc<str> = Rc::from(text);
+                    pool.insert(text.to_owned(), Rc::clone(&shared));
+                    shared
+                }
+            }
+        }
+        Self {
+            name: intern(pool, &state.name),
+            properties: state
+                .properties
+                .iter()
+                .map(|(key, value)| (intern(pool, key), intern(pool, value)))
+                .collect(),
+        }
+    }
+
+    /// This packed state against a queried one, in `BlockState` order.
+    fn cmp_block(&self, state: &BlockState) -> Ordering {
+        match self.name.as_ref().cmp(state.name.as_str()) {
+            Ordering::Equal => {}
+            other => return other,
+        }
+        let mut theirs = state.properties.iter();
+        for (key, value) in self.properties.iter() {
+            match theirs.next() {
+                Some((other_key, other_value)) => {
+                    match key
+                        .as_ref()
+                        .cmp(other_key.as_str())
+                        .then_with(|| value.as_ref().cmp(other_value.as_str()))
+                    {
+                        Ordering::Equal => {}
+                        other => return other,
+                    }
+                }
+                None => return Ordering::Greater,
+            }
+        }
+        if theirs.next().is_some() {
+            Ordering::Less
+        } else {
+            Ordering::Equal
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct PoiSnapshot {
-    names: Vec<String>,
-    by_name: HashMap<String, u32>,
-    states: BTreeMap<BlockState, PoiIdentity>,
+    names: Vec<Rc<str>>,
+    by_name: HashMap<Rc<str>, u32>,
+    /// Every distinct string the packed states use, once (see `PackedState`).
+    pool: HashMap<String, Rc<str>>,
+    /// (state, identity) sorted by state, as the BTreeMap this replaces ordered them.
+    states: Vec<(PackedState, PoiIdentity)>,
 }
 impl PoiSnapshot {
     /// Compile all custom types in canonical order before assigning their slots.
@@ -60,14 +128,17 @@ impl PoiSnapshot {
     pub fn name(&self, poi: PoiIdentity) -> Option<&str> {
         match poi {
             PoiIdentity::Vanilla(p) => Some(p.id()),
-            PoiIdentity::Custom(i) => self.names.get(i as usize).map(String::as_str),
+            PoiIdentity::Custom(i) => self.names.get(i as usize).map(Rc::as_ref),
         }
     }
     pub fn custom(&self, state: &BlockState) -> Option<PoiIdentity> {
         if self.states.is_empty() {
             None
         } else {
-            self.states.get(state).copied()
+            self.states
+                .binary_search_by(|(packed, _)| packed.cmp_block(state))
+                .ok()
+                .map(|i| self.states[i].1)
         }
     }
     pub fn classify(&self, state: &BlockState) -> Option<PoiIdentity> {
@@ -87,8 +158,9 @@ impl PoiSnapshot {
             *index
         } else {
             let index = u32::try_from(self.names.len()).map_err(|_| "POI slots exhausted")?;
-            self.names.push(name.into());
-            self.by_name.insert(name.into(), index);
+            let shared: Rc<str> = Rc::from(name);
+            self.names.push(Rc::clone(&shared));
+            self.by_name.insert(shared, index);
             index
         };
         let identity = PoiIdentity::Custom(index);
@@ -102,7 +174,14 @@ impl PoiSnapshot {
                     self.name(old).unwrap_or("unknown POI")
                 ));
             }
-            self.states.insert(state, identity);
+            let packed = PackedState::from_block(&state, &mut self.pool);
+            match self
+                .states
+                .binary_search_by(|(existing, _)| existing.cmp(&packed))
+            {
+                Ok(i) => self.states[i].1 = identity,
+                Err(i) => self.states.insert(i, (packed, identity)),
+            }
         }
         Ok(())
     }
