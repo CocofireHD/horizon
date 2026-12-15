@@ -182,7 +182,10 @@ impl Game<'_> {
                     {
                         add(Slot::Block(*p, i));
                     }
-                    if i >= 9 && matches_name(name, &format!("inventory.{}", i - 9)) {
+                    if i >= 9
+                        && i < 36
+                        && matches_name(name, &format!("inventory.{}", i - 9))
+                    {
                         add(Slot::Block(*p, i));
                     }
                 }

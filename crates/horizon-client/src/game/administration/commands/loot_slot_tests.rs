@@ -481,5 +481,22 @@ fn block_container_takes_hotbar_and_inventory_slot_names() {
             game.slot_get(&Slot::Block([4, 200, 4], 1)).map(|s| s.item.to_string()),
             Some("minecraft:porkchop".into())
         );
+        // A counted `hotbar.8` continues by slot id into id 9, clearing the
+        // stone there (the pig table yields one stack).
+        assert!(game.run_command(
+            "item replace block 4 200 4 container.9 with minecraft:stone"
+        ));
+        assert!(game.run_command(
+            "loot replace block 4 200 4 hotbar.8 2 loot minecraft:entities/pig"
+        ));
+        assert_eq!(
+            game.slot_get(&Slot::Block([4, 200, 4], 8)).map(|s| s.item.to_string()),
+            Some("minecraft:porkchop".into())
+        );
+        assert_ne!(
+            game.slot_get(&Slot::Block([4, 200, 4], 9))
+                .map(|s| s.item.to_string()),
+            Some("minecraft:stone".into())
+        );
     });
 }
