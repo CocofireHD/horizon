@@ -167,6 +167,7 @@ fn finder_bench_scene(hazards: bool) {
 /// A polar bear (1.4 wide, 0.6 step) climbs one block onto sand topped with
 /// a snow layer, then down the other side (#22120).
 #[test]
+#[ignore = "daily"]
 fn finder_climbs_snow_topped_sand() {
     let ran = crate::mobs::world::with_built_test_world(
         &[],
@@ -194,11 +195,21 @@ fn finder_climbs_snow_topped_sand() {
             let bear = test_path_mob(Vec3::new(0.5, 65.0, 0.5), 1.4, 1.4);
             let path = Finder::new(w, &bear, Evaluator::Walk).find(&[[4, 65, 0]], 48.0, 0, 800);
             let path = path.expect("bear finds a path over the snow-topped sand");
-            assert!(path.reached, "path reaches the far side: {:?}", path.nodes.iter().map(|n| (n.x, n.y, n.z)).collect::<Vec<_>>());
+            assert!(
+                path.reached,
+                "path reaches the far side: {:?}",
+                path.nodes
+                    .iter()
+                    .map(|n| (n.x, n.y, n.z))
+                    .collect::<Vec<_>>()
+            );
             assert!(
                 path.nodes.iter().any(|n| n.x == 2 && n.y == 66 && n.z == 0),
                 "path stands on the snow layer: {:?}",
-                path.nodes.iter().map(|n| (n.x, n.y, n.z)).collect::<Vec<_>>()
+                path.nodes
+                    .iter()
+                    .map(|n| (n.x, n.y, n.z))
+                    .collect::<Vec<_>>()
             );
         },
     );
