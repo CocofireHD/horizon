@@ -7,11 +7,9 @@ use super::api_values::TryIntoApi;
 use super::{Dim, Game, entity_culling::EntityCullDecision};
 use crate::game::crossbow::DEFAULT_CROSSBOW_CHARGE_TICKS;
 use horizon_assets::item_model::{
-    Components, DisplayContext, FluidAppearance, GlobalPos, ItemEnv, LevelState, OwnerState,
-    StackView,
+    Components, ComponentsView, DisplayContext, FluidAppearance, GlobalPos, ItemEnv, LevelState,
+    OwnerState, StackView,
 };
-#[cfg(test)]
-use horizon_assets::item_model::ComponentsView;
 use horizon_client::gfx::native_entity::EntityKind;
 use horizon_client::{
     block_entity_render::{diffuse_lights, vertex_light},
@@ -393,9 +391,7 @@ pub(super) fn owner_at(position: [f64; 3], yaw: f32, entity_type: &str) -> Owner
 }
 /// `UseDuration` of a stack (`Item.getUseDuration`): 72000 for drawn items
 /// and for `blocks_attacks` items (shields), the consume time for food.
-/// Test-only: production durations come from `Game::use_duration`, which knows
-/// the item (and its template), not just the components or the model name.
-#[cfg(test)]
+#[allow(dead_code)]
 fn use_duration(components: ComponentsView<'_>) -> i32 {
     if let Some(c) = components.get("minecraft:consumable") {
         let seconds = c["consume_seconds"].as_f64().unwrap_or(1.6);
