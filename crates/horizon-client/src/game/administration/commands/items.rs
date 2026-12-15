@@ -617,6 +617,7 @@ impl Game<'_> {
                     return false;
                 };
                 self.pot_store(key, &mut tag, stack);
+                self.container_changed(key);
                 return true;
             }
         }
