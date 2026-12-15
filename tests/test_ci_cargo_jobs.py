@@ -29,8 +29,25 @@ class CargoJobsTests(unittest.TestCase):
                 self.assertEqual(cargo_jobs.jobs(*args), expected)
 
     def test_limits_read_the_runner_cgroup(self):
-        machine_cpus = cargo_jobs.machine_cpus()
-        machine_memory = cargo_jobs.machine_memory()
+        # The host expectations are computed here, not by the helpers under test: a helper
+        # returning 0 or a wrong count must fail these cases, not move the goalposts with it.
+        affinity = getattr(os, "sched_getaffinity", None)
+        machine_cpus = len(affinity(0)) if affinity is not None else os.cpu_count() or 1
+        sysconf = getattr(os, "sysconf", None)
+        if sysconf is not None:
+            machine_memory = sysconf("SC_PHYS_PAGES") * sysconf("SC_PAGE_SIZE")
+        else:
+            import ctypes
+
+            class Status(ctypes.Structure):  # MEMORYSTATUSEX, read independently of cargo_jobs
+                _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32)] + [
+                    (name, ctypes.c_uint64) for name in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile",
+                                                         "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual",
+                                                         "ullAvailExtendedVirtual")]
+
+            status = Status(dwLength=ctypes.sizeof(Status))
+            machine_memory = status.ullTotalPhys if ctypes.windll.kernel32.GlobalMemoryStatusEx(
+                ctypes.byref(status)) else 0
         small = min(machine_memory, 16 * GIB)
         cases = [
             # (files under the cgroup root, expected (cpus, memory))
@@ -64,6 +81,15 @@ class CargoJobsTests(unittest.TestCase):
             self.assertGreater(memory, 0)
         else:
             self.assertEqual(memory, 0)
+        # limits() treats a 0 machine_memory as unknown: a numeric cgroup limit then stands
+        # alone; a known host total still caps it.
+        with tempfile.TemporaryDirectory() as directory:
+            cgroup = Path(directory)
+            (cgroup / "memory.max").write_text(f"{8 * GIB}\n")
+            with mock.patch.object(cargo_jobs, "machine_memory", return_value=0):
+                self.assertEqual(cargo_jobs.limits(cgroup)[1], 8 * GIB)
+            with mock.patch.object(cargo_jobs, "machine_memory", return_value=4 * GIB):
+                self.assertEqual(cargo_jobs.limits(cgroup)[1], 4 * GIB)
 
     def test_cap_bounds_every_cargo_run_and_test_harness_of_the_job(self):
         with tempfile.TemporaryDirectory() as directory:

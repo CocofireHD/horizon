@@ -69,8 +69,9 @@ def limits(cgroup: Path) -> tuple[int, int]:
     total = machine_memory()
     memory = read(cgroup / "memory.max") or read(cgroup / "memory/memory.limit_in_bytes")
     # cgroup v1 writes "no limit" as a huge number; neither layout can grant more than the machine has.
+    # A total of 0 means the host could not say (machine_memory), so the cgroup limit stands alone.
     if memory is not None and memory != "max":
-        total = min(total, int(memory))
+        total = int(memory) if total == 0 else min(total, int(memory))
     return cpus, total
 
 
