@@ -470,3 +470,27 @@ fn decorated_pot_is_a_one_slot_container_for_commands() {
         );
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn item_replace_into_a_stands_armor_star_reaches_the_head() {
+    with_game(|game| {
+        assert!(game.run_command(
+            r#"summon minecraft:armor_stand 8.5 200 8.5 {Tags:["stand_armor_star"],NoGravity:1b}"#
+        ));
+        assert!(game.run_command(
+            "item replace entity @e[type=minecraft:armor_stand,limit=1] armor.* with minecraft:stone_brick_wall[glider={}] 1"
+        ));
+        let stand = game
+            .armor_stands
+            .first()
+            .expect("the summoned stand");
+        assert_eq!(
+            stand
+                .equipment
+                .get(horizon_items::equipment::HEAD)
+                .map(|s| s.item.to_string()),
+            Some("minecraft:stone_brick_wall".into())
+        );
+    });
+}
