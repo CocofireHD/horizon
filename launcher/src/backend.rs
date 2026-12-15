@@ -1802,6 +1802,27 @@ pub(crate) fn copy_dir_except(from: &Path, to: &Path, skip: Option<&Path>) -> st
     Ok(())
 }
 
+/// Stale `.partial` copies an interrupted pass left in `dir` (a launcher
+/// closed mid-copy): removed before this pass copies beside them, so they
+/// neither accumulate nor get mistaken for prepared resources. `keep` is
+/// this pass's own partial, never touched.
+fn clear_stale_partials(dir: &Path, prefix: &str, keep: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path != keep
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix))
+        {
+            let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+        }
+    }
+}
+
 /// After an install: when `tag` is not prepared but another installed version made the same
 /// resources, copies them (not hard links: preparing again rewrites files in place, which would
 /// change both). The player then needs neither their Minecraft folder nor a new preparation to
@@ -1835,6 +1856,11 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let partial = to.with_file_name(format!(".{version}.partial-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&partial);
+        // Partials from passes a closed launcher never finished come out
+        // before this one copies (#24785).
+        if let Some(parent) = partial.parent() {
+            clear_stale_partials(parent, &format!(".{version}.partial-"), &partial);
+        }
         // Without the data file: it names its own root, so the copy could not use it.
         let data_file = from.join(prepared_files::FILE_NAME);
         let copied = copy_dir_except(&from, &partial, Some(&data_file)).and_then(|_| {
@@ -2004,6 +2030,7 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         };
         // Copied beside it and renamed: an interrupted copy never looks complete.
         let partial = to.join(format!(".{name}.partial-{}", std::process::id()));
+        clear_stale_partials(&to, &format!(".{name}.partial-"), &partial);
         let copied = fs::copy(&from, &partial).and_then(|_| fs::rename(&partial, to.join(name)));
         if copied.is_err() {
             let _ = fs::remove_file(&partial);
@@ -5189,6 +5216,30 @@ mod tests {
             expected += fs::metadata(&dir).unwrap().len();
         }
         assert_eq!(disk_use_in(&dir), expected);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #24785: stale partials from interrupted passes are cleared beside
+    /// the copy that replaces them; this pass's own partial, unrelated
+    /// files and lookalikes under other prefixes stay.
+    #[test]
+    fn stale_partials_are_cleared_beside_their_replacement() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-stale-partials-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".26.3.partial-111-0")).unwrap();
+        fs::write(dir.join(".26.3.partial-111-0/data.bin"), b"x").unwrap();
+        fs::write(dir.join(".26.3.partial-222-0"), b"y").unwrap();
+        fs::create_dir_all(dir.join(".26.3.partial-333-0")).unwrap();
+        fs::write(dir.join("keep.txt"), b"z").unwrap();
+        fs::create_dir_all(dir.join(".other.partial-111")).unwrap();
+        let keep = dir.join(".26.3.partial-333-0");
+        clear_stale_partials(&dir, ".26.3.partial-", &keep);
+        assert!(!dir.join(".26.3.partial-111-0").exists());
+        assert!(!dir.join(".26.3.partial-222-0").exists());
+        assert!(keep.is_dir());
+        assert!(dir.join("keep.txt").is_file());
+        assert!(dir.join(".other.partial-111").is_dir());
         fs::remove_dir_all(&dir).unwrap();
     }
 
