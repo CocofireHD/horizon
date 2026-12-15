@@ -1101,6 +1101,25 @@ mod tests {
                 !goal.can_use(&mut m, &mut cx),
                 "the look target is a random point, not the player"
             );
+            // The look at the player has expired (cooldown 0) though its
+            // stale coordinates still name the player's eye: no walk starts.
+            let mut m = armadillo();
+            m.position = Vec3::new(0.5, 0.0, 0.5);
+            m.ai.look.wanted = [5.5, 1.62, 0.5];
+            m.ai.look.cooldown = 0;
+            let mut cx = Cx {
+                w: &w,
+                level: &mut test_level.level(),
+                events: &mut events,
+            };
+            let mut goal = WalkToLookTarget {
+                speed: 1.0,
+                target_block: None,
+            };
+            assert!(
+                !goal.can_use(&mut m, &mut cx),
+                "the look at the player has expired"
+            );
             // Within 3 already, or past the look range: no walk starts.
             for player_x in [2.5, 3.6, 20.5] {
                 let w = scenario(player_x);
