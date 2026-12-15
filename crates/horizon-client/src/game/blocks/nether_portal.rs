@@ -3430,6 +3430,7 @@ mod tests {
             let id = pearl.id;
             assert!(game.lone_traveller_box(id).is_some());
         });
+    }
 }
 
 #[cfg(test)]
