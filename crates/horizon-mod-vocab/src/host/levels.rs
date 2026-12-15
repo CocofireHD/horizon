@@ -207,10 +207,24 @@ pub trait LevelsBackend {
     fn level_logical_height(&self, level: LevelRef) -> Option<i32>;
     /// Side: server.
     /// The level's world border as [min_x, min_z, max_x, max_z], using the
-    /// previous size while it moves. Horizon currently shares one border
-    /// across its dimensions. None for a stale handle or a closed level.
+    /// previous size while it moves. Each level keeps its own border. None for a
+    /// stale handle or a closed level.
     #[access(WorldOnly)]
     fn level_world_border(&self, level: LevelRef) -> Option<[f64; 4]>;
+    /// Side: server.
+    /// `getDamagePerBlock` / `getSafeZone`: how strongly the border damages players past
+    /// the safe zone, and how far outside they are safe. Reads active and parked levels, loads
+    /// no chunks, and calls no mod predicates. None for a stale handle, unopened level, or
+    /// client. Returns `(per_block, safe_zone)`.
+    #[access(WorldOnly)]
+    fn level_world_border_damage(&self, level: LevelRef) -> Option<(f64, f64)>;
+    /// Side: server.
+    /// `getWarningBlocks` / `getWarningTime`: how near the border, in blocks, and how soon a
+    /// shrinking border reaches the player, in ticks, before their screen tints red. Reads
+    /// active and parked levels, loads no chunks, and calls no mod predicates. None for a
+    /// stale handle, unopened level, or client. Returns `(distance, ticks)`.
+    #[access(WorldOnly)]
+    fn level_world_border_warning(&self, level: LevelRef) -> Option<(i32, i32)>;
     /// Side: both.
     /// The name of a dimension's key.
     #[access(Metadata)]
@@ -1270,6 +1284,26 @@ pub trait LevelsBackendMut {
     #[access(WorldOnly)]
     fn level_invalidate_capabilities(&mut self, level: LevelRef, pos: [i32; 3]) -> bool;
     /// Side: server.
+    /// Apply one brush stroke to the brushable block entity at `pos` on `face`
+    /// (`BrushableBlockEntity.brush`), crediting `player` when given (advancement trigger and
+    /// `loot_drops`) and passing `tool` (`None` is an empty hand) without wearing or requiring a
+    /// brush item. The first stroke latches `face`, unpacks any loot table, enforces the 10-tick
+    /// cooldown, advances `dusted` across thresholds (`0->0`, `1..=2->1`, `3..=5->2`, `6..=9->3`),
+    /// and on stroke 10 drops the item on the latched face, emits level event `3008`, and turns
+    /// the block into its sand or gravel. Returns `true` only on the completing stroke.
+    /// Returns `false` with nothing changed for a non-brushable block, a stale/dead/foreign-level
+    /// player, a stale or parked level, a client, an unloaded or out-of-height position, or an
+    /// open transaction.
+    #[access(WorldOnly)]
+    fn level_brush_block(
+        &mut self,
+        level: LevelRef,
+        pos: [i32; 3],
+        face: Direction,
+        player: Option<PlayerRef>,
+        tool: Option<&ItemStack>,
+    ) -> bool;
+    /// Side: server.
     /// Destroy a block in the level in place (`Level.destroyBlock`), optionally dropping
     /// resources with `tool` (None is an empty hand). With `collect`, return the dropped
     /// stacks without spawning their item entities; otherwise return an empty list after
@@ -1487,7 +1521,7 @@ pub trait LevelsBackendMut {
     fn level_request_save(&mut self, level: LevelRef) -> bool;
     /// Side: server.
     /// Moves the world border's centre (`WorldBorder.setCenter`), as `/worldborder center`
-    /// does. Horizon keeps one border for every level, so this moves it everywhere; the
+    /// does. Each level keeps its own border, so this moves it for that level; the
     /// players see it after the next sync. The centre it already has is true, with nothing
     /// heard. False for a centre that isn't finite or lies past 2.9999984E7 on x or z, a call
     /// from inside `world_border_center_changed`, a stale handle, a level the server has not
@@ -1497,7 +1531,7 @@ pub trait LevelsBackendMut {
     /// Side: server.
     /// Sets the world border's size, as `/worldborder set`: at once when `ticks` is 0
     /// (`setSize`), otherwise growing or shrinking in a straight line over `ticks` game ticks
-    /// from its size now (`lerpSizeBetween`). The one border every level shares. A still
+    /// from its size now (`lerpSizeBetween`). The handle level's own border. A still
     /// border set to the size it has at once is true, with nothing heard. False for a size
     /// outside 1 to 5.9999968E7, a negative `ticks`, a call from inside
     /// `world_border_bounds_changed`, a stale handle, a level the server has not opened or a
@@ -1701,6 +1735,22 @@ pub trait LevelsBackendMut {
         source: SoundSource,
         volume: f32,
         pitch: f32,
+    ) -> bool;
+    /// Side: server.
+    /// `level_play_sound`, leaving `except`'s player's client out, as
+    /// `ServerLevel.playSound(except, ...)` does: a fake player has no client
+    /// and leaves no one out; a stale handle queues nothing and returns
+    /// `false`.
+    #[access(WorldOnly)]
+    fn level_play_sound_except(
+        &mut self,
+        level: LevelRef,
+        sound: &str,
+        at: [f64; 3],
+        source: SoundSource,
+        volume: f32,
+        pitch: f32,
+        except: Option<PlayerRef>,
     ) -> bool;
     /// Side: server.
     /// Sends `count` particles around `at` to the players in this level

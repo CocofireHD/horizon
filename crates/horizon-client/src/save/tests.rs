@@ -1,5 +1,174 @@
 use crate::mobs::spawner::SpawnDataExt;
 
+#[test]
+fn dedicated_startup_refuses_incomplete_native_worlds_before_creation() {
+    use super::*;
+    let temp = tempfile::tempdir().unwrap();
+    let orphan = temp.path().join("orphan");
+    let incomplete = temp.path().join("incomplete");
+    let store_path = |world: &Path| dimension_dir(world, "minecraft:overworld").join(NATIVE_STORE);
+    assert!(dedicated_world_needs_creation(&orphan).unwrap());
+    fs::create_dir_all(store_path(&orphan)).unwrap();
+    fs::write(store_path(&orphan).join("commit.sec"), b"store").unwrap();
+    assert!(dedicated_world_needs_creation(&orphan).is_err());
+
+    Level::default().write_new_native(&incomplete).unwrap();
+    assert!(!dedicated_world_needs_creation(&incomplete).unwrap());
+    let store = store_path(&incomplete);
+    fs::create_dir_all(store.parent().unwrap()).unwrap();
+    fs::write(&store, b"not a directory").unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+    assert!(!dedicated_world_needs_creation(&incomplete).unwrap());
+    finish_native_creation(&incomplete).unwrap();
+    fs::remove_dir(&store).unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    fs::write(incomplete.join(NATIVE_LEVEL), b"not NBT").unwrap();
+    assert!(dedicated_world_needs_creation(&incomplete).is_err());
+    fs::remove_file(incomplete.join(NATIVE_LEVEL)).unwrap();
+    fs::remove_dir_all(incomplete.join("dimensions")).unwrap();
+    assert!(
+        dedicated_world_needs_creation(&incomplete).is_err(),
+        "orphaned guard"
+    );
+}
+
+#[test]
+fn dedicated_startup_accepts_anvil_dimension_named_like_a_native_store() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write(world.path()).unwrap();
+    let dimension = dimension_dir(world.path(), "pack:chunks.horizon");
+    fs::create_dir_all(dimension.join("region")).unwrap();
+    let nested = dimension_dir(world.path(), "pack:a/chunks.horizon/b");
+    fs::create_dir_all(nested.join("region")).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
+    fs::create_dir(dimension.join(NATIVE_STORE)).unwrap();
+    fs::write(dimension.join(NATIVE_STORE).join("r.0.0.sr"), b"store").unwrap();
+    assert!(dedicated_world_needs_creation(world.path()).is_err());
+}
+
+#[test]
+fn dedicated_startup_and_upload_accept_empty_anvil_dimension_named_like_a_native_store() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write(world.path()).unwrap();
+    fs::create_dir_all(dimension_dir(world.path(), "pack:a").join("region")).unwrap();
+    let empty = dimension_dir(world.path(), "pack:a/chunks.horizon");
+    fs::create_dir_all(&empty).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
+    require_anvil_upload(world.path()).unwrap();
+    fs::write(empty.join("commit.sec"), b"store").unwrap();
+    assert!(dedicated_world_needs_creation(world.path()).is_err());
+    assert!(require_anvil_upload(world.path()).is_err());
+}
+
+#[test]
+fn dedicated_startup_detects_native_store_under_backup_named_dimension() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    Level::default().write_new_native(world.path()).unwrap();
+    finish_native_creation(world.path()).unwrap();
+    let dimension = dimension_dir(world.path(), "pack:parent/chunks.anvil.backup");
+    fs::create_dir_all(dimension.join(NATIVE_STORE)).unwrap();
+    assert!(!dedicated_world_needs_creation(world.path()).unwrap());
+}
+
+#[test]
+fn native_world_guard_precedes_metadata_and_refuses_legacy_open() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    let path = world.path();
+    // Block the metadata write itself, after the guard. Saved-data errors only log a warning.
+    let obstruction = path.join(format!("{NATIVE_LEVEL}_new"));
+    fs::create_dir(&obstruction).unwrap();
+    assert!(Level::default().write_new_native(path).is_err());
+    fs::remove_dir(&obstruction).unwrap();
+    assert!(!path.join(NATIVE_LEVEL).exists());
+    let guard = path.join("level.dat");
+    assert!(fs::read(&guard).unwrap().starts_with(&[0x1f, 0x8b]));
+    let placeholder = read_dat(&guard).unwrap();
+    let data = placeholder.get("Data").unwrap();
+    assert_eq!(data.get("version"), Some(&Tag::Int(0)));
+    assert_eq!(
+        data.get("DataVersion"),
+        Some(&Tag::Int(horizon_core::version::DATA_VERSION))
+    );
+    assert_eq!(
+        incompatible_version(path).as_deref(),
+        Some("Horizon native chunk storage")
+    );
+    assert!(Level::read(path).is_none());
+    assert!(Level::default().write(path).is_err());
+    assert!(!path.join("level.dat_old").exists());
+    assert!(dedicated_world_needs_creation(path).unwrap());
+    assert!(level_data_needs_recovery(path).is_none());
+    Level::default().write_new_native(path).unwrap();
+    assert!(Level::read(path).is_some());
+    assert!(!dedicated_world_needs_creation(path).unwrap());
+}
+
+/// A symbolic link at the temporary name is unlinked, never written through: the file it
+/// points at keeps its bytes.
+#[cfg(unix)]
+#[test]
+fn native_metadata_save_leaves_an_existing_sibling_untouched() {
+    let world = tempfile::tempdir().unwrap();
+    let sibling = world.path().join("unrelated.dat");
+    fs::write(&sibling, b"unrelated data").unwrap();
+    let temporary = world.path().join("level.horizon.dat_new");
+    std::os::unix::fs::symlink(&sibling, &temporary).unwrap();
+    Level::default().write_new_native(world.path()).unwrap();
+    assert!(Level::read(world.path()).is_some());
+    assert_eq!(fs::read(&sibling).unwrap(), b"unrelated data");
+    assert!(fs::symlink_metadata(&temporary).is_err());
+}
+
+#[test]
+fn native_summary_and_recovery_check_the_real_storage_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    Level::default().write_new_native(world).unwrap();
+    // The guard deliberately uses version 0, but the world itself is readable.
+    assert!(Level::read_summary(world).is_some());
+    assert_eq!(level_dat_issue(world, false), None);
+    let mut root = read_current_level_dat(world).unwrap();
+    let Some(Tag::Compound(data)) = root.get_mut("Data") else {
+        panic!("missing level data");
+    };
+    data.insert("version".into(), Tag::Int(19131));
+    write_level_dat(world, root).unwrap();
+    assert!(Level::read_summary(world).is_none());
+    assert!(matches!(
+        level_dat_issue(world, false),
+        Some(DatIssue::Unreadable(_))
+    ));
+    assert_eq!(level_dat_issue(world, true), Some(DatIssue::Missing));
+    assert!(dedicated_world_needs_creation(world).is_err());
+}
+
+#[test]
+fn native_world_missing_guard_or_old_candidate_refuses_recovery() {
+    use super::*;
+    let world = tempfile::tempdir().unwrap();
+    let path = world.path();
+    let mut level = Level::default();
+    level.write_new_native(path).unwrap();
+    let guard = fs::read(path.join("level.dat")).unwrap();
+    assert!(level_data_needs_recovery(path).is_none());
+    fs::copy(path.join(NATIVE_LEVEL), path.join("level.dat_old")).unwrap();
+    assert!(level_data_needs_recovery(path).is_some());
+    assert!(!fall_back_to_level_dat_old(path));
+    assert!(!restore_level_data_from_old(path));
+    assert_eq!(fs::read(path.join("level.dat")).unwrap(), guard);
+    fs::remove_file(path.join("level.dat_old")).unwrap();
+    fs::remove_file(path.join("level.dat")).unwrap();
+    assert!(level_data_needs_recovery(path).is_some());
+    assert!(level.write(path).is_err());
+    assert!(!path.join("level.dat").exists());
+}
+
 /// A bare file name lives in the working directory: syncing its folder syncs `.`, not the
 /// empty path, so a durable write there that renamed its file into place also succeeds.
 #[test]
@@ -2051,6 +2220,59 @@ fn older_worlds_are_upgraded_on_opening() {
     super::upgrade_older_world(&dir).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A world stamped at the current version when an optimize run opened (and
+/// was cancelled before it converted anything) still has its player file at
+/// the old version: opening it runs the upgrade the stamp skipped, as
+/// vanilla fixes the player file as it reads it.
+#[test]
+fn a_stamped_world_with_an_unconverted_player_file_is_upgraded_on_opening() {
+    use super::*;
+    let dir = std::env::temp_dir().join(format!("horizon-stamped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let current = horizon_world::DATA_VERSION;
+    let old = current - 1;
+    write_dat(
+        &dir.join("level.dat"),
+        Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(current))]))]),
+    )
+    .unwrap();
+    let player = dir.join("players/data/a.dat");
+    write_dat(&player, Tag::compound([("DataVersion", Tag::Int(old))])).unwrap();
+    assert!(needs_world_upgrade(&dir));
+    upgrade_older_world(&dir).unwrap();
+    let upgraded = read_dat(&player).unwrap();
+    assert_eq!(
+        number(upgraded.get("DataVersion")),
+        Some(i64::from(current))
+    );
+    assert!(!needs_world_upgrade(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same pending-conversion probe finds a statistics file (the JSON branch,
+/// read at the version a missing `DataVersion` counts as 1343) still below the
+/// current DataVersion under a current level.dat.
+#[test]
+fn a_stamped_world_with_an_old_statistics_file_needs_the_upgrade() {
+    use super::*;
+    let dir = std::env::temp_dir().join(format!("horizon-stamped-stats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let current = horizon_world::DATA_VERSION;
+    write_dat(
+        &dir.join("level.dat"),
+        Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(current))]))]),
+    )
+    .unwrap();
+    assert!(!needs_world_upgrade(&dir));
+    let stats = dir.join("players/stats/a.json");
+    std::fs::create_dir_all(stats.parent().unwrap()).unwrap();
+    std::fs::write(&stats, format!(r#"{{"DataVersion":{}}}"#, current - 1)).unwrap();
+    assert!(needs_world_upgrade(&dir));
+    std::fs::write(&stats, format!(r#"{{"DataVersion":{current}}}"#)).unwrap();
+    assert!(!needs_world_upgrade(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
 #[test]
 fn region_files_kept_open_stay_under_vanillas_cache_size() {
     let open_fds = || std::fs::read_dir("/dev/fd").map_or(0, |d| d.count());
@@ -2384,7 +2606,7 @@ fn planted_links_do_not_redirect_world_writes() {
 fn session_lock_releases_while_a_descriptor_copy_lives() {
     let dir = std::env::temp_dir().join(format!("horizon-lock-copy-{}", std::process::id()));
     let lock = super::SessionLock::acquire(&dir).expect("first lock");
-    let copy = lock.0.try_clone().unwrap();
+    let copy = lock.file().try_clone().unwrap();
     drop(lock);
     assert!(super::SessionLock::acquire(&dir).is_ok());
     drop(copy);
@@ -5674,6 +5896,221 @@ fn far_terrain_reads_a_real_bobby_cache() {
         );
         let _ = fs::remove_dir_all(&own);
     }
+}
+
+/// A world whose one pack `broken` carries `dimension_json` as its
+/// `minecraft:broken` stem, under the given saved pack selection.
+fn optimize_fixture(
+    enabled: &[&str],
+    disabled: &[&str],
+    dimension_json: &str,
+) -> (tempfile::TempDir, std::path::PathBuf) {
+    use horizon_core::nbt::Tag;
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path().join("world");
+    let ids = |v: &[&str]| {
+        Tag::List(
+            v.iter()
+                .map(|s| Tag::String((*s).into()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    super::write_dat(
+        &world.join("level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String("W".into())),
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("WorldGenSettings", Tag::compound([("seed", Tag::Long(1))])),
+                (
+                    "DataPacks",
+                    Tag::compound([("Enabled", ids(enabled)), ("Disabled", ids(disabled))]),
+                ),
+            ]),
+        )]),
+    )
+    .unwrap();
+    let pack = world.join("datapacks/broken");
+    std::fs::create_dir_all(pack.join("data/minecraft/dimension")).unwrap();
+    std::fs::write(
+        pack.join("pack.mcmeta"),
+        format!(
+            r#"{{"pack":{{"pack_format":{},"description":"broken"}}}}"#,
+            horizon_core::version::DATA_PACK_FORMAT.0
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        pack.join("data/minecraft/dimension/broken.json"),
+        dimension_json,
+    )
+    .unwrap();
+    (dir, world)
+}
+
+#[test]
+fn optimize_load_rejects_a_broken_enabled_dimension_stem() {
+    let (_dir, world) = optimize_fixture(&["file/broken"], &[], "{ not json");
+    let resources = tempfile::tempdir().unwrap();
+    let why = super::optimize_datapack_load(&world, resources.path()).unwrap_err();
+    assert!(why.contains("file/broken"), "{why}");
+    assert!(why.contains("broken.json"), "{why}");
+}
+
+#[test]
+fn optimize_load_ignores_a_broken_disabled_dimension_stem() {
+    let (_dir, world) = optimize_fixture(&[], &["file/broken"], "{ not json");
+    let resources = tempfile::tempdir().unwrap();
+    assert!(super::optimize_datapack_load(&world, resources.path()).is_ok());
+}
+
+#[test]
+fn optimize_load_accepts_a_sound_enabled_dimension_stem() {
+    let (_dir, world) = optimize_fixture(
+        &["file/broken"],
+        &[],
+        r#"{"generator":{"type":"minecraft:debug"}}"#,
+    );
+    let resources = tempfile::tempdir().unwrap();
+    assert!(super::optimize_datapack_load(&world, resources.path()).is_ok());
+}
+
+/// A world whose packs `aaa` (a sound `minecraft:shared` stem) and `bbb` (the
+/// same stem, broken) are selected in the given order.
+fn optimize_two_pack_fixture(enabled: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+    use horizon_core::nbt::Tag;
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path().join("world");
+    super::write_dat(
+        &world.join("level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String("W".into())),
+                ("version", Tag::Int(19133)),
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("WorldGenSettings", Tag::compound([("seed", Tag::Long(1))])),
+                (
+                    "DataPacks",
+                    Tag::compound([
+                        (
+                            "Enabled",
+                            Tag::List(
+                                enabled
+                                    .iter()
+                                    .map(|s| Tag::String((*s).into()))
+                                    .collect::<Vec<_>>(),
+                            ),
+                        ),
+                        ("Disabled", Tag::List(Vec::new())),
+                    ]),
+                ),
+            ]),
+        )]),
+    )
+    .unwrap();
+    for (name, stem) in [
+        ("aaa", r#"{"generator":{"type":"minecraft:debug"}}"#),
+        ("bbb", "{ not json"),
+    ] {
+        let pack = world.join(format!("datapacks/{name}"));
+        std::fs::create_dir_all(pack.join("data/minecraft/dimension")).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            format!(
+                r#"{{"pack":{{"pack_format":{},"description":"{name}"}}}}"#,
+                horizon_core::version::DATA_PACK_FORMAT.0
+            ),
+        )
+        .unwrap();
+        std::fs::write(pack.join("data/minecraft/dimension/shared.json"), stem).unwrap();
+    }
+    (dir, world)
+}
+
+#[test]
+fn optimize_load_takes_the_later_selected_packs_stem_as_topmost() {
+    let resources = tempfile::tempdir().unwrap();
+    // `bbb` selected below `aaa`: `aaa`'s sound stem is topmost, the broken one below it never loads.
+    let (_dir, world) = optimize_two_pack_fixture(&["file/bbb", "file/aaa"]);
+    assert!(super::optimize_datapack_load(&world, resources.path()).is_ok());
+    // `aaa` selected below `bbb`: `bbb`'s broken stem is topmost and refuses.
+    let (_dir, world) = optimize_two_pack_fixture(&["file/aaa", "file/bbb"]);
+    assert!(super::optimize_datapack_load(&world, resources.path()).is_err());
+}
+
+/// A world whose pack `aaa` carries a broken `minecraft:shared` stem and
+/// whose pack `bbb` has no stem but a `filter.block` that hides every file
+/// of the packs below it, selected in the given order.
+fn optimize_filter_fixture(enabled: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+    use horizon_core::nbt::Tag;
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path().join("world");
+    super::write_dat(
+        &world.join("level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String("W".into())),
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("WorldGenSettings", Tag::compound([("seed", Tag::Long(1))])),
+                (
+                    "DataPacks",
+                    Tag::compound([
+                        (
+                            "Enabled",
+                            Tag::List(
+                                enabled
+                                    .iter()
+                                    .map(|s| Tag::String((*s).into()))
+                                    .collect::<Vec<_>>(),
+                            ),
+                        ),
+                        ("Disabled", Tag::List(Vec::new())),
+                    ]),
+                ),
+            ]),
+        )]),
+    )
+    .unwrap();
+    let aaa = world.join("datapacks/aaa");
+    std::fs::create_dir_all(aaa.join("data/minecraft/dimension")).unwrap();
+    std::fs::write(
+        aaa.join("pack.mcmeta"),
+        format!(
+            r#"{{"pack":{{"pack_format":{},"description":"aaa"}}}}"#,
+            horizon_core::version::DATA_PACK_FORMAT.0
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        aaa.join("data/minecraft/dimension/shared.json"),
+        "{ not json",
+    )
+    .unwrap();
+    let bbb = world.join("datapacks/bbb");
+    std::fs::create_dir_all(&bbb).unwrap();
+    std::fs::write(
+        bbb.join("pack.mcmeta"),
+        format!(
+            r#"{{"pack":{{"pack_format":{},"description":"bbb"}},"filter":{{"block":[{{}}]}}}}"#,
+            horizon_core::version::DATA_PACK_FORMAT.0
+        ),
+    )
+    .unwrap();
+    (dir, world)
+}
+
+#[test]
+fn optimize_load_ignores_a_broken_stem_hidden_by_a_higher_packs_filter() {
+    let resources = tempfile::tempdir().unwrap();
+    // `bbb` above `aaa`: its filter hides `aaa`'s broken stem, and it has none of its own.
+    let (_dir, world) = optimize_filter_fixture(&["file/aaa", "file/bbb"]);
+    assert!(super::optimize_datapack_load(&world, resources.path()).is_ok());
+    // `aaa` above `bbb`: the filter hides only packs below it, so the broken stem loads and refuses.
+    let (_dir, world) = optimize_filter_fixture(&["file/bbb", "file/aaa"]);
+    assert!(super::optimize_datapack_load(&world, resources.path()).is_err());
 }
 
 /// A 1.20.2 player file (DataVersion 3578): 5 diamonds and a diamond sword with 5 damage, as
