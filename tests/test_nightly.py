@@ -224,6 +224,11 @@ if __name__ == "__main__":
 
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+# The bash on PATH, as tests/test_pr_ready.py resolves it (#5383, #16860): a bare "bash" on Windows can be
+# WSL's stub (System32 or a WindowsApps alias), which has none of the host's paths; Git Bash runs POSIX.
+BASH = shutil.which("bash")
+POSIX_BASH = BASH is not None and not (
+    os.name == "nt" and os.path.basename(os.path.dirname(os.path.normcase(BASH))) in ("system32", "windowsapps"))
 
 
 class FirstNightlyTests(unittest.TestCase):
@@ -1087,6 +1092,7 @@ class PrebuiltGameSecretsTests(unittest.TestCase):
         self.assertNotIn("secrets", jobs["build"])
 
 
+@unittest.skipUnless(POSIX_BASH, "needs a bash that is not WSL's")
 class PrebuiltGameBaseTests(unittest.TestCase):
     """prebuilt-game.yml's commit gets the Nightly's base rule (nightly.py base): on main, or in a dry run with
     `off_main` only, a commit a dry-run/* branch holds. Runs the source job's own `rule` and `source` steps, in order
@@ -1144,8 +1150,15 @@ class PrebuiltGameBaseTests(unittest.TestCase):
         for step in (s for s in steps if "run" in s):
             env = {**os.environ, **self.GIT, "GITHUB_OUTPUT": str(output), "GITHUB_REPOSITORY": "horizon-rust/horizon",
                    **{key: values[key] for key in step["env"]}}
-            # By its PATH entry: on Windows a bare "bash" can start WSL's, which drops the environment.
-            done = subprocess.run([shutil.which("bash"), "-c", step["run"]], cwd=folder / step["working-directory"],
+            # The steps call nested `bash tools/ci/...` and `python3` as a runner resolves them; on
+            # Windows both names can be stubs (WSL, the Store), so the harness bash's folder and a
+            # folder holding a python3 copy of this interpreter go first on PATH.
+            harness = folder / "harness-bin"
+            harness.mkdir(exist_ok=True)
+            if os.name == "nt":
+                shutil.copy(sys.executable, harness / "python3.exe")
+            env["PATH"] = os.pathsep.join([str(harness), str(Path(BASH).parent), env["PATH"]])
+            done = subprocess.run([BASH, "-c", step["run"]], cwd=folder / step["working-directory"],
                                   env=env, capture_output=True, text=True)
             text += done.stdout + done.stderr
             if done.returncode:
