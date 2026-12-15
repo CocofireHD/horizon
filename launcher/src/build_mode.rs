@@ -571,7 +571,7 @@ impl Launcher {
                                     }),
                             )
                             .child(
-                                button("native-show-log", tr("Show log"), Kind::Ghost, &t)
+                                button("native-show-log", tr("View build log"), Kind::Ghost, &t)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.native_log_open();
                                         cx.notify();
@@ -693,8 +693,7 @@ impl Launcher {
                             "native-worlds-back-up",
                             native_mods::fit::back_up_and_build(
                                 stake.worlds.len(),
-                                stake.mods.len(),
-                                stake.unbuilt.len(),
+                                self.play_after_build.is_some(),
                             ),
                             Kind::Secondary,
                             &t,
