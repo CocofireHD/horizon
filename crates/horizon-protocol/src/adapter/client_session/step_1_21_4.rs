@@ -78,7 +78,8 @@ pub(super) fn clientbound(state: State, id: i32, payload: &[u8]) -> Result<Optio
         | cb::PLAYER_INFO_UPDATE
         | cb::SET_SCORE
         | cb::RESOURCE_PACK_PUSH
-        | cb::MAP_ITEM_DATA => match text_packet_down(id, payload).ok().flatten() {
+        | cb::MAP_ITEM_DATA
+        | cb::SERVER_DATA => match text_packet_down(id, payload).ok().flatten() {
             Some(p) => p,
             None => return Ok(None),
         },
@@ -174,6 +175,7 @@ fn text_packet_down(id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
                 }
             }
         }
+        P::ServerData(d) => down(&mut d.motd),
         _ => return Ok(None),
     }
     let encoded = p.encode();
@@ -1012,6 +1014,23 @@ mod tests {
         assert_eq!(decorations[0].name, Some(click_old()));
         assert_eq!(decorations[0].kind, 1);
         assert!(decorations[1].name.is_none());
+    }
+
+    #[test]
+    fn a_server_data_motd_takes_the_old_event_spelling() {
+        let packet = play::Clientbound::ServerData(play::ServerData {
+            motd: click_new(),
+            icon: Some(vec![1, 2, 3, 4]),
+        })
+        .encode();
+        let mut r = Reader::new(&packet);
+        let id = r.varint().unwrap();
+        let down = clientbound(State::Play, id, r.rest()).unwrap().unwrap();
+        let Ok(play::Clientbound::ServerData(d)) = play::Clientbound::decode(id, &down) else {
+            panic!("server data");
+        };
+        assert_eq!(d.motd, click_old());
+        assert_eq!(d.icon.as_deref(), Some(&[1, 2, 3, 4][..]));
     }
 
     #[test]

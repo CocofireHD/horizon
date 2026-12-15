@@ -101,9 +101,10 @@ pub trait ScreensClientHost {
     /// with `mod_screen_mouse_motion` instead of turning the player (a mod
     /// screen that looks around a map or a model with the mouse). True when the
     /// pointer is grabbed after the call: false when releasing, when `mod_id`'s
-    /// screen is not open, or when the window cannot grab it now (it is not
-    /// focused); that wish is kept, and the pointer is grabbed when the focus
-    /// returns. Any change of screen ends the grab, and Escape or
+    /// screen is not open, when the window cannot grab it now (it is not
+    /// focused), or when the `mouse_grab_pre` hook keeps it free; that wish
+    /// is kept, and the pointer is grabbed when the focus returns. Any
+    /// change of screen ends the grab, and Escape or
     /// `mod_screen_close` back to the world grabs it for the world as before.
     #[access(WorldOnly)]
     fn mod_screen_grab_pointer(&mut self, mod_id: &str, grab: bool) -> bool;
@@ -187,6 +188,16 @@ pub trait ScreensClientHost {
     /// The last window focus state reported by the window system.
     #[access(ClientSetup)]
     fn window_focused(&self) -> bool;
+    /// Side: client.
+    /// Whether the resource reload overlay is currently showing: true from a
+    /// resource pack reload's start (the player's own selection or a server's
+    /// packs) until the overlay is gone (`Minecraft.getOverlay() != null` for a
+    /// `LoadingOverlay`). While the overlay covers the window, the world is not
+    /// rendered behind it. Other overlays (the preview overlay and the startup
+    /// overlay) are not a resource reload, so this returns `false` while they
+    /// show.
+    #[access(ClientSetup)]
+    fn reload_overlay_visible(&self) -> bool;
     /// Side: client.
     /// The visible screen's identifier, as used by its render and input hooks.
     #[access(ClientSetup)]
