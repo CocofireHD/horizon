@@ -180,16 +180,15 @@ pub(super) fn is_arrow(p: &horizon_client::projectiles::Projectile) -> bool {
     )
 }
 /// The projectiles besides arrows that a portal sends on: the thrown items
-/// and fireballs a chunk saves. A pearl has its own rules (it keeps its owner's
-/// dimension) and a wind charge is not saved, so both stay.
+/// and fireballs a chunk saves, ender pearls included (vanilla sends the
+/// pearl through, and its landing takes the owner with it). A wind charge is
+/// not saved, so it stays.
 pub(super) fn is_portal_projectile(p: &horizon_client::projectiles::Projectile) -> bool {
     use horizon_client::projectiles::ProjectileKind;
     !is_arrow(p)
         && !matches!(
             p.kind,
-            ProjectileKind::EnderPearl
-                | ProjectileKind::WindCharge
-                | ProjectileKind::BreezeWindCharge
+            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
         )
         && horizon_client::entity_nbt::saved_with_chunk(p)
 }
@@ -3288,6 +3287,28 @@ mod tests {
         let restored = arrival_from_tag(&old_entry).unwrap();
         assert!(restored.plan.end);
         assert!(restored.plan.end_entry);
+    }
+
+    /// #19308: a thrown ender pearl travels through portals like every
+    /// other saved projectile (vanilla `Entity.handlePortal` reaches it
+    /// through `ThrowableItemProjectile.tick`); its landing then takes the
+    /// owner to the pearl's level.
+    #[test]
+    #[ignore = "daily"]
+    fn an_ender_pearl_is_a_portal_projectile() {
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+
+        with_gate(|game, _, _| {
+            game.add_projectile(Projectile::new(
+                ProjectileKind::EnderPearl,
+                Vec3::new(0.5, 65.0, 0.5),
+                None,
+            ));
+            let pearl = &game.creatures.projectiles[0];
+            assert!(is_portal_projectile(pearl));
+            let id = pearl.id;
+            assert!(game.lone_traveller_box(id).is_some());
+        });
     }
 }
 
