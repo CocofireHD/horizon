@@ -606,17 +606,50 @@ pub fn refusal_grouped(mods: &[(String, Verdict)], build: &str) -> String {
         }
         _ => name.clone(),
     }));
+    // Every mod made for the same newer build: the way on is updating the
+    // instance, not asking authors (#24312).
+    let newer: Option<&str> = match mods.first() {
+        Some((_, Verdict::DoesNotFit { made_for, age: Age::Newer, .. }))
+            if mods.iter().all(|(_, verdict)| {
+                matches!(verdict, Verdict::DoesNotFit { made_for: other, age: Age::Newer, .. } if other == made_for)
+            }) =>
+        {
+            Some(made_for.as_str())
+        }
+        _ => None,
+    };
+    let (body, tail) = match newer {
+        Some(made_for) => (
+            trf(
+                "{mods} were made for {made_for}, which is newer than {build}. Details are in the build log.",
+                &[
+                    ("mods", &named),
+                    ("made_for", &sdk_cache::known_name(made_for)),
+                    ("build", build),
+                ],
+            ),
+            format!(
+                "{} {}",
+                tr("The game will be built without them; they stay installed."),
+                update_direction(made_for),
+            ),
+        ),
+        None => (
+            trf(
+                "{mods} haven't been updated for this version. Details are in the build log.",
+                &[("mods", &named)],
+            ),
+            tr("The game will be built without them; they stay installed. Ask their authors for an update made for this game.").to_string(),
+        ),
+    };
     format!(
         "{}\n{}\n{}",
         trf(
             "{count} mods aren't compatible with {build}.",
             &[("count", &mods.len().to_string()), ("build", build)],
         ),
-        trf(
-            "{mods} haven't been updated for this version. Details are in the build log.",
-            &[("mods", &named)],
-        ),
-        tr("The game will be built without them; they stay installed. Ask their authors for an update made for this game."),
+        body,
+        tail,
     )
 }
 

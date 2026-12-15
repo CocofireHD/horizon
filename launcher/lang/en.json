@@ -1757,6 +1757,8 @@
   "{mode} · stopped": "{mode} · stopped",
 "{mods} haven't been updated for this version. Details are in the build log.": "{mods} haven't been updated for this version. Details are in the build log.",
 "The game will be built without them; they stay installed. Ask their authors for an update made for this game.": "The game will be built without them; they stay installed. Ask their authors for an update made for this game.",
+"{mods} were made for {made_for}, which is newer than {build}. Details are in the build log.": "{mods} were made for {made_for}, which is newer than {build}. Details are in the build log.",
+"The game will be built without them; they stay installed.": "The game will be built without them; they stay installed.",
   "{mod} can't be built here: it asks for build options Horizon's game doesn't offer.": "{mod} can't be built here: it asks for build options Horizon's game doesn't offer.",
   "{mod} can't be built here: it brings build steps of its own, which Horizon doesn't run.": "{mod} can't be built here: it brings build steps of its own, which Horizon doesn't run.",
   "{mod} couldn't be built. The problem is in the mod, not in your game. Switch it off to play, or send the log to its author.": "{mod} couldn't be built. The problem is in the mod, not in your game. Switch it off to play, or send the log to its author.",

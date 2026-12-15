@@ -350,6 +350,44 @@ fn several_unfit_mods_get_one_grouped_refusal() {
     assert_eq!(said.matches("aren't compatible").count(), 1, "{said}");
 }
 
+/// #24312: mods made for the same newer build get the update direction,
+/// not the ask-the-author remedy.
+#[test]
+fn grouped_newer_mods_get_the_update_direction() {
+    let mods: Vec<(String, Verdict)> = ["Earshot", "Greeter"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_string(),
+                Verdict::DoesNotFit {
+                    made_for: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                    age: Age::Newer,
+                    misfits: vec![Misfit {
+                        id: "hook:player_logged_in".into(),
+                        change: Change::Changed,
+                    }],
+                },
+            )
+        })
+        .collect();
+    let said = refusal_grouped(&mods, "the Dec 13 update");
+    assert!(
+        said.starts_with("2 mods aren't compatible with the Dec 13 update."),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "were made for another Horizon version, which is newer than the Dec 13 update"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("Update this instance to another Horizon version to use it"),
+        "{said}"
+    );
+    assert!(!said.contains("Ask their authors"), "{said}");
+}
+
 #[test]
 fn mods_made_for_a_newer_build_tell_the_player_to_update_the_instance() {
     let build = "the Nov 13 update";
