@@ -2051,7 +2051,10 @@ mod tests {
         assert_eq!(q("木锄"), [2]);
         // Only the selected language's lines count outside English.
         assert!(q("anvil").is_empty());
-        assert_eq!(c.search_results_in("anvil", &names, &local, true, false), [0]);
+        assert_eq!(
+            c.search_results_in("anvil", &names, &local, true, false),
+            [0]
+        );
         // A colon's path searches the display name too.
         assert_eq!(q("minecraft:铁砧"), [0]);
     }
