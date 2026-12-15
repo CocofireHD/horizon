@@ -743,6 +743,8 @@ impl Game {
     // `game/pad/capture.rs`: the radial menu owns the pad while it is open.
     fn pad_radial_captures(&self) -> bool { self.pad.radial.is_open() }
     fn camera_motion(&mut self, _: &ActiveEventLoop, x: f64, y: f64) {
+        let scale = self.device_motion_scale();
+        let (x, y) = (x * scale, y * scale);
         if self.pad_radial_captures() { return; }
         if self.replay.playing() && !self.studio.flying() { return; }
         if x != 0.0 || y != 0.0 { self.pad_yield_input(&ActiveEventLoop); }
@@ -750,6 +752,8 @@ impl Game {
         self.mouse.on_move(0.0, 0.0, x, y, true, true);
         self.last_input = Instant::now();
     }
+    // The device-event scale: one without an X11 confined grab, which this stub has none of.
+    fn device_motion_scale(&self) -> f64 { 1.0 }
 METHOD
 }
 fn main() {

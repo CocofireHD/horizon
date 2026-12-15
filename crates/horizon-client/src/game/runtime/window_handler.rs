@@ -620,6 +620,10 @@ impl Game<'_> {
     /// `MouseHandler.onMove` with the pointer grabbed; applied once per frame. Shared by
     /// the raw device-motion path and the non-raw cursor path (`cursor_camera`).
     fn camera_motion(&mut self, event_loop: &ActiveEventLoop, x: f64, y: f64) {
+        // winit's X11 confined grab reports every device event twice: the
+        // motion is half of what it says (`device_motion_scale`).
+        let scale = self.device_motion_scale();
+        let (x, y) = (x * scale, y * scale);
         if self.pad_radial_captures() {
             return;
         }
