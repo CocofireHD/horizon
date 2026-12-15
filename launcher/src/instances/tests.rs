@@ -320,6 +320,47 @@ fn icons_are_a_texture_name_or_a_colour() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// A failure after the folder was made (here: the store cannot be saved into
+/// a read-only data folder) removes it again, instead of leaving an instance
+/// the listing picks up as real.
+#[cfg(unix)]
+#[test]
+fn a_failed_create_removes_the_folder_it_made() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root ignores the read-only mode below, so the save would succeed and
+    // this case would test nothing (pattern as in data_location tests).
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    if unsafe { geteuid() } == 0 {
+        eprintln!(
+            "SKIP a_failed_create_removes_the_folder_it_made: root bypasses chmod;              run as an unprivileged user"
+        );
+        return;
+    }
+    let root = scratch("create-cleanup");
+    let (home, data) = (root.join("home"), root.join("data"));
+    player_home(&home);
+    fs::create_dir_all(&data).unwrap();
+    let writable = data.clone();
+    let result = create_checked_in(&home, &data, "Copy", None, None, |_| {
+        fs::set_permissions(&writable, fs::Permissions::from_mode(0o555))
+            .expect("data folder made read-only");
+        Ok(())
+    });
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err(), "the store save fails: {result:?}");
+    assert!(
+        !home.join("instances/copy").exists(),
+        "the folder made for the failed instance is gone"
+    );
+    assert!(
+        !list_in(&home, &data).iter().any(|i| i.id == "copy"),
+        "and no instance is listed for it"
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn an_instance_keeps_its_own_version_until_it_follows_updates_again() {
     let root = scratch("version");
@@ -847,6 +888,30 @@ fn a_java_instance_plays_one_minecraft_version_in_its_own_folder() {
 
 /// Delete moves an instance's folder to the Trash and forgets it; one deleted outside the
 /// launcher is forgotten when the list is next read (#horizon-bugs: an instance that stayed).
+/// Groups order case-insensitively (names already did): case variants of
+/// one group sit together instead of ASCII capitals splitting them apart.
+#[test]
+fn groups_sort_case_insensitively_with_their_names() {
+    let root = scratch("group-case");
+    let (home, data) = (root.join("home"), root.join("data"));
+    player_home(&home);
+    for (name, group) in [
+        ("one", "Beta"),
+        ("two", "alpha"),
+        ("three", "Alpha"),
+        ("four", "beta"),
+    ] {
+        create_in(&home, &data, name, None, None).unwrap();
+        edit_in(&home, &data, name, |m| m.group = Some(group.into())).unwrap();
+    }
+    let groups: Vec<String> = list_in(&home, &data)
+        .into_iter()
+        .filter_map(|i| i.group)
+        .collect();
+    assert_eq!(groups, ["Alpha", "alpha", "beta", "Beta"]);
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn deleted_instances_go_to_the_trash_and_are_forgotten() {
     let root = scratch("delete");
