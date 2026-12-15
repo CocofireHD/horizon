@@ -4071,7 +4071,10 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
             let effects = a.effects.iter().map(|effect| {
                 let mut e = vec![("id", string(crate::brewing::namespaced(effect.id)))];
                 if effect.amplifier != 0 {
-                    e.push(("amplifier", Tag::Byte(effect.amplifier.clamp(0, 255) as u8 as i8)));
+                    e.push((
+                        "amplifier",
+                        Tag::Byte(effect.amplifier.clamp(0, 255) as u8 as i8),
+                    ));
                 }
                 e.push(("duration", Tag::Int(effect.duration)));
                 if a.hidden_effects.contains(&effect.id) {

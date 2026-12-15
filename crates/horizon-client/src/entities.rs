@@ -2303,7 +2303,11 @@ impl ArmorStand {
     /// `LivingEntity.addEffect` for a stand: the incoming instance updates
     /// the active one by vanilla's comparison. (Mobs keep a weaker beaten
     /// instance as a hidden chain; stands model no chain, so it is dropped.)
-    pub fn add_effect(&mut self, effect: &'static str, incoming: crate::effects::EffectInstance) -> bool {
+    pub fn add_effect(
+        &mut self,
+        effect: &'static str,
+        incoming: crate::effects::EffectInstance,
+    ) -> bool {
         let effect = horizon_client_core::potions::namespaced(effect);
         let index = self.effects.iter().position(|e| e.id == effect);
         let (active, changed) = if let Some(i) = index {
