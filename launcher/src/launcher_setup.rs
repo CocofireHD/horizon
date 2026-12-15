@@ -509,6 +509,11 @@ impl Launcher {
     /// The periodic check: as at startup, the release list (which Stable reads) is refreshed with
     /// the updates, but a failed read keeps the list shown.
     pub(crate) fn check_updates(&mut self) {
+        // One check at a time: a second start would let the first answer
+        // clear `checking_updates` while this one is still running.
+        if self.checking_updates {
+            return;
+        }
         self.checked = Some(Instant::now());
         self.checking_updates = true;
         let tx = self.tx.clone();
@@ -670,6 +675,9 @@ impl Launcher {
     }
 
     pub(crate) fn fetch_startup_releases(&mut self) {
+        if self.checking_updates {
+            return;
+        }
         self.checked = Some(Instant::now());
         self.checking_updates = true;
         let tx = self.tx.clone();

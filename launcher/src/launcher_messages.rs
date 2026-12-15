@@ -697,11 +697,15 @@ impl Launcher {
                 changed = true;
             }
         }
-        if self
-            .checked
-            .is_some_and(|at| at.elapsed() > backend::CHECK_EVERY)
+        if !self.checking_updates
+            && self
+                .checked
+                .is_some_and(|at| at.elapsed() > backend::CHECK_EVERY)
         {
             self.check_updates();
+            // The tiles switch to "Checking…": redraw without waiting for
+            // the answer.
+            changed = true;
         }
         // A Play that waited for its version, or for another start (a pre-launch command's
         // Stop among it) to finish, starts as soon as nothing else is starting.
