@@ -69,6 +69,7 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
         "managed": {"java": {"home": source.build.join("jdk")},
             "java_kept": {"home": source.game.join(".horizon-cache/jdk-kept")},
             "launch": {"env": {"CUSTOM_HOME": source.game}, "wrapper": command}},
+        "kept": {"java_kept": {"home": source.build.join("jdk-kept")}},
         "external": {"java": {"home": external}, "java_kept": {"home": external}},
         "automatic": {"java": {"home": null}},
         "future": {"unknown": source.launcher}
@@ -102,6 +103,9 @@ fn settings_servers_and_java_homes_move_only_under_managed_roots() {
     // it keeps naming the source folder it still lives in.
     expected_instances["instances"]["managed"]["java_kept"]["home"] =
         json!(source.game.join(".horizon-cache/jdk-kept"));
+    // A kept home under a copied root does remap, like the active `java` home.
+    expected_instances["instances"]["kept"]["java_kept"]["home"] =
+        json!(target.build.join("jdk-kept"));
     assert_eq!(
         read_json(&stage.launcher.join("instances.json")),
         expected_instances
