@@ -1046,7 +1046,9 @@ mod tests {
 
     #[test]
     fn rain_and_thunder_start_above_vanillas_thresholds() {
-        assert_eq!(super::weather_flags((0.2, 0.0)), (false, false));
+        // Vanilla widens the float level to double before comparing, so
+        // exactly 0.2f already counts as raining there.
+        assert_eq!(super::weather_flags((0.2, 0.0)), (true, false));
         assert_eq!(super::weather_flags((0.21, 0.9)), (true, false));
         assert_eq!(super::weather_flags((1.0, 0.95)), (true, true));
     }
