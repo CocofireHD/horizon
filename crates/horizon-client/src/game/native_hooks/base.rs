@@ -372,9 +372,11 @@ impl GameLevel<'_> {
     /// it is placed (`BlockItem.canPlace`), from a shape update of a block
     /// whose template checks it (a plant, a torch, a sign: false breaks the
     /// block with its drops), and wherever else vanilla asks. `state` may not
-    /// be in the world yet, so decide from `state`. Answer only for your own
-    /// blocks: `Some(false)` refuses the spot, `Some(true)` allows it, and
-    /// the block's own rule doesn't run. The level is read-only. Asked on
+    /// be in the world yet, so decide from `state`. Answer for your own
+    /// blocks; on a vanilla block, answer only `Some(false)` (a stricter
+    /// rule) or `None`, never `Some(true)`. `Some(false)` refuses the spot,
+    /// `Some(true)` allows it, and the block's own rule doesn't run; the
+    /// first part returning `Some` wins. The level is read-only. Asked on
     /// every shape update of such a block: keep it short.
     #[inline(always)]
     pub(in crate::game) fn native_can_survive(
@@ -2956,6 +2958,13 @@ impl Game<'_> {
         self.fire_raid_state_change(raid, pos, state);
     }
 
+    /// The server is starting a whole-world save cycle, after save admission
+    /// succeeds and before any level, player, or level-data writing starts.
+    /// `wait` says chunk writes will be flushed before returning.
+    pub(in crate::game) fn native_world_save_start(&mut self, wait: bool) {
+        self.fire_world_save_start(wait);
+    }
+
     /// The server completed a world save cycle. `wait` says chunk writes were
     /// flushed before returning.
     pub(in crate::game) fn native_world_saved(&mut self, wait: bool) {
@@ -4871,8 +4880,9 @@ impl Game<'_> {
     /// as the world grabs it: hidden and held, its motion read with
     /// `mod_screen_mouse_motion` instead of turning the player. True when the
     /// pointer is grabbed after the call: false when releasing, when `mod_id`'s
-    /// screen is not open, or when the window cannot grab it now (unfocused);
-    /// the wish is kept, so the pointer is grabbed when the focus returns. Any
+    /// screen is not open, when the window cannot grab it now (unfocused), or
+    /// when the `mouse_grab_pre` hook keeps it free; the wish is kept, so the
+    /// pointer is grabbed when the focus returns. Any
     /// change of screen ends the grab, and closing the screen to the world
     /// grabs the pointer for the world as before.
     pub(in crate::game) fn mod_screen_grab_pointer(&mut self, mod_id: &str, grab: bool) -> bool {
