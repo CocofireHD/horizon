@@ -578,7 +578,6 @@ pub fn remove(home: &Path, name: &str) -> Result<Entry, String> {
     Ok(entry)
 }
 
-/// Whether `entry`'s file is not found. Any other error reading it is not this.
 /// Whether `entry`'s file is still where the list says: an entry whose file
 /// was deleted (or trashed) must be installed again, not reported as done. A
 /// turned-off Java mod keeps its file under `.disabled`.
@@ -586,6 +585,7 @@ fn still_there(home: &Path, entry: &Entry) -> bool {
     !super::java_instance::is_on(home, entry) || !file_missing(home, entry)
 }
 
+/// Whether `entry`'s file is not found. Any other error reading it is not this.
 pub fn file_missing(home: &Path, entry: &Entry) -> bool {
     entry.path(home).is_some_and(|path| {
         matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
