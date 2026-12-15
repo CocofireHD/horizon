@@ -34,71 +34,50 @@ impl Frustum {
         });
         Self { planes, warp: None }
     }
-    /// Evaluates the four planes `[p0, p1, p2, p3]` against the box corners chosen
-    /// by each plane normal's sign (`positive_for_ge == true` picks `max` for `n >= 0`,
-    /// `false` picks `min` for `n >= 0`). Matches `p.truncate().dot(v) + p.w` bit-for-bit.
+    /// One plane's signed distance at the box corner its normal picks
+    /// (`positive_for_ge == true` picks `max` for `n >= 0`, `false` picks
+    /// `min`). The association `((nx*vx + ny*vy) + nz*vz) + w` matches the
+    /// lane-wise evaluation bit-for-bit, so plane-by-plane early exit
+    /// keeps every verdict identical: a box culled by an early plane pays
+    /// for that plane alone instead of all six.
     #[inline(always)]
-    fn eval4(planes: [Vec4; 4], min: Vec3, max: Vec3, positive_for_ge: bool) -> Vec4 {
-        let t = glam::Mat4::from_cols(planes[0], planes[1], planes[2], planes[3]).transpose();
-        let (nx, ny, nz, w) = (t.x_axis, t.y_axis, t.z_axis, t.w_axis);
+    fn eval_plane(plane: Vec4, min: Vec3, max: Vec3, positive_for_ge: bool) -> f32 {
         let (hi_x, lo_x) = if positive_for_ge {
-            (Vec4::splat(max.x), Vec4::splat(min.x))
+            (max.x, min.x)
         } else {
-            (Vec4::splat(min.x), Vec4::splat(max.x))
+            (min.x, max.x)
         };
         let (hi_y, lo_y) = if positive_for_ge {
-            (Vec4::splat(max.y), Vec4::splat(min.y))
+            (max.y, min.y)
         } else {
-            (Vec4::splat(min.y), Vec4::splat(max.y))
+            (min.y, max.y)
         };
         let (hi_z, lo_z) = if positive_for_ge {
-            (Vec4::splat(max.z), Vec4::splat(min.z))
+            (max.z, min.z)
         } else {
-            (Vec4::splat(min.z), Vec4::splat(max.z))
+            (min.z, max.z)
         };
-        let vx = Vec4::select(nx.cmpge(Vec4::ZERO), hi_x, lo_x);
-        let vy = Vec4::select(ny.cmpge(Vec4::ZERO), hi_y, lo_y);
-        let vz = Vec4::select(nz.cmpge(Vec4::ZERO), hi_z, lo_z);
-        (((nx * vx) + (ny * vy)) + (nz * vz)) + w
+        let vx = if plane.x >= 0.0 { hi_x } else { lo_x };
+        let vy = if plane.y >= 0.0 { hi_y } else { lo_y };
+        let vz = if plane.z >= 0.0 { hi_z } else { lo_z };
+        ((plane.x * vx + plane.y * vy) + plane.z * vz) + plane.w
     }
-    /// Evaluates the four planes `[p0, p1, p2, p3]` at `point`.
+    /// One plane's signed distance at `point`, same association as
+    /// `eval_plane`.
     #[inline(always)]
-    fn eval4_point(planes: [Vec4; 4], point: Vec3) -> Vec4 {
-        let t = glam::Mat4::from_cols(planes[0], planes[1], planes[2], planes[3]).transpose();
-        let (nx, ny, nz, w) = (t.x_axis, t.y_axis, t.z_axis, t.w_axis);
-        (((nx * Vec4::splat(point.x)) + (ny * Vec4::splat(point.y))) + (nz * Vec4::splat(point.z)))
-            + w
+    fn eval_plane_point(plane: Vec4, point: Vec3) -> f32 {
+        ((plane.x * point.x + plane.y * point.y) + plane.z * point.z) + plane.w
     }
     /// Whether the camera-relative box `min..max` is at least partly inside.
     #[inline]
     pub fn intersects(&self, min: Vec3, max: Vec3) -> bool {
         let (min, max) = self.bent(min, max);
-        let d03 = Self::eval4(
-            [
-                self.planes[0],
-                self.planes[1],
-                self.planes[2],
-                self.planes[3],
-            ],
-            min,
-            max,
-            true,
-        );
-        if d03.cmplt(Vec4::ZERO).any() {
-            return false;
+        for plane in &self.planes {
+            if Self::eval_plane(*plane, min, max, true) < 0.0 {
+                return false;
+            }
         }
-        let d45 = Self::eval4(
-            [
-                self.planes[4],
-                self.planes[5],
-                self.planes[4],
-                self.planes[5],
-            ],
-            min,
-            max,
-            true,
-        );
-        !d45.cmplt(Vec4::ZERO).any()
+        true
     }
     /// Whether a camera-relative sphere is at least partly inside. Frustum
     /// planes are normalized, so each test needs only one dot product and a
@@ -112,29 +91,12 @@ impl Frustum {
             let (min, max) = w.envelope(center - radius, center + radius);
             return self.warped(None).intersects(min, max);
         }
-        let limit = Vec4::splat(-radius);
-        let d03 = Self::eval4_point(
-            [
-                self.planes[0],
-                self.planes[1],
-                self.planes[2],
-                self.planes[3],
-            ],
-            center,
-        );
-        if d03.cmplt(limit).any() {
-            return false;
+        for plane in &self.planes {
+            if Self::eval_plane_point(*plane, center) < -radius {
+                return false;
+            }
         }
-        let d45 = Self::eval4_point(
-            [
-                self.planes[4],
-                self.planes[5],
-                self.planes[4],
-                self.planes[5],
-            ],
-            center,
-        );
-        !d45.cmplt(limit).any()
+        true
     }
     /// Depth clip planes alone: X/Y projection jitter cannot change this test.
     /// Retaining side-of-screen geometry makes this safe before TAA selects a phase.
@@ -144,18 +106,12 @@ impl Frustum {
             return true;
         }
         let (min, max) = self.bent(min, max);
-        let d45 = Self::eval4(
-            [
-                self.planes[4],
-                self.planes[5],
-                self.planes[4],
-                self.planes[5],
-            ],
-            min,
-            max,
-            true,
-        );
-        !d45.cmplt(Vec4::ZERO).any()
+        for plane in &self.planes[4..] {
+            if Self::eval_plane(*plane, min, max, true) < 0.0 {
+                return false;
+            }
+        }
+        true
     }
     /// Whether the camera-relative box `min..max` is entirely inside. Then
     /// `intersects` accepts every box within it: each plane's distance only
@@ -164,32 +120,13 @@ impl Frustum {
     #[inline]
     pub fn contains(&self, min: Vec3, max: Vec3) -> bool {
         let (min, max) = self.bent(min, max);
-        let d03 = Self::eval4(
-            [
-                self.planes[0],
-                self.planes[1],
-                self.planes[2],
-                self.planes[3],
-            ],
-            min,
-            max,
-            false,
-        );
-        if !d03.cmpge(Vec4::ZERO).all() {
-            return false;
+        for plane in &self.planes {
+            let d = Self::eval_plane(*plane, min, max, false);
+            if d < 0.0 || d.is_nan() {
+                return false;
+            }
         }
-        let d45 = Self::eval4(
-            [
-                self.planes[4],
-                self.planes[5],
-                self.planes[4],
-                self.planes[5],
-            ],
-            min,
-            max,
-            false,
-        );
-        d45.cmpge(Vec4::ZERO).all()
+        true
     }
     /// Whether the camera-relative `point` is on or inside every plane (vanilla's
     /// `Frustum.pointInFrustum`). A point that is not finite is kept: a test that cannot
@@ -201,28 +138,13 @@ impl Frustum {
             return true;
         }
         let point = self.warp.map_or(point, |w| w.point(point));
-        let d03 = Self::eval4_point(
-            [
-                self.planes[0],
-                self.planes[1],
-                self.planes[2],
-                self.planes[3],
-            ],
-            point,
-        );
-        if !d03.cmpge(Vec4::ZERO).all() {
-            return false;
+        for plane in &self.planes {
+            let d = Self::eval_plane_point(*plane, point);
+            if d < 0.0 || d.is_nan() {
+                return false;
+            }
         }
-        let d45 = Self::eval4_point(
-            [
-                self.planes[4],
-                self.planes[5],
-                self.planes[4],
-                self.planes[5],
-            ],
-            point,
-        );
-        d45.cmpge(Vec4::ZERO).all()
+        true
     }
     /// The same frustum seen from a camera moved `blocks` back along the view direction
     /// (vanilla's `Frustum.offset`): the sides open up near the camera and the near plane
