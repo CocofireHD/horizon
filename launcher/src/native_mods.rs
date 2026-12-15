@@ -4287,7 +4287,10 @@ mod tests {
         let Err(Failed::Worlds(stake)) = stopped else {
             panic!("a world saved with the mods must stop the build");
         };
-        assert_eq!(stake.worlds, ["Solo", "Home"]);
+        // Directory order differs by platform; both worlds are at stake.
+        assert_eq!(stake.worlds.len(), 2);
+        assert!(stake.worlds.contains(&"Home".to_string()));
+        assert!(stake.worlds.contains(&"Solo".to_string()));
         assert_eq!(stake.mods, ["greeter", "other"]);
         assert!(
             stake.text.contains("greeter and other don't fit"),
