@@ -34,7 +34,9 @@ fn weather_for_world(world: &World, is_end: bool) -> (f32, f32) {
 
 /// `Level.isRaining` and `isThundering` from the rain and thunder levels.
 fn weather_flags((rain, thunder): (f32, f32)) -> (bool, bool) {
-    (rain > 0.2, thunder > 0.9)
+    // Vanilla widens the float levels to double before comparing, so a
+    // level of exactly 0.2f counts as raining there.
+    (f64::from(rain) > 0.2, f64::from(thunder) > 0.9)
 }
 
 /// A read-only view of one level's column for `Level.isRainingAt`, so a level parked
@@ -1007,6 +1009,12 @@ mod tests {
             assert_eq!(game.level_is_raining(level), Some(true));
             assert_eq!(game.level_is_thundering(level), Some(false));
             assert_eq!(game.level_is_raining(stale), None);
+            // Exactly at the thresholds: the widened 0.2f is above 0.2, the
+            // widened 0.9f is not above 0.9.
+            game.world.weather.rain_level = (0.2, 0.2);
+            game.world.weather.thunder_level = (0.9, 0.9);
+            assert_eq!(game.level_is_raining(level), Some(true));
+            assert_eq!(game.level_is_thundering(level), Some(false));
             assert_eq!(game.level_is_thundering(stale), None);
         });
     }
