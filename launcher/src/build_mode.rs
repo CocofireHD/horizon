@@ -664,7 +664,14 @@ impl Launcher {
         let t = self.theme;
         // The same build again: on the base it stopped on, the worlds backed up first.
         let base = stake.base.clone();
-        let stay = Self::stay_choice_label(&stake.stay, &stake.base);
+        // The label names the build played now, read at render: the stop
+        // captured `stake.stay` earlier, and the player may have changed
+        // version since (#24312 review on #24311).
+        let current = self
+            .selected_instance()
+            .map(|instance| native_mods::playing(instance))
+            .unwrap_or_default();
+        let stay = Self::stay_choice_label(&current, &stake.base);
         div()
             .flex()
             .flex_col()
