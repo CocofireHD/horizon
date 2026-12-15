@@ -636,6 +636,40 @@ mod tests {
     }
 
     #[test]
+    fn default_inner_fields_encode_elided() {
+        let stack = |snbt: &str| {
+            let components = horizon_core::nbt::parse_snbt(snbt).unwrap().0;
+            item_from_nbt(&Tag::compound([
+                ("id", string("minecraft:stone")),
+                ("count", Tag::Int(1)),
+                ("components", components),
+            ]))
+            .unwrap()
+        };
+        let death = stack(r#"{"minecraft:death_protection":{death_effects:[]}}"#);
+        assert_eq!(
+            item_to_nbt(&death)
+                .get("components")
+                .and_then(|c| c.get("minecraft:death_protection")),
+            Some(&Tag::Compound(Default::default()))
+        );
+        let attrs = stack(
+            r#"{"minecraft:attribute_modifiers":{modifiers:[{type:"minecraft:generic.armor",amount:1.0d,operation:"add_value",slot:"any"}]}}"#,
+        );
+        let encoded = item_to_nbt(&attrs);
+        let first = encoded
+            .get("components")
+            .and_then(|c| c.get("minecraft:attribute_modifiers"))
+            .and_then(|m| m.get("modifiers"))
+            .and_then(|modifiers| match modifiers {
+                Tag::List(modifiers) => modifiers.first().cloned(),
+                _ => None,
+            })
+            .expect("one modifier");
+        assert_eq!(first.get("slot"), None, "{first:?}");
+    }
+
+    #[test]
     fn runtime_counts_remain_independent_of_the_nbt_decode_range() {
         let stack = crate::items::ItemStack::new("minecraft:diamond_sword", 1000);
         assert_eq!(stack.count, 1000);

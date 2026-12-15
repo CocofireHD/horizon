@@ -1709,6 +1709,32 @@ fn canonical_other_component(id: &str, tag: &Tag) -> Tag {
             }
         }
     }
+    // Codec defaults are elided on encode: an empty `death_effects` list
+    // and an attribute modifier's default `slot:"any"`.
+    match id {
+        "minecraft:death_protection" => {
+            if let Tag::Compound(fields) = &mut value
+                && matches!(fields.get(&JavaString::from("death_effects")), Some(Tag::List(effects)) if effects.is_empty())
+            {
+                fields.remove(&JavaString::from("death_effects"));
+            }
+        }
+        "minecraft:attribute_modifiers" => {
+            if let Tag::Compound(fields) = &mut value
+                && let Some(Tag::List(modifiers)) = fields.get_mut(&JavaString::from("modifiers"))
+            {
+                for modifier in modifiers.iter_mut() {
+                    if let Some(Tag::String(slot)) = modifier.get("slot")
+                        && slot.to_string_lossy() == "any"
+                        && let Tag::Compound(entry) = modifier
+                    {
+                        entry.remove(&JavaString::from("slot"));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
     value
 }
 /// The saved `DataComponentPatch.CODEC` compound, or None when default.
