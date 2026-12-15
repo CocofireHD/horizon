@@ -24,6 +24,7 @@ impl Fixture {
         }
     }
     pub(super) fn world(&self, folder: &str, name: &str) {
+        let settings = crate::save::new_world_gen_settings(123456, Default::default(), None, None);
         crate::save::write_dat(
             &self.title.saves.join(folder).join("level.dat"),
             Tag::compound([
@@ -35,10 +36,7 @@ impl Fixture {
                         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                         ("GameType", Tag::Int(1)),
                         ("allowCommands", Tag::Byte(1)),
-                        (
-                            "WorldGenSettings",
-                            Tag::compound([("seed", Tag::Long(123456))]),
-                        ),
+                        ("WorldGenSettings", settings),
                         (
                             "Version",
                             Tag::compound([("Name", Tag::String("26.3".into()))]),
@@ -2335,30 +2333,8 @@ fn an_experimental_world_is_backed_up_then_opened_without_asking_again() {
                 ]),
             ),
         ]);
-        let overworld = Tag::compound([("type", Tag::String("minecraft:overworld".into()))]);
-        let end = Tag::compound([
-            ("type", Tag::String("minecraft:the_end".into())),
-            (
-                "generator",
-                Tag::compound([
-                    ("type", Tag::String("minecraft:noise".into())),
-                    ("settings", Tag::String("minecraft:end".into())),
-                    (
-                        "biome_source",
-                        Tag::compound([("type", Tag::String("minecraft:the_end".into()))]),
-                    ),
-                ]),
-            ),
-        ]);
-        if let Tag::Compound(map) = settings {
-            map.insert(
-                "dimensions".into(),
-                Tag::compound([
-                    ("minecraft:overworld", overworld),
-                    ("minecraft:the_nether", nether),
-                    ("minecraft:the_end", end),
-                ]),
-            );
+        if let Some(Tag::Compound(dims)) = settings.get_mut("dimensions") {
+            dims.insert("minecraft:the_nether".into(), nether);
         }
     });
     let world = only_world(&f);
@@ -3350,4 +3326,95 @@ fn a_world_opened_by_path_holding_a_link_is_refused() {
         .to_string();
     assert!(why.contains("Found forbidden symlinks"), "{why}");
     assert!(world_management::validate_world_folder(&dir.path().join("linked")).is_err());
+}
+
+/// A world folder stamped `version` in its level.dat (`OptimizeWorldScreen.create` tests).
+fn optimize_world(f: &Fixture, folder: &str, version: i32) {
+    crate::save::write_dat(
+        &f.title.saves.join(folder).join("level.dat"),
+        Tag::compound([(
+            "Data",
+            Tag::compound([
+                ("LevelName", Tag::String(folder.into())),
+                ("version", Tag::Int(19133)),
+                ("DataVersion", Tag::Int(version)),
+                ("GameType", Tag::Int(1)),
+                (
+                    "WorldGenSettings",
+                    Tag::compound([("seed", Tag::Long(123456))]),
+                ),
+                (
+                    "Version",
+                    Tag::compound([("Name", Tag::String("26.3".into()))]),
+                ),
+            ]),
+        )]),
+    )
+    .unwrap();
+}
+fn optimize_entry(folder: &str) -> WorldEntry {
+    WorldEntry {
+        folder: folder.to_owned(),
+        name: folder.to_owned(),
+        game_mode: 1,
+        hardcore: false,
+        modified: std::time::SystemTime::now(),
+        commands: true,
+        version: String::new(),
+        locked: false,
+        corrupted: false,
+        incompatible: None,
+        file_fixing: false,
+        downgrade: false,
+        experimental: false,
+        manual_conversion: false,
+    }
+}
+fn saved_version(f: &Fixture, folder: &str) -> i32 {
+    let root = crate::save::read_dat(&f.title.saves.join(folder).join("level.dat")).unwrap();
+    horizon_world::datafix::files::data_version(root.get("Data").unwrap(), -1)
+}
+
+#[test]
+fn optimize_stamps_level_data_when_the_run_opens() {
+    let mut f = Fixture::new();
+    let old = horizon_world::DATA_VERSION - 1;
+    optimize_world(&f, "World", old);
+    f.title.begin_optimize(optimize_entry("World"), false);
+    assert!(matches!(f.title.mode, Mode::Optimize { .. }));
+    assert_eq!(
+        saved_version(&f, "World"),
+        horizon_world::DATA_VERSION,
+        "level.dat is stamped at create, before the upgrader finishes"
+    );
+    f.title.end_optimize(false);
+}
+
+#[test]
+fn optimize_refuses_a_world_whose_enabled_pack_stems_do_not_load() {
+    let mut f = Fixture::new();
+    let old = horizon_world::DATA_VERSION - 1;
+    optimize_world(&f, "World", old);
+    let pack = f.title.saves.join("World/datapacks/broken");
+    fs::create_dir_all(pack.join("data/minecraft/dimension")).unwrap();
+    fs::write(
+        pack.join("pack.mcmeta"),
+        format!(
+            r#"{{"pack":{{"pack_format":{},"description":"broken"}}}}"#,
+            horizon_core::version::DATA_PACK_FORMAT.0
+        ),
+    )
+    .unwrap();
+    fs::write(
+        pack.join("data/minecraft/dimension/broken.json"),
+        "{ not json",
+    )
+    .unwrap();
+    f.title.begin_optimize(optimize_entry("World"), false);
+    assert!(matches!(f.title.mode, Mode::Main));
+    assert_eq!(
+        saved_version(&f, "World"),
+        old,
+        "a refused optimize does not stamp"
+    );
 }

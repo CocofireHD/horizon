@@ -1408,6 +1408,25 @@ pub trait LevelAccess: BlockEntityNeighbors {
     fn day_time(&self) -> i64 {
         6000
     }
+    /// `EnvironmentAttributes.EYEBLOSSOM_OPEN` at `pos`
+    /// (`EyeblossomBlock.tryChangingState`, `FlowerPotBlock.randomTick`):
+    /// `Some(true)` opens, `Some(false)` closes, `None` (`TriState.DEFAULT`,
+    /// outside the day timeline) leaves the flower as it is. The default is
+    /// the built-in `minecraft:day` timeline's window (12600..23401); a level
+    /// sampling its own environment attributes — a data pack's timeline,
+    /// biome or dimension layer included — overrides it.
+    fn eyeblossom_open(&self, _pos: BlockPos) -> Option<bool> {
+        eyeblossom_open_window(self.dimension_type(), self.day_time())
+    }
+}
+
+/// The built-in `minecraft:day` timeline's `EYEBLOSSOM_OPEN` window (open
+/// from 12600 to 23400), `None` where the timeline is absent: the answer
+/// [`LevelAccess::eyeblossom_open`]'s default gives.
+pub(crate) fn eyeblossom_open_window(facts: &DimensionFacts, day_time: i64) -> Option<bool> {
+    facts
+        .has_timeline("minecraft:day")
+        .then(|| (12600..23401).contains(&day_time.rem_euclid(24000)))
 }
 
 /// Raw brightness as `Level.getRawBrightness(pos, skyDarken)`.
@@ -1416,9 +1435,19 @@ pub fn raw_brightness<L: LevelAccess + ?Sized>(level: &L, pos: BlockPos, sky_dar
 }
 
 /// Access only the gameplay fields needed by level behaviour tables.
-/// Both the JSON fallback and the client's typed decoder implement this.
+/// Accepted sources include the shared gameplay decoder and the client's compact projection.
 pub trait GameplayStateSource {
     fn flag(&self, name: &str) -> bool;
+    /// Deferred loaders can keep the final bit layout through to the world load.
+    fn gameplay_flags(&self) -> u32 {
+        let mut flags = 0;
+        for (name, bit) in data::state_flags::GAMEPLAY {
+            if self.flag(name) {
+                flags |= bit;
+            }
+        }
+        flags
+    }
     fn unsigned(&self, name: &str) -> u64;
     fn number(&self, name: &str) -> f64;
     fn text(&self, name: &str) -> &str;
