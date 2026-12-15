@@ -18,9 +18,6 @@ pub(in crate::game) struct SaveIndex {
     mob_unremoved: FxHashSet<u32>,
     /// Mob ids a mob alive and not removed has.
     mob_live: FxHashSet<u32>,
-    /// Boat and cart ids.
-    boats: FxHashSet<u32>,
-    carts: FxHashSet<u32>,
     /// The first index in `boats`/`carts` of each boat/cart id.
     boat_first: FxHashMap<u32, usize>,
     cart_first: FxHashMap<u32, usize>,
@@ -40,8 +37,6 @@ impl SaveIndex {
             mob_first: FxHashMap::default(),
             mob_unremoved: FxHashSet::default(),
             mob_live: FxHashSet::default(),
-            boats: game.boats.iter().map(|b| b.id).collect(),
-            carts: game.carts.iter().map(|c| c.id).collect(),
             boat_first: FxHashMap::default(),
             cart_first: FxHashMap::default(),
             riders_by_mount: FxHashMap::default(),
@@ -115,12 +110,13 @@ impl SaveIndex {
         self.mob_live.contains(&id)
     }
 
+
     pub(in crate::game) fn has_boat(&self, id: u32) -> bool {
-        self.boats.contains(&id)
+        self.boat_first.contains_key(&id)
     }
 
     pub(in crate::game) fn has_cart(&self, id: u32) -> bool {
-        self.carts.contains(&id)
+        self.cart_first.contains_key(&id)
     }
 
     /// The first index in `boats`/`carts` of the boat/cart with this id.
@@ -132,14 +128,10 @@ impl SaveIndex {
         self.cart_first.get(&id).copied()
     }
 
-    /// Whether any mob rides `id`: when not, it has no mob passengers.
-    pub(in crate::game) fn is_mounted(&self, id: u32) -> bool {
-        self.riders_by_mount.contains_key(&id)
-    }
-
     /// The riders of `id` as (vehicle order, mob id, object), by that order: the
-    /// walk in `mob_passenger_objects`, answered from the index.
-    pub(in crate::game) fn riders_of(&self, id: u32) -> &[(i64, u32, super::MobObject)] {
+    /// walk in `mob_passenger_objects`, answered from the index. Empty when
+    /// no mob not removed rides `id`.
+    pub(super) fn riders_of(&self, id: u32) -> &[(i64, u32, super::MobObject)] {
         self.riders_by_mount.get(&id).map_or(&[], Vec::as_slice)
     }
 
