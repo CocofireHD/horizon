@@ -4236,11 +4236,56 @@ mod tests {
     #[test]
     fn building_without_the_unfit_mods_builds_the_stock_game() {
         let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        let base = "developer-skip-all";
+        let resources = backend::resources(base);
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(resources.join("horizon-resources.json"), "{}").unwrap();
+        let game = backend::version_dir(base);
+        fs::write(game.join(".installed"), "").unwrap();
+        fs::write(
+            game.join("developer.json"),
+            serde_json::json!({"revision": A}).to_string(),
+        )
+        .unwrap();
+        if cfg!(windows) {
+            fs::copy(std::env::current_exe().unwrap(), game.join(backend::CLIENT)).unwrap();
+        }
+        let folder = dir("skip-all-mods");
+        write_native(&folder.join("earshot"), "earshot", A, B);
         let unfit = LeftOut {
             id: "earshot".into(),
-            version: "1.0.0".into(),
+            version: "0.3.0".into(),
             why: isolate::Why::Unfit("earshot doesn't fit".into()),
         };
+        let input = bundle_in(&folder.join("earshot")).unwrap().unwrap();
+        let platform = platform_for_game(base).unwrap();
+        let key = format!("{}:{base}", platform.cache_key().unwrap_or_default());
+        let version = version_for(
+            A,
+            MIXINS_REV,
+            Profile::Optimized,
+            Target::Client,
+            Some(&key),
+            std::slice::from_ref(&input),
+        )
+        .unwrap();
+        let out = backend::version_dir(&version);
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join(".installed"), "").unwrap();
+        fs::write(out.join(backend::CLIENT), "stock game").unwrap();
+        fs::write(
+            out.join("native-mods.json"),
+            serde_json::json!({
+                "base": base,
+                "horizon": A,
+                "target": "client",
+                "left_out": [unfit.to_json()],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
         let mut calls = 0;
         let result = isolated(
             |skip| {
@@ -4250,23 +4295,30 @@ mod tests {
                         left: vec![unfit.clone()],
                         error: "earshot doesn't fit".into(),
                         compiling: false,
+                        grouped: false,
                     });
                 }
-                assert_eq!(skip.len(), 1);
-                assert_eq!(skip[0].id, unfit.id);
-                Ok(Built {
-                    version: "base".into(),
-                    plan: Plan::Prebuilt,
-                    profile: Profile::default(),
-                    secs: 0,
-                    left_out: skip.to_vec(),
-                })
+                pipeline(
+                    &lease,
+                    base,
+                    &folder,
+                    Profile::Optimized,
+                    Target::Client,
+                    BuildOptions {
+                        check_consent: false,
+                        skip,
+                        ..BuildOptions::default()
+                    },
+                    &|_| {},
+                )
             },
             &|_| {},
         );
         let built = result.unwrap();
+        assert_eq!(built.version, version);
         assert_eq!(built.left_out, [unfit]);
         assert_eq!(calls, 2);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
