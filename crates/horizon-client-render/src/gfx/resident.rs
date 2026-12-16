@@ -2,7 +2,7 @@
 //! per-frame culling walk: a column whose box misses the frustum or lies past
 //! the render distance rejects all of its sections with one test, and the
 //! sections that remain are reached by index rather than by hashing keys.
-use super::{Cull, Frustum, SectionKey};
+use super::{Cull, Frustum, SectionKey, view_frustum::WalkFrustum};
 use crate::fast_hash::{FxHashMap, FxHashSet};
 use crate::streaming::in_view_distance;
 use glam::{DVec3, Vec3};
@@ -99,7 +99,8 @@ impl<T> Resident<T> {
     /// control byte.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
-        self.flight.candidates.capacity() * size_of::<Visible>()
+        (self.flight.candidates.capacity() + self.flight.sort_scratch.capacity())
+            * size_of::<Visible>()
             + self.flight.edges.capacity() * size_of::<u32>()
             + self.items.capacity() * size_of::<(SectionKey, T)>()
             + self.bounds.capacity() * size_of::<Option<[Vec3; 2]>>()
@@ -460,6 +461,7 @@ struct Flight {
     key: Option<FlightKey>,
     region: Option<[DVec3; 2]>,
     candidates: Vec<Visible>,
+    sort_scratch: Vec<Visible>,
     /// For each candidate slot: the column to retest, or ALWAYS for the interior.
     edges: Vec<u32>,
 }
@@ -475,6 +477,26 @@ struct FlightKey {
 }
 
 impl<T> Resident<T> {
+    #[inline(never)]
+    fn rebuild_camera_visible(
+        &mut self,
+        camera: DVec3,
+        radius: i32,
+        view: &Frustum,
+        reachable: impl Fn(SectionKey) -> bool,
+        out: &mut Vec<Visible>,
+    ) {
+        self.visible_unsorted(
+            camera,
+            radius,
+            &WalkFrustum::new(view),
+            reachable,
+            |_, _| false,
+            out,
+        );
+        sort_camera_visible(out, &mut self.flight.sort_scratch);
+    }
+
     /// Ordinary, unwarped camera only. The key tracks the graph whose `contains`
     /// is `reachable`; changes to slots, columns, bounds and min_y forget the key.
     /// Marks need no invalidation: this walk is never the marked-only one.
@@ -499,7 +521,7 @@ impl<T> Resident<T> {
         if self.flight.key.as_ref() != Some(&key) || !camera.is_finite() {
             self.flight.key = Some(key);
             self.flight.region = None;
-            return self.visible(camera, radius, view, reachable, |_, _| false, out);
+            return self.rebuild_camera_visible(camera, radius, view, reachable, out);
         }
         let flight = &mut self.flight;
         let fresh = !flight
@@ -759,6 +781,54 @@ fn sort_visible(out: &mut [Visible]) {
         }
         start = end;
     }
+}
+
+fn sort_camera_visible(out: &mut Vec<Visible>, scratch: &mut Vec<Visible>) {
+    if out.len() < 1024 || out.len() > 32_768 {
+        sort_visible(out);
+        return;
+    }
+    // Finer bins and a linear scatter avoid moving large Visible records
+    // repeatedly in an in-place bucket cycle. The scratch stays with the
+    // camera and is released on a resident-store shrink.
+    const SHIFT: u32 = 43;
+    const CAMERA_BUCKETS: usize = SORT_BUCKETS << (45 - SHIFT);
+    let base = BUCKET_BASE << (45 - SHIFT);
+
+    let bucket = |x: u64| {
+        (x >> SHIFT)
+            .saturating_sub(base)
+            .min((CAMERA_BUCKETS - 1) as u64) as usize
+    };
+    let mut offsets = [0u32; CAMERA_BUCKETS];
+    let mut ends = [0u32; CAMERA_BUCKETS];
+    for v in out.iter() {
+        ends[bucket(v.distance)] += 1;
+    }
+    let mut sum = 0;
+    let last = ends.iter().rposition(|&n| n > 0).unwrap();
+    for (start, end) in offsets[..=last].iter_mut().zip(&mut ends[..=last]) {
+        *start = sum;
+        sum += *end;
+        *end = sum;
+    }
+    scratch.resize(out.len(), out[0]);
+    for &v in out.iter() {
+        let p = &mut offsets[bucket(v.distance)];
+        scratch[*p as usize] = v;
+        *p += 1;
+    }
+    let mut start = 0;
+    for &end in &ends[..=last] {
+        let end = end as usize;
+        if end - start > 1 {
+            scratch[start..end].sort_unstable_by(|a, b| {
+                a.distance.cmp(&b.distance).then_with(|| a.key.cmp(&b.key))
+            });
+        }
+        start = end;
+    }
+    std::mem::swap(out, scratch);
 }
 
 /// Whether the section at `key` is drawn: its column within the render
