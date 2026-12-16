@@ -533,6 +533,7 @@ impl Launcher {
                 Some(_) => pal.warn,
                 None => pal.danger,
             };
+            let error_copy_text = e.clone();
             let mut message = self.panel().child(
                 div()
                     .flex()
@@ -558,6 +559,17 @@ impl Launcher {
                                     .map(|id| self.switch_off_button(id, cx)),
                             )
                             .children(self.refusal_button(e, cx))
+                            .child(
+                                button("native-copy-error", tr("Copy error"), Kind::Ghost, &t)
+                                    .on_click(move |_: &ClickEvent, _, cx| {
+                                        copy_to_clipboard(
+                                            cx,
+                                            gpui::ClipboardItem::new_string(
+                                                error_copy_text.clone(),
+                                            ),
+                                        )
+                                    }),
+                            )
                             .child(
                                 button("native-show-log", tr("View build log"), Kind::Ghost, &t)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -729,6 +741,10 @@ impl Launcher {
             .items_center()
             .gap(px(6.))
             .children(Stage::ALL.map(|s| {
+                let label = match (s, self.native_prepare_first.as_ref().and_then(|p| p.step())) {
+                    (Stage::Prepare, Some(step)) => tr(step.name()),
+                    _ => s.label(),
+                };
                 let (color, glyph) = match stage {
                     Some(now) if now == s => (pal.accent, None),
                     Some(now) if now > s => (pal.success, Some("tick-02")),
@@ -743,7 +759,7 @@ impl Launcher {
                     .rounded_full()
                     .bg(color.opacity(if stage == Some(s) { 0.18 } else { 0.1 }))
                     .children(glyph.map(|g| ui::icon(g, 12., color)))
-                    .child(text_in(12., color).child(s.label()))
+                    .child(text_in(12., color).child(label))
             }));
         let radius = horizon_theme::glass::radius::CONTROL;
         let icons = div()
@@ -818,7 +834,11 @@ impl Launcher {
                     .child(icons),
             )
             .child(bar)
-            .child(text_in(13., pal.muted).truncate().child(step.to_owned()))
+            .child(
+                ui::tabular(text_in(13., pal.muted))
+                    .truncate()
+                    .child(step.to_owned()),
+            )
             .children(self.first_build.map(|bytes| {
                 text_in(13., pal.muted).child(trf(
                     "First time only: Horizon downloads a compiler ({size}) and the mod tools for this game. Later builds take seconds.",

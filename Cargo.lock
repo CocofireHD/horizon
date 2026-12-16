@@ -2981,6 +2981,7 @@ name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
  "horizon-antidupe",
+ "horizon-chat-filter",
  "horizon-chunk-native",
  "horizon-client",
  "horizon-engine-slots",
@@ -3076,6 +3077,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "proc-macro2",
+ "quote",
  "serde",
  "serde_json",
  "sha2 0.10.9",
