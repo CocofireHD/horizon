@@ -258,6 +258,70 @@ impl Frustum {
         }
     }
 }
+/// Prepare the two SIMD plane groups once for a visibility walk.
+pub(super) struct WalkFrustum<'a> {
+    view: &'a Frustum,
+    sides: PlaneGroup,
+    depth: PlaneGroup,
+}
+
+struct PlaneGroup {
+    rows: glam::Mat4,
+    sx: glam::BVec4A,
+    sy: glam::BVec4A,
+    sz: glam::BVec4A,
+}
+
+impl PlaneGroup {
+    #[inline]
+    fn new(planes: [Vec4; 4]) -> Self {
+        let rows = glam::Mat4::from_cols_array_2d(&planes.map(|p| p.to_array())).transpose();
+        Self {
+            sx: rows.x_axis.cmpge(Vec4::ZERO),
+            sy: rows.y_axis.cmpge(Vec4::ZERO),
+            sz: rows.z_axis.cmpge(Vec4::ZERO),
+            rows,
+        }
+    }
+
+    #[inline(always)]
+    fn eval(&self, hi: Vec3, lo: Vec3) -> Vec4 {
+        let x = Vec4::select(self.sx, Vec4::splat(hi.x), Vec4::splat(lo.x));
+        let y = Vec4::select(self.sy, Vec4::splat(hi.y), Vec4::splat(lo.y));
+        let z = Vec4::select(self.sz, Vec4::splat(hi.z), Vec4::splat(lo.z));
+        (((self.rows.x_axis * x) + (self.rows.y_axis * y)) + (self.rows.z_axis * z))
+            + self.rows.w_axis
+    }
+}
+
+impl<'a> WalkFrustum<'a> {
+    #[inline]
+    pub(super) fn new(view: &'a Frustum) -> Self {
+        let [a, b, c, d, e, f] = view.planes;
+        Self {
+            view,
+            sides: PlaneGroup::new([a, b, c, d]),
+            depth: PlaneGroup::new([e, f, e, f]),
+        }
+    }
+}
+
+impl super::Cull for WalkFrustum<'_> {
+    #[inline]
+    fn intersects(&self, min: Vec3, max: Vec3) -> bool {
+        let (min, max) = self.view.bent(min, max);
+        !self.sides.eval(max, min).cmplt(Vec4::ZERO).any()
+            && !self.depth.eval(max, min).cmplt(Vec4::ZERO).any()
+    }
+
+    #[inline]
+    fn contains(&self, min: Vec3, max: Vec3) -> bool {
+        let (min, max) = self.view.bent(min, max);
+        self.sides.eval(min, max).cmpge(Vec4::ZERO).all()
+            && self.depth.eval(min, max).cmpge(Vec4::ZERO).all()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Frustum, Vec3};
@@ -411,69 +475,5 @@ mod tests {
         ] {
             assert_eq!(flat.contains_point(p), moved.contains_point(p));
         }
-    }
-}
-
-/// Prepare the two SIMD plane groups once for a visibility walk.
-pub(super) struct WalkFrustum<'a> {
-    view: &'a Frustum,
-    sides: PlaneGroup,
-    depth: PlaneGroup,
-}
-
-struct PlaneGroup {
-    rows: glam::Mat4,
-    sx: glam::BVec4A,
-    sy: glam::BVec4A,
-    sz: glam::BVec4A,
-}
-
-impl PlaneGroup {
-    #[inline]
-    fn new(planes: [Vec4; 4]) -> Self {
-        let rows = glam::Mat4::from_cols_array_2d(&planes.map(|p| p.to_array())).transpose();
-        Self {
-            sx: rows.x_axis.cmpge(Vec4::ZERO),
-            sy: rows.y_axis.cmpge(Vec4::ZERO),
-            sz: rows.z_axis.cmpge(Vec4::ZERO),
-            rows,
-        }
-    }
-
-    #[inline(always)]
-    fn eval(&self, hi: Vec3, lo: Vec3) -> Vec4 {
-        let x = Vec4::select(self.sx, Vec4::splat(hi.x), Vec4::splat(lo.x));
-        let y = Vec4::select(self.sy, Vec4::splat(hi.y), Vec4::splat(lo.y));
-        let z = Vec4::select(self.sz, Vec4::splat(hi.z), Vec4::splat(lo.z));
-        (((self.rows.x_axis * x) + (self.rows.y_axis * y)) + (self.rows.z_axis * z))
-            + self.rows.w_axis
-    }
-}
-
-impl<'a> WalkFrustum<'a> {
-    #[inline]
-    pub(super) fn new(view: &'a Frustum) -> Self {
-        let [a, b, c, d, e, f] = view.planes;
-        Self {
-            view,
-            sides: PlaneGroup::new([a, b, c, d]),
-            depth: PlaneGroup::new([e, f, e, f]),
-        }
-    }
-}
-
-impl super::Cull for WalkFrustum<'_> {
-    #[inline]
-    fn intersects(&self, min: Vec3, max: Vec3) -> bool {
-        let (min, max) = self.view.bent(min, max);
-        !self.sides.eval(max, min).cmplt(Vec4::ZERO).any()
-            && !self.depth.eval(max, min).cmplt(Vec4::ZERO).any()
-    }
-
-    #[inline]
-    fn contains(&self, min: Vec3, max: Vec3) -> bool {
-        let (min, max) = self.view.bent(min, max);
-        self.sides.eval(min, max).cmpge(Vec4::ZERO).all()
-            && self.depth.eval(min, max).cmpge(Vec4::ZERO).all()
     }
 }
