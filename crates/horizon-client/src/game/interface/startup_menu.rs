@@ -462,8 +462,7 @@ pub(super) fn spawn_loader(
                     });
             let result = root
                 .and_then(|root| {
-                    let source = root.source().clone();
-                    load_resources(
+                    super::resource_load::load_resources_with_source(
                         root,
                         super::pack_finders::data_packs(&mod_sources),
                         world.as_deref(),
@@ -473,7 +472,7 @@ pub(super) fn spawn_loader(
                         true,
                         load_role,
                         &progress,
-                        &mut |gui, root| {
+                        &mut |gui, root, source| {
                             let _ = sender.send(LoaderMsg::Ui(
                                 gui,
                                 root.to_path_buf(),

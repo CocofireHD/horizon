@@ -1209,29 +1209,34 @@ pub fn resources(
 /// The merged source's `pack.mcmeta`: the topmost readable pack document
 /// (the game's own base first, then the packs in load order, overlays after
 /// their pack's root) with every pack's `language` declarations unioned in,
-/// later packs winning per code. Vanilla's LanguageManager collects the
-/// languages per pack; discovery here reads one document, and `pack_files`
-/// never indexes a pack's root `pack.mcmeta`, so without this a pack-only
-/// language is loadable but never offered. `None` when nothing declares a
-/// language (the base document already in the index then stands).
+/// first declaration winning per code (matching vanilla's
+/// `LanguageManager.extractLanguages`, which uses `putIfAbsent` over
+/// `listPacks()`). Vanilla's LanguageManager collects the languages per pack;
+/// discovery here reads one document, and `pack_files` never indexes a pack's
+/// root `pack.mcmeta`, so without this a pack-only language is loadable but
+/// never offered. `None` when nothing declares a language (the base document
+/// already in the index then stands).
 fn merged_pack_mcmeta(
     base: &crate::resource_source::ResourceSource,
     packs: &[Pack],
 ) -> Option<Vec<u8>> {
-    fn absorb(into: &mut serde_json::Map<String, serde_json::Value>, value: &serde_json::Value) {
-        if let Some(map) = value.get("language").and_then(|l| l.as_object()) {
+    let mut languages = serde_json::Map::new();
+    let mut topmost: Option<serde_json::Map<String, serde_json::Value>> = None;
+    let mut visit = |bytes: &[u8]| {
+        let Some(serde_json::Value::Object(obj)) = parse_meta(bytes) else {
+            return;
+        };
+        if let Some(map) = obj.get("language").and_then(|l| l.as_object()) {
             for (code, info) in map {
-                into.insert(code.clone(), info.clone());
+                languages
+                    .entry(code.clone())
+                    .or_insert_with(|| info.clone());
             }
         }
-    }
-    let mut languages = serde_json::Map::new();
-    let mut topmost: Option<serde_json::Value> = None;
-    if let Ok(bytes) = base.read("pack.mcmeta")
-        && let Ok(value) = serde_json::from_slice(&bytes)
-    {
-        absorb(&mut languages, &value);
-        topmost = Some(value);
+        topmost = Some(obj);
+    };
+    if let Ok(bytes) = base.read("pack.mcmeta") {
+        visit(&bytes);
     }
     for pack in packs {
         let Ok(source) = pack.source.open() else {
@@ -1240,22 +1245,17 @@ fn merged_pack_mcmeta(
         for root in
             std::iter::once(String::new()).chain(pack.overlays.iter().map(|o| format!("{o}/")))
         {
-            let Ok(bytes) = source.read(&format!("{root}pack.mcmeta")) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_slice(&bytes) else {
-                continue;
-            };
-            absorb(&mut languages, &value);
-            topmost = Some(value);
+            if let Ok(bytes) = source.read(&format!("{root}pack.mcmeta")) {
+                visit(&bytes);
+            }
         }
     }
     if languages.is_empty() {
         return None;
     }
     let mut top = topmost?;
-    top["language"] = serde_json::Value::Object(languages);
-    serde_json::to_vec(&top).ok()
+    top.insert("language".into(), serde_json::Value::Object(languages));
+    serde_json::to_vec(&serde_json::Value::Object(top)).ok()
 }
 
 fn merged_resources(
@@ -2211,7 +2211,7 @@ mod tests {
         write(
             &low,
             "pack.mcmeta",
-            br#"{"pack":{"pack_format":99},"language":{"xx_yy":{"name":"Xh","region":"Yland"}}}"#,
+            b"\xEF\xBB\xBF{\"pack\":{\"pack_format\":99},\"language\":{\"xx_yy\":{\"name\":\"Xh\",\"region\":\"Yland\"}}} // signed",
         );
         write(&low, "assets/minecraft/lang/xx_yy.json", b"{}");
         let high = root.join("high");
@@ -2220,23 +2220,23 @@ mod tests {
             "pack.mcmeta",
             br#"{"pack":{"pack_format":100},"language":{"zz_zz":{"name":"Zed","region":"Zland"},"xx_yy":{"name":"Xh2","region":"Yland"}}}"#,
         );
+        write(&high, "bad_overlay/pack.mcmeta", b"[]");
         write(&high, "assets/minecraft/lang/zz_zz.json", b"{}");
         write(&high, "assets/minecraft/lang/xx_yy.json", b"{}");
-        let packs = [
-            Pack::mod_layer("low".into(), Source::Dir(low)),
-            Pack::mod_layer("high".into(), Source::Dir(high)),
-        ];
+        let mut high_pack = Pack::mod_layer("high".into(), Source::Dir(high));
+        high_pack.overlays.push("bad_overlay".into());
+        let packs = [Pack::mod_layer("low".into(), Source::Dir(low)), high_pack];
         let loaded = resources(ResourceSource::directory(vanilla), &packs).unwrap();
         let meta: serde_json::Value =
             serde_json::from_slice(&loaded.read("pack.mcmeta").unwrap()).unwrap();
         assert_eq!(
             meta["pack"]["pack_format"], 100,
-            "the topmost pack's document"
+            "the topmost object pack document"
         );
         let languages = meta["language"].as_object().unwrap();
         assert_eq!(
-            languages["xx_yy"]["name"], "Xh2",
-            "the later pack wins per code"
+            languages["xx_yy"]["name"], "Xh",
+            "the first declaration wins per code (vanilla putIfAbsent)"
         );
         assert!(languages.contains_key("zz_zz") && languages.contains_key("en_us"));
         let codes: Vec<String> = crate::lang::available(&[&loaded])
