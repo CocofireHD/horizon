@@ -5331,6 +5331,7 @@ mod tests {
             Profile::Optimized,
             Target::Client,
             Some(&key),
+            None,
             std::slice::from_ref(&input),
         )
         .unwrap();
