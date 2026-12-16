@@ -117,6 +117,19 @@ fn the_options_sizing_the_shadow_map_need_no_override() {
         &manifest(""),
         "option \"shadow_size\": no stage declares `override shadow_size: u32`",
     );
+    // The engine draws the entities into the map or not: their option needs no override either.
+    let mut files = sample().files;
+    let text = manifest("resolution_option = \"shadow_size\"\nentities_option = \"mob_shadows\"\n");
+    let text = format!(
+        "{text}[[options]]\nid = \"mob_shadows\"\nname = \"Mob shadows\"\ntype = \"bool\"\n\
+         default = true\n"
+    );
+    files.insert(MANIFEST.into(), text.into_bytes());
+    let report = check(&Pack::from_files(files).unwrap()).unwrap();
+    assert_eq!(
+        report.shadow.unwrap().entities_option.as_deref(),
+        Some("mob_shadows")
+    );
 }
 
 #[test]
@@ -242,6 +255,54 @@ file = "post.wgsl"
     check(&pack).unwrap();
     let composed = horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
     assert!(!composed.contains("boss_battle: u32"));
+}
+
+#[test]
+fn naming_any_player_field_exposes_the_group() {
+    let manifest = r#"
+schema = 1
+id = "player_state"
+name = "Player state"
+version = "1"
+api = "0.2"
+[[post]]
+file = "post.wgsl"
+"#;
+    for expression in [
+        "frame.health",
+        "frame.mood",
+        "f32(frame.is_gliding)",
+        "f32(frame.first_person)",
+    ] {
+        let post = format!(
+            "fn post(input: PostInput) -> vec4<f32> {{ return input.color * {expression}; }}"
+        );
+        let files = [(MANIFEST, manifest), ("post.wgsl", post.as_str())]
+            .map(|(k, v)| (k.to_owned(), v.as_bytes().to_vec()))
+            .into();
+        let pack = Pack::from_files(files).unwrap();
+        check(&pack).unwrap();
+        let composed =
+            horizon_shader_api::stages::compose(&pack, StageKind::Post, "post.wgsl").text;
+        assert!(composed.contains("health: f32"));
+        assert!(composed.contains("max_health: f32"));
+        assert!(composed.contains("food: f32"));
+        assert!(composed.contains("air: f32"));
+        assert!(composed.contains("armor: f32"));
+        assert!(composed.contains("mood: f32"));
+        assert!(composed.contains("is_hurt: u32"));
+        assert!(composed.contains("is_burning: u32"));
+        assert!(composed.contains("is_sneaking: u32"));
+        assert!(composed.contains("is_sprinting: u32"));
+        assert!(composed.contains("is_swimming: u32"));
+        assert!(composed.contains("is_gliding: u32"));
+        assert!(composed.contains("is_spectator: u32"));
+        assert!(composed.contains("is_invisible: u32"));
+        assert!(composed.contains("is_riding: u32"));
+        assert!(composed.contains("is_on_ground: u32"));
+        assert!(composed.contains("right_handed: u32"));
+        assert!(composed.contains("first_person: u32"));
+    }
 }
 
 #[test]
