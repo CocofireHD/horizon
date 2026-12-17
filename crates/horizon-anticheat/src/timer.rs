@@ -16,6 +16,7 @@ const FLAG_WINDOW_MS: f64 = 10_000.0;
 pub struct Balance {
     pub ms: f64,
     window_ms: f64,
+    awaiting_first_tick: bool,
 }
 
 impl Default for Balance {
@@ -23,6 +24,7 @@ impl Default for Balance {
         Self {
             ms: 0.0,
             window_ms: FLAG_WINDOW_MS,
+            awaiting_first_tick: true,
         }
     }
 }
@@ -49,6 +51,11 @@ impl Balance {
     /// sustained speed-up is flagged again each time it gets that far ahead.
     pub fn tick_end(&mut self, tick_rate: f32, config: &TimerConfig) -> Option<f64> {
         self.ms -= 1000.0 / f64::from(tick_rate.max(1.0));
+        if std::mem::take(&mut self.awaiting_first_tick) {
+            // At join or a rate reset, this packet can finish a client tick already in
+            // progress when our clock started. Never carry that partial tick as debt.
+            self.ms = self.ms.max(0.0);
+        }
         if self.ms < -config.tolerance_ms {
             let ahead = -self.ms;
             self.ms = 0.0;
@@ -59,8 +66,7 @@ impl Balance {
 
     /// The tick rate changed or the player arrived: start again.
     pub fn reset(&mut self) {
-        self.ms = 0.0;
-        self.window_ms = FLAG_WINDOW_MS;
+        *self = Self::default();
     }
 }
 
@@ -114,6 +120,38 @@ mod tests {
         assert_eq!(run(&mut b, 50.0, 1.0, 600.0), 0);
         // A server that runs at 10 ticks a second handles two client ticks in each.
         assert_eq!(run(&mut b, 100.0, 2.0, 600.0), 0);
+    }
+
+    #[test]
+    fn first_tick_after_join_or_rate_change_can_arrive_before_the_first_credit() {
+        let c = TimerConfig {
+            tolerance_ms: 20.0,
+            ..TimerConfig::default()
+        };
+        let mut b = Balance::default();
+        for rate in [20.0, 10.0] {
+            b.elapse(0.0, &c);
+            assert_eq!(b.tick_end(rate, &c), None);
+            for _ in 0..50 {
+                b.elapse(1000.0 / f64::from(rate), &c);
+                assert_eq!(b.tick_end(rate, &c), None);
+            }
+            b.reset();
+        }
+    }
+
+    #[test]
+    fn only_the_first_tick_gets_starting_phase_credit() {
+        let c = TimerConfig {
+            tolerance_ms: 20.0,
+            ..TimerConfig::default()
+        };
+        let mut b = Balance::default();
+        assert_eq!(b.tick_end(20.0, &c), None);
+        // No server time elapsed between packet receipts. The second and third still
+        // count, including after a flag reset the balance.
+        assert_eq!(b.tick_end(20.0, &c), Some(50.0));
+        assert_eq!(b.tick_end(20.0, &c), Some(50.0));
     }
 
     #[test]
