@@ -59,6 +59,13 @@ impl RecorderConfig {
                 "anticheat.recorder: max_seconds is at least after_seconds, and above 0".into(),
             );
         }
+        // The initial window includes both sides of the flag; the extension cap alone cannot
+        // shorten it. Compare by subtraction (after_seconds already fits) to avoid overflow.
+        if self.enabled && self.before_seconds > self.max_seconds - self.after_seconds {
+            return Err(
+                "anticheat.recorder: max_seconds is at least before_seconds + after_seconds".into(),
+            );
+        }
         if self.enabled && self.dir.is_empty() {
             return Err("anticheat.recorder: dir is the folder the windows go to".into());
         }
@@ -68,6 +75,35 @@ impl RecorderConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_a_flag_window_that_cannot_fit_its_requested_context() {
+        for (before, after, max) in [(31, 10, 40), (41, 0, 40), (u32::MAX, 1, u32::MAX)] {
+            let config = format!(
+                "[anticheat.recorder]\nenabled = true\nbefore_seconds = {before}\nafter_seconds = {after}\nmax_seconds = {max}\n"
+            );
+            let error = crate::Config::from_server_toml(&config).unwrap_err();
+            assert!(error.contains("before_seconds + after_seconds"), "{error}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_flag_window_that_exactly_fits_its_requested_context() {
+        let config = crate::Config::from_server_toml(
+            "[anticheat.recorder]\nenabled = true\nbefore_seconds = 30\nafter_seconds = 10\nmax_seconds = 40",
+        )
+        .unwrap();
+        assert_eq!(config.recorder.max_seconds, 40);
+    }
+
+    #[test]
+    fn keeps_an_inactive_recorder_inactive_even_with_an_oversized_window() {
+        let config = crate::Config::from_server_toml(
+            "[anticheat.recorder]\nenabled = false\nbefore_seconds = 45\nafter_seconds = 10\nmax_seconds = 40",
+        )
+        .unwrap();
+        assert!(!config.recorder.enabled);
+    }
+
     /// The section docs/anticheat.md shows reads as the defaults: its keys are the settings'.
     #[test]
     fn the_documented_section_reads_as_the_defaults() {

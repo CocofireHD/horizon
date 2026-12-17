@@ -129,6 +129,9 @@ max_mb_per_day = 500        # nor once the day's windows reach this
 retention_days = 14         # older windows are deleted
 ```
 
+The server rejects an enabled recorder if `before_seconds + after_seconds` exceeds `max_seconds`:
+the initial window needs to fit the configured context on both sides of the flag.
+
 While it runs, each player's last turns of the replay are kept in memory (at most 8 MB a player, places and flags
 included; the flags at most 1 MB of it, and any over that are counted as "flags not kept"), with a
 keyframe every 5 seconds. Any flag of any check (logged only or not, a setback, a kick), and a random
