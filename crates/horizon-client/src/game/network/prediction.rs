@@ -438,7 +438,7 @@ impl Game<'_> {
             .and_then(|g| Self::charged_trident(g, &charge))
             .filter(|stack| !self.trident_next_damage_will_break(stack))
             .map_or(0.0, |stack| f64::from(self.trident_spin_strength(stack)));
-        if strength <= 0.0 || !self.guest_may_be_wet(conn) {
+        if !(strength > 0.0) || !self.guest_may_be_wet(conn) {
             return;
         }
         let Some(host) = self.lan.as_mut() else {
