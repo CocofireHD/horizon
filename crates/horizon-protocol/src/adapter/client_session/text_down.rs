@@ -178,7 +178,7 @@ pub(crate) fn block_entity_text_down(tag: &mut Tag) {
 }
 
 /// A text component in NBT form as a string of its JSON.
-pub(crate) fn json_text(tag: &Tag) -> Tag {
+fn json_text(tag: &Tag) -> Tag {
     let mut tag = tag.clone();
     component_down(&mut tag);
     Tag::String(JavaString(json::to_stable_string(&text_json(&tag))))

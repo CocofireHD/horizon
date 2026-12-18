@@ -1290,10 +1290,9 @@ fn registry_entry_text_down(version: ServerVersion, payload: &[u8]) -> Result<Ve
         let Some(Tag::Compound(compound)) = &mut entry.data else {
             continue;
         };
-        let before = compound.clone();
         for key in keys {
             if let Some(value) = compound.get_mut(&JavaString::from(*key)) {
-                *value = text_down::json_text(value);
+                text_down::component_down(value);
             }
         }
         if data.registry == "minecraft:chat_type" {
@@ -1301,23 +1300,9 @@ fn registry_entry_text_down(version: ServerVersion, payload: &[u8]) -> Result<Ve
                 if let Some(Tag::Compound(decoration)) = compound.get_mut(&JavaString::from(side))
                     && let Some(style) = decoration.get_mut(&JavaString::from("style"))
                 {
-                    *style = text_down::json_text(style);
+                    text_down::component_down(style);
                 }
             }
-        }
-        if *compound != before
-            && horizon_core::nbt::write_network_into(
-                entry.data.as_ref().unwrap(),
-                horizon_core::nbt::Limits::default(),
-                &mut Vec::new(),
-            )
-            .is_err()
-        {
-            // The JSON expansion passes the NBT string limit: refuse the packet
-            // rather than letting the writer replace the entry with `End`.
-            return Err(crate::Error::new(
-                "registry entry text too large to write for the older client",
-            ));
         }
     }
     let mut w = Writer::new();
@@ -1937,27 +1922,7 @@ mod tests {
     use crate::buf::Codec;
 
     #[test]
-    fn an_oversized_registry_entry_text_refuses_instead_of_vanishing() {
-        use horizon_core::nbt::Tag;
-        let s = ClientSession::new(ServerVersion::V1_21_4);
-        s.writing
-            .store(to_u8(State::Configuration), Ordering::Release);
-        let quotes = "\"".repeat(40000);
-        let packet = configuration::Clientbound::RegistryData(configuration::RegistryData {
-            registry: "minecraft:trim_material".into(),
-            entries: vec![configuration::RegistryEntry {
-                data: Some(Tag::compound([(
-                    "description",
-                    Tag::compound([("text", Tag::String(quotes.as_str().into()))]),
-                )])),
-                id: "minecraft:iron".into(),
-            }],
-        });
-        assert!(s.clientbound(&packet.encode()).is_err());
-    }
-
-    #[test]
-    fn registry_entry_text_takes_the_json_form_for_a_1_21_4_client() {
+    fn registry_entry_text_takes_the_1_21_4_compound_form() {
         use horizon_core::nbt::Tag;
         let styled = Tag::compound([
             ("text", Tag::String("x".into())),
@@ -1979,8 +1944,13 @@ mod tests {
             r.varint().unwrap();
             configuration::RegistryData::read(&mut r).unwrap()
         };
-        let is_json_click = |value: &Tag| matches!(value, Tag::String(s) if s.to_string_lossy().contains("clickEvent"));
-        // trim_material: description becomes a JSON string for 1.21.4, stays for 1.21.5.
+        // 1.21.4 spells the event `clickEvent` with a `value`; the text stays a compound.
+        let is_json_click = |value: &Tag| {
+            matches!(value, Tag::Compound(_))
+                && value.get("clickEvent").is_some()
+                && value.get("click_event").is_none()
+        };
+        // trim_material: description takes 1.21.4's event spelling, stays for 1.21.5.
         let trim = |description: Tag| configuration::RegistryData {
             registry: "minecraft:trim_material".into(),
             entries: vec![configuration::RegistryEntry {
