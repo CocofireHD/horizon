@@ -2194,7 +2194,7 @@ pub fn register_piglin(m: &mut Mob) {
         NotRiding(IdleMovement::new(
             Stroll::avoiding_water(0.6),
             WalkToLookTarget::new(0.6, true),
-            m.random.next_int_bound(1_000_000).unwrap_or(0) as i64,
+            i64::from(m.id),
         )),
     );
     g.add(5, LookAtLoved);
@@ -2434,8 +2434,9 @@ impl Goal for IdleMovement {
             Some((IdleKid::Stroll(s), _, _)) => s.start(m, cx),
             Some((IdleKid::Walk(w), _, _)) => w.start(m, cx),
             Some((IdleKid::Pause, _, _)) => {
-                self.pause_until =
-                    i64::from(m.age) + 30 + i64::from(m.random.next_int_bound(31).unwrap_or(0));
+                self.pause_until = i64::from(m.age)
+                    + 30
+                    + i64::from(cx.level.random().next_int_bound(31).unwrap_or(0));
             }
             None => {}
         }
@@ -2561,7 +2562,8 @@ impl Goal for WalkToLookTarget {
             // No path, or only the starting node: back off a random 0..39
             // ticks instead of re-searching every selector tick.
             _ => {
-                self.next_ok = cx.w.game_time + i64::from(m.random.next_int_bound(40).unwrap_or(0));
+                self.next_ok =
+                    cx.w.game_time + i64::from(cx.level.random().next_int_bound(40).unwrap_or(0));
                 m.ai.pending_path = None;
                 false
             }
@@ -2768,7 +2770,7 @@ pub fn register_hoglin(m: &mut Mob) {
         IdleMovement::new(
             Stroll::avoiding_water(0.4),
             WalkToLookTarget::new(0.4, false),
-            m.random.next_int_bound(1_000_000).unwrap_or(0) as i64,
+            i64::from(m.id),
         ),
     );
     g.add(6, LookAtPlayer::new(8.0));
