@@ -109,6 +109,20 @@ which slows the replay as any item in use.
 More checks (aim, world, anti-xray) come in their own pull requests; this table lists the
 ones in this version.
 
+### Tuning the timer check
+
+Keep the default `tolerance_ms = 300` unless testing a different value with enforcement off.
+At 20 ticks per second one client tick is 50 ms, but its packet is not necessarily processed
+at the same point in every server tick. A tolerance as low as 20 ms can flag ordinary clients
+even on a local connection. A single “ms ahead” log line is not enough to conclude that the
+client is running fast.
+
+If normal players are flagged, keep the timer log-only and compare against a run at the
+default tolerance. For a reproducible report, save the game build, the configured tolerance
+and tick rate, the relevant timer log lines, and whether players were joining, changing
+dimensions, or playing normally. Note any server stalls at the same time and remove unrelated
+player data before sharing logs.
+
 ## Flag windows
 
 `prediction` logs only because real players trip it where the fuzz can't (a riptide at a water's
