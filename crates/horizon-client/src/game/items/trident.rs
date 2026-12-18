@@ -219,8 +219,6 @@ impl Game<'_> {
         let Some(eye) = self.eye_position() else {
             return;
         };
-        // The spin sound's level; the spin itself keys on the strength component.
-        let riptide = stack.enchantment_level("minecraft:riptide");
         let strength = self.trident_spin_strength(&stack);
         // `releaseUsing` checks the wet/passenger conditions, then nextDamageWillBreak again.
         if strength > 0.0 && (!self.in_water_or_rain() || self.riding.is_some()) {
