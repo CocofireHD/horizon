@@ -275,3 +275,57 @@ fn outside_the_world_border_buckets_bottles_and_spawn_eggs_leave_the_water_alone
         "the bucket fills"
     );
 }
+
+/// `BottleItem.use` asks `Level.mayInteract` at the fluid's block before it
+/// fills (`BottleItem.java`: `if (!level.mayInteract(player, pos)) return`),
+/// so a non-operator guest inside the spawn protection radius fills no glass
+/// bottle from the water source, while an operator and a non-operator outside
+/// the radius do.
+#[test]
+#[ignore = "daily"]
+fn a_guest_without_build_rights_fills_no_glass_bottle_under_spawn_protection() {
+    let mut resources = None;
+    let mut game = guest_server(&mut resources);
+    let water = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:water")
+        .unwrap()
+        .0;
+
+    // Inside the radius, from beside the source: `mayInteract` refuses the
+    // fill and the bottle stays a glass bottle.
+    move_to(&mut game, [10.5, 200.0, 10.5]);
+    give(&mut game, "minecraft:glass_bottle");
+    game.lan_guest_packet(CONN, use_item(1));
+    assert_eq!(
+        held(&game).as_deref(),
+        Some("minecraft:glass_bottle"),
+        "a non-operator's bottle stays empty"
+    );
+    assert_eq!(state(&game, SOURCE), water, "the source is untouched");
+
+    // The same non-operator 17 blocks east of the spawn, past the radius:
+    // the source there is theirs to fill from.
+    assert!(game.run_command("setblock 25 199 8 water"));
+    move_to(&mut game, [25.5, 200.0, 8.5]);
+    give(&mut game, "minecraft:glass_bottle");
+    game.lan_guest_packet(CONN, use_item(2));
+    assert_eq!(
+        held(&game).as_deref(),
+        Some("minecraft:potion"),
+        "outside the radius a non-operator fills the bottle"
+    );
+
+    // The operator fills from the protected source.
+    move_to(&mut game, [10.5, 200.0, 10.5]);
+    give(&mut game, "minecraft:glass_bottle");
+    op(&mut game, true);
+    game.lan_guest_packet(CONN, use_item(3));
+    assert_eq!(
+        held(&game).as_deref(),
+        Some("minecraft:potion"),
+        "an operator still fills inside the radius"
+    );
+}
