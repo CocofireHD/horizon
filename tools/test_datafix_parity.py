@@ -60,6 +60,54 @@ def world_path(name):
     return (LOCAL / 'worlds-pre-1.17' if (LOCAL / 'worlds-pre-1.17' / name).is_dir() else WORLDS) / name
 
 
+def missing_sources(generator, versions):
+    """An explicit single-version proof need not download every older server."""
+    known = [*generator.VERSIONS, *generator.VARIANTS]
+    if not versions:
+        return [v for v in known if not (generator.worlds_dir(v) / v / 'level.dat').exists()]
+    missing = []
+    for version in versions:
+        if (world_path(version) / 'level.dat').is_file():
+            continue
+        # The generator builds this extra world while building 1.12.2.
+        name = '1.12.2' if version == '1.12.2-flat' else version
+        if name not in known:
+            raise SystemExit(f'no generated source world or generator for {version}')
+        if name not in missing:
+            missing.append(name)
+    return missing
+
+
+def coverage_26_4(world):
+    """A 26.4 comparison must actually exercise the 5138 heightmap fix."""
+    source = json.loads((world / 'datafix-source.json').read_text(encoding='utf-8'))
+    level = anvil_dump.read_dat(str(world / 'level.dat'))
+    if (source.get('version') != '26.4' or source.get('data_version') != 5136
+            or level.get('Data', {}).get('DataVersion') != 5136):
+        raise ValueError(f'{world}: expected a generated 26.4 source at DataVersion 5136')
+    removed = ('WORLD_SURFACE', 'OCEAN_FLOOR', 'MOTION_BLOCKING', 'MOTION_BLOCKING_NO_LEAVES')
+    coverage = dict.fromkeys((*removed, 'WORLD_SURFACE_WG', 'OCEAN_FLOOR_WG'), 0)
+    for path in world.rglob('*.mca'):
+        if path.parent.name != 'region':  # not entity or POI regions
+            continue
+        for pos, chunk in anvil_dump.region_chunks(str(path)).items():
+            if chunk.get('DataVersion') != 5136:
+                raise ValueError(f'{path} {pos}: expected terrain DataVersion 5136')
+            heightmaps = chunk.get('Heightmaps', {})
+            if not isinstance(heightmaps, dict):
+                raise ValueError(f'{path} {pos}: expected a Heightmaps compound')
+            for name in coverage:
+                if name in heightmaps:
+                    value = heightmaps[name]
+                    if not (isinstance(value, tuple) and value[0] == 'L' and value[1]):
+                        raise ValueError(f'{path} {pos}: expected a nonempty long array for {name}')
+                    coverage[name] += 1
+    absent = [name for name in removed if not coverage[name]]
+    if absent:
+        raise ValueError(f'{world}: source did not exercise cleared heightmaps: {", ".join(absent)}')
+    return coverage
+
+
 def java_classpath():
     import oracle_harness as harness
     import test_rust_parity as base
@@ -215,10 +263,13 @@ def main():
     args = p.parse_args()
     import datafix_worlds
     import file_lock
+    requested = parity_shard.shard(args.versions) if args.versions else None
+    if requested == []:
+        p.error('PARITY_SHARD selects none of the explicitly requested source worlds')
     WORLDS.parent.mkdir(parents=True, exist_ok=True)
     with open(WORLDS.parent / 'generate.lock', 'w') as handle:
         file_lock.lock(handle)  # another process may be generating them
-        missing = [v for v in [*datafix_worlds.VERSIONS, *datafix_worlds.VARIANTS] if not (datafix_worlds.worlds_dir(v) / v / 'level.dat').exists()]
+        missing = missing_sources(datafix_worlds, requested)
         if missing:
             print('generating sample worlds:', ' '.join(missing), flush=True)
             subprocess.run([sys.executable, str(ROOT / 'tools' / 'datafix_worlds.py'), *missing], cwd=ROOT, check=True)
@@ -226,7 +277,10 @@ def main():
     band = args.band
     if band and not args.versions:  # worlds in the layout of before 1.16, saved before the target
         worlds = [w for w in worlds if json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band]
-    versions = parity_shard.shard(args.versions or worlds)
+    versions = requested if requested is not None else parity_shard.shard(worlds)
+    if '26.4' in versions:
+        coverage = coverage_26_4(world_path('26.4'))
+        print('26.4 source heightmap chunk coverage:', ', '.join(f'{name}={count}' for name, count in coverage.items()), flush=True)
     classpath = java_classpath()
     binary = None if args.vanilla_only else Path(args.binary) if args.binary else build_rust()
     total = 0
