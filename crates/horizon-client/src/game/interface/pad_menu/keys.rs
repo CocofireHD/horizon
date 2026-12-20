@@ -175,11 +175,19 @@ impl Game<'_> {
             return false;
         }
         // Vanilla moves keyboard focus without changing the hovered slot.
-        // A Tab bound to Drop still throws from the slot under the pointer.
-        let drop_with_tab = self.title.is_none()
-            && self.screen == Screen::Inventory
+        // `AbstractContainerScreen.getSlotWidgetToMove` prefers the hovered
+        // slot for a hotbar swap, then falls back to the focused slot.
+        let preserve_hover = self.title.is_none()
+            && (self.screen == Screen::Inventory
+                || (self.screen == Screen::Creative && !self.creative_screen.tab().search))
             && key == KeyCode::Tab
-            && keybinds::key_name(key) == Some(self.settings.keys.get("key.drop"));
+            && ((self.screen == Screen::Inventory
+                && keybinds::key_name(key) == Some(self.settings.keys.get("key.drop")))
+                || (self.settings.keys.container_hotbar_key(key).is_some()
+                    && self.gui_batch().is_some_and(|batch| {
+                        let (x, y) = self.cursor.input();
+                        self.slot_at(&batch, x, y).is_some()
+                    })));
         if !self.pad.menu.keyboard {
             self.pad.menu.key_screen = self.key_screen();
             self.pad.menu.key_restart = None;
@@ -195,9 +203,9 @@ impl Game<'_> {
         self.key_focus_sends(|game| match (act, focus) {
             (Act::Focus(i), _) => {
                 let hovered = game.cursor.input();
-                game.focus_on(event_loop, targets[i], !drop_with_tab);
+                game.focus_on(event_loop, targets[i], !preserve_hover);
                 // Focusing a text field may synthesize a click at its caret.
-                if drop_with_tab && game.cursor.input() != hovered {
+                if preserve_hover && game.cursor.input() != hovered {
                     game.pad_pointer_to(event_loop, hovered);
                 }
                 game.pad.menu.slider_edit = key_focus::slider_edit_on_focus(nav);
