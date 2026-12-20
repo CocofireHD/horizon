@@ -1,0 +1,1 @@
+horizon-client game::pad::guide::target_tests::trident_prompt_follows_spin_component_and_weather lib daily resources

@@ -651,7 +651,7 @@ impl Game<'_> {
             }
             "trident" => {
                 // TridentItem.use: not about to break, and Riptide needs water or rain.
-                let riptide = stack.enchantment_level("minecraft:riptide") > 0;
+                let riptide = self.trident_spin_strength(&stack) > 0.0;
                 if self.trident_next_damage_will_break(&stack)
                     || (riptide && !self.in_water_or_rain())
                 {
@@ -726,6 +726,61 @@ mod target_tests {
     use crate::game::native_entity_refs::tests::with_client_game;
     use horizon_client::motion::PlayerMotion;
     use horizon_core::{geometry::Vec3, position::BlockPos};
+
+    #[test]
+    #[ignore = "daily"]
+    fn trident_prompt_follows_spin_component_and_weather() {
+        use super::Verb;
+        use crate::game::native_entity_refs::tests::with_game;
+        use horizon_client::items::ItemStack;
+        use std::sync::Arc;
+
+        with_game(|game| {
+            let features = game.level.enabled_features.clone();
+            let packs = game.open_world_datapacks(&features).unwrap();
+            let resources = game.options.resources.clone();
+            game.world_tables = game
+                .stage_world_tables(&packs, false, &resources)
+                .unwrap()
+                .0;
+            let enchantment = serde_json::json!({
+                "description": "Spin without Riptide",
+                "supported_items": "minecraft:trident",
+                "weight": 1,
+                "max_level": 1,
+                "min_cost": {"base": 1, "per_level_above_first": 0},
+                "max_cost": {"base": 1, "per_level_above_first": 0},
+                "anvil_cost": 1,
+                "slots": ["mainhand"],
+                "effects": {
+                    "minecraft:trident_spin_attack_strength": {"type": "minecraft:set", "value": 2.0}
+                }
+            });
+            let id = "test:spin_without_riptide";
+            let enchantments = Arc::new(
+                game.item_enchantments()
+                    .with_entries([(id, &enchantment)])
+                    .unwrap()
+                    .unwrap(),
+            );
+            let tables = Arc::get_mut(game.world_tables.as_mut().unwrap()).unwrap();
+            Arc::make_mut(&mut tables.stations).enchantments = enchantments.clone();
+            Arc::make_mut(&mut tables.items).enchantments = enchantments;
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(4.5, 200.0, 4.5)).unwrap());
+
+            let plain = ItemStack::new("minecraft:trident", 1);
+            *game.held_mut() = Some(plain.clone());
+            assert!(matches!(game.pad_guide_item_use(None), Some(Verb::Throw)));
+
+            let mut custom = plain;
+            custom.enchant(id, 1);
+            assert_eq!(game.trident_spin_strength(&custom), 2.0);
+            *game.held_mut() = Some(custom);
+            assert!(game.pad_guide_item_use(None).is_none());
+            game.player.as_mut().unwrap().fluids.was_touching_water = true;
+            assert!(matches!(game.pad_guide_item_use(None), Some(Verb::Throw)));
+        });
+    }
 
     #[test]
     #[ignore = "daily"]
