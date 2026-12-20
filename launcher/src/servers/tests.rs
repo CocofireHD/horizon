@@ -749,7 +749,7 @@ fn older_managed_runtime_is_ready_and_can_describe_its_start_command() {
     write_research_lock(&release, game_version);
 
     assert!(game_files_ready_in(&rt));
-    let engine = managed_engine_command(&rt, &rt.join("current").join(PROGRAM), &server).unwrap();
+    let (_, engine) = managed_engine_command(&rt, &server).unwrap();
     let resource_path = Path::new(engine.get_args().nth(1).unwrap());
     assert_eq!(
         fs::read_to_string(resource_path.join("horizon-resources.json")).unwrap(),
@@ -758,6 +758,61 @@ fn older_managed_runtime_is_ready_and_can_describe_its_start_command() {
     assert_eq!(
         fs::canonicalize(resource_path).unwrap(),
         fs::canonicalize(prepared).unwrap()
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_preflight_refuses_a_runtime_switch_instead_of_wrong_version_prepare() {
+    let root = scratch("runtime-switch-during-preflight");
+    let rt = root.join("runtime");
+    let old = rt.join("releases/old");
+    let new = rt.join("releases/new");
+    let server = root.join("server");
+    fs::create_dir_all(&server).unwrap();
+    fs::write(server.join("server.toml"), "").unwrap();
+    for (release, version) in [(&old, "26.3"), (&new, "26.4.1")] {
+        let files = release.join(".local/horizon-client").join(version);
+        fs::create_dir_all(&files).unwrap();
+        fs::write(release.join(PROGRAM), "supervisor").unwrap();
+        fs::write(release.join("horizon-engine"), "engine").unwrap();
+        fs::write(files.join("horizon-resources.json"), version).unwrap();
+        write_research_lock(release, version);
+    }
+    let current = rt.join("current");
+    point(&current, &old).unwrap();
+    let (release, engine) = managed_engine_command(&rt, &server).unwrap();
+    let resources = Path::new(engine.get_args().nth(1).unwrap());
+    assert_eq!(
+        fs::read_to_string(resources.join("horizon-resources.json")).unwrap(),
+        "26.3"
+    );
+
+    // The updater switches after the launcher has selected the release but before the
+    // supervisor's command description searches current. The old version is not in the
+    // newly selected release, so without the guard this is a misleading Prepare problem.
+    let problem = with_current_release(&rt, |selected| {
+        point(&current, &new).unwrap();
+        let stale = describe_managed_engine(selected, &server);
+        assert!(matches!(&stale, Err(problem) if problem.fix == Some(Fix::Prepare)));
+        stale
+    })
+    .unwrap_err();
+    assert_eq!(problem.fix, None);
+    assert_eq!(
+        problem.message,
+        "The server runtime changed while preparing to start. Try again."
+    );
+    assert_eq!(check_current_release(&rt, &release), Err(problem));
+
+    // A retry starts from the new runtime's lock and its prepared files, never the old one.
+    let (selected, engine) = managed_engine_command(&rt, &server).unwrap();
+    assert_eq!(selected, fs::canonicalize(&new).unwrap());
+    let resources = Path::new(engine.get_args().nth(1).unwrap());
+    assert_eq!(
+        fs::read_to_string(resources.join("horizon-resources.json")).unwrap(),
+        "26.4.1"
     );
     fs::remove_dir_all(&root).unwrap();
 }
