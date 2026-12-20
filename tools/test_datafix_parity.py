@@ -3,8 +3,8 @@
 the pinned vanilla version and by Horizon, must give the same data.
 
 For every sample world in the private datafix/worlds directory (made by
-tools/datafix_worlds.py with the official server jars of 1.18.2 to 26.3, the last one being the
-DataVersion 5023 saves Horizon opened before 26.4, and generated automatically when missing), two upgrades run on a copy:
+tools/datafix_worlds.py with the official server jars of 1.8.9 to 26.4, the last one being the
+DataVersion 5136 saves that exercise the 26.4.1 fixes, and generated automatically when missing), two upgrades run on a copy:
 
   vanilla  VanillaDataFixOracle: FileFixerUpper, then DataFixers on level.dat, every
            chunk, entity chunk and POI chunk, player, saved data, advancements and
