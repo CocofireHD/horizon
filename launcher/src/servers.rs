@@ -688,23 +688,8 @@ pub fn run_managed(
     permission: crate::jars::Permission<'_>,
 ) -> Result<(), Problem> {
     let supervisor = command(dir, args).map_err(Problem::plain)?;
-    let game_version = runtime_setup::validated_game_version(&runtime_root().join("current"))
-        .map_err(Problem::plain)?;
-    let mut engine = horizon_server_launch::engine_command(
-        Path::new(supervisor.get_program()),
-        dir,
-        &game_version,
-    )
-    .map_err(|error| {
-        let mut problem = Problem::plain(error.to_string());
-        if matches!(
-            error,
-            horizon_server_launch::EngineCommandError::Resources(_)
-        ) {
-            problem.fix = Some(Fix::Prepare);
-        }
-        problem
-    })?;
+    let mut engine =
+        managed_engine_command(&runtime_root(), Path::new(supervisor.get_program()), dir)?;
     crate::jars::prepare_launch(&mut engine, &crate::launch::Launch::default(), permission)
         .map_err(|error| Problem::plain(error.to_string()))?;
     // Windows has no holder for a supervisor-hosted engine: the game only leases units that are
@@ -714,6 +699,22 @@ pub fn run_managed(
     #[cfg(windows)]
     let _leases = lease_engine(&engine, &backend::data_dir())?;
     stream(dir, supervisor, line)
+}
+
+/// The preflight must agree with the installed runtime's readiness check, not the launcher build.
+fn managed_engine_command(root: &Path, supervisor: &Path, dir: &Path) -> Result<Command, Problem> {
+    let game_version =
+        runtime_setup::validated_game_version(&root.join("current")).map_err(Problem::plain)?;
+    horizon_server_launch::engine_command(supervisor, dir, &game_version).map_err(|error| {
+        let mut problem = Problem::plain(error.to_string());
+        if matches!(
+            error,
+            horizon_server_launch::EngineCommandError::Resources(_)
+        ) {
+            problem.fix = Some(Fix::Prepare);
+        }
+        problem
+    })
 }
 
 /// Marks the engine's own folder complete and holds the leases of every unit the game it runs

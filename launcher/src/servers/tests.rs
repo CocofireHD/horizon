@@ -719,6 +719,50 @@ fn write_research_lock(dir: &Path, mc_version: &str) {
 }
 
 #[test]
+fn older_managed_runtime_is_ready_and_can_describe_its_start_command() {
+    let root = scratch("older-managed-start");
+    let rt = root.join("runtime");
+    let release = rt.join("current");
+    let server = root.join("server");
+    let game_version = "26.3";
+    let prepared = release.join(".local/horizon-client").join(game_version);
+    // Set up the installed layout without needing OS permissions to create the two directory
+    // links. The real setup/link lifecycle is covered by the setup tests below.
+    let files = game_files(&rt, game_version);
+    for folder in [&prepared, &files, &server] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(server.join("server.toml"), "").unwrap();
+    fs::write(release.join(PROGRAM), "supervisor").unwrap();
+    fs::write(
+        release.join(format!("horizon-engine{}", std::env::consts::EXE_SUFFIX)),
+        "engine",
+    )
+    .unwrap();
+    for folder in [&prepared, &files] {
+        fs::write(
+            folder.join("horizon-resources.json"),
+            r#"{"fixture":"older"}"#,
+        )
+        .unwrap();
+    }
+    write_research_lock(&release, game_version);
+
+    assert!(game_files_ready_in(&rt));
+    let engine = managed_engine_command(&rt, &rt.join("current").join(PROGRAM), &server).unwrap();
+    let resource_path = Path::new(engine.get_args().nth(1).unwrap());
+    assert_eq!(
+        fs::read_to_string(resource_path.join("horizon-resources.json")).unwrap(),
+        r#"{"fixture":"older"}"#
+    );
+    assert_eq!(
+        fs::canonicalize(resource_path).unwrap(),
+        fs::canonicalize(prepared).unwrap()
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn native_build_hosting_copies_base_resources_and_stays_ready_after_base_removal() {
     let root = scratch("native-base-resources");
     let versions = root.join("versions");
