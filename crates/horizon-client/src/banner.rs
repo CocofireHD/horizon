@@ -44,13 +44,19 @@ pub struct Banners {
     pattern_tags: HashMap<String, Vec<Arc<str>>>,
 }
 
-/// `Identifier.parse`: an id or tag without a namespace is `minecraft`'s.
+/// `Identifier.parse`: an id or tag without a namespace, or with an empty one
+/// (`:flower`), is `minecraft`'s (`Identifier.bySeparator`'s separator at index 0).
 fn namespaced(id: &str) -> String {
-    if id.contains(':') {
-        id.to_owned()
-    } else {
-        format!("minecraft:{id}")
+    match id.split_once(':') {
+        Some(("", path)) => format!("minecraft:{path}"),
+        Some(_) => id.to_owned(),
+        None => format!("minecraft:{id}"),
     }
+}
+
+/// Whether `namespaced` changes `id`: no separator, or one at index 0.
+fn defaults_namespace(id: &str) -> bool {
+    id.starts_with(':') || !id.contains(':')
 }
 
 /// `MaterialMapper.apply`: `minecraft:<path>` becomes `entity/<dir>/<path>`,
@@ -252,10 +258,10 @@ impl Banners {
     }
 
     pub fn pattern(&self, id: &str) -> Option<&Pattern> {
-        let index = if id.contains(':') {
-            self.by_id.get(id)
+        let index = if defaults_namespace(id) {
+            self.by_id.get(namespaced(id).as_str())
         } else {
-            self.by_id.get(format!("minecraft:{id}").as_str())
+            self.by_id.get(id)
         };
         index.and_then(|&index| self.patterns.get(index))
     }
@@ -391,7 +397,7 @@ impl Banners {
     }
     fn extend_choices(&self, choices: &mut Vec<Arc<str>>, value: &str) {
         if let Some(tag) = value.strip_prefix('#') {
-            let key = (!tag.contains(':')).then(|| namespaced(tag));
+            let key = defaults_namespace(tag).then(|| namespaced(tag));
             if let Some(members) = self.pattern_tags.get(key.as_deref().unwrap_or(tag)) {
                 choices.extend_from_slice(members);
             }
@@ -470,6 +476,40 @@ mod tests {
         let item = ItemStack::new("minecraft:flower_banner_pattern", 1);
         assert_eq!(&*b.selectable(Some(&item))[0], "minecraft:flower");
     }
+    #[test]
+    fn leading_colon_pattern_and_tag_ids_resolve_to_minecraft() {
+        // `Identifier.parse` treats a separator at index 0 as
+        // `withDefaultNamespace` (`Identifier.bySeparator`), and
+        // `TagKey.hashedCodec` strips `#` before `Identifier.read`, so
+        // `:flower` is `minecraft:flower` and `#:pattern_item/village` is
+        // `#minecraft:pattern_item/village`.
+        let mut b = Banners::default();
+        b.insert_pattern(parse_pattern("minecraft:flower", &Value::Null));
+        b.insert_pattern(parse_pattern("minecraft:stripe_top", &Value::Null));
+        b.pattern_tags.insert(
+            "minecraft:pattern_item/village".into(),
+            vec![Arc::from("minecraft:stripe_top")],
+        );
+        assert_eq!(
+            b.pattern(":flower").map(|p| p.id.as_ref()),
+            Some("minecraft:flower")
+        );
+        let mut stack = ItemStack::new("minecraft:flower_banner_pattern", 1);
+        stack.data_mut().set_other(
+            "minecraft:provides_banner_patterns",
+            Some(Tag::String(":flower".into())),
+        );
+        assert_eq!(b.selectable(Some(&stack)), [Arc::from("minecraft:flower")]);
+        stack.data_mut().set_other(
+            "minecraft:provides_banner_patterns",
+            Some(Tag::String("#:pattern_item/village".into())),
+        );
+        assert_eq!(
+            b.selectable(Some(&stack)),
+            [Arc::from("minecraft:stripe_top")]
+        );
+    }
+
     #[test]
     fn prepared_dye_component() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
