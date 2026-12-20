@@ -966,7 +966,7 @@ fn load_combat() -> bool {
         Err(e) => {
             log(
                 "ERROR",
-                &format!("server.toml: {e}; fights keep 26.3's rules"),
+                &format!("server.toml: {e}; fights keep vanilla rules"),
             );
             false
         }
@@ -2975,6 +2975,14 @@ impl Game<'_> {
                     &format!("Sending saved chunks up to {far} chunks away (max_view_distance)"),
                 );
             }
+            if supervised()
+                && let Err(error) = host.hub.load_restart_players(&world_dir)
+            {
+                log(
+                    "WARN",
+                    &format!("Could not restore restart protection: {error}"),
+                );
+            }
             host.hub.set_anticheat(anticheat);
             host.hub.set_chat_filter(chat_filter);
             host.hub.set_provenance(provenance);
@@ -3105,6 +3113,11 @@ impl Game<'_> {
         let mut watchdog_stats_at: Option<Instant> = None;
         // `/stop`, or a stop signal (the shutdown hook's `halt`): either way the players and levels are
         // saved below, after the wait `[transfer]` may make (transfer.rs).
+        if supervised()
+            && let Some(host) = &self.lan
+        {
+            host.hub.start_restart_window();
+        }
         while !self.stop_now(&state) {
             self.server_tick_deadline = Some(next + self.clock.tick_duration());
             let tick_start = Instant::now();
@@ -3610,6 +3623,15 @@ impl Game<'_> {
         })
     }
 
+    pub(in crate::game) fn schedule_restart(&self, reason: &str) -> Text {
+        if supervised()
+            && let Some(host) = &self.lan
+        {
+            return host.hub.schedule_restart(reason);
+        }
+        Text::translate("horizon.commands.restart.unsupervised", &[])
+    }
+
     /// MinecraftServer.sendSystemMessage: what the console is told; while
     /// the console runs a command, the replies vanilla broadcasts go to the
     /// operators too.
@@ -3819,9 +3841,7 @@ impl Game<'_> {
         match command {
             // Horizon's own, unlike its tree entry also here without the supervisor, to say why it does nothing.
             "restart" => {
-                let mut lists = lists.lock().unwrap();
-                let reply = request_restart(supervised(), &mut lists.stop);
-                drop(lists);
+                let reply = self.schedule_restart(&rest.join(" "));
                 self.console_reply(reply);
             }
             // Horizon's own, on the console only: opt-in server-side virtual operator (virtual_op.rs).
@@ -6109,7 +6129,7 @@ mod force_upgrade_tests {
                 "Data",
                 Tag::compound([
                     ("version", Tag::Int(19133)),
-                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                    ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
                 ]),
             )]),
         )
@@ -6146,7 +6166,7 @@ mod force_upgrade_tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(
             saved.get("DataVersion"),
-            Some(&Tag::Int(horizon_world::DATA_VERSION))
+            Some(&Tag::Int(horizon_world::WORLD_DATA_VERSION))
         );
         assert_eq!(
             lines.first().map(String::as_str),
