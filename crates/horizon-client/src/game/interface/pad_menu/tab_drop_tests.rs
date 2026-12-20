@@ -115,7 +115,8 @@ fn tab_bound_to_hotbar_swaps_the_hovered_slot_while_focus_moves() {
         game.settings.keys.set("key.hotbar.6", "key.keyboard.tab");
         game.inventory[5] = Some(ItemStack::new("minecraft:cobblestone", 7));
         assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
-        assert!(game.pad.menu.focus.is_some());
+        let focus_acquired = game.pad.menu.focus.is_some();
+        assert!(focus_acquired);
         assert_eq!(game.cursor.input(), hovered);
         game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
         let hovered_stack = game.inventory[slot].as_ref().unwrap();
@@ -131,5 +132,25 @@ fn tab_bound_to_hotbar_swaps_the_hovered_slot_while_focus_moves() {
         game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
         game.pad_menu_frame(&TestLoop);
         assert_eq!(game.cursor.input(), hovered);
+        if let Some(path) = std::env::var_os("HORIZON_TAB_HOTBAR_OUTPUT") {
+            // Derive the selected slots from the real swap, not from the key binding.
+            let find = |item: &str, count| {
+                game.inventory
+                    .iter()
+                    .position(|stack| {
+                        stack
+                            .as_ref()
+                            .is_some_and(|s| &*s.item == item && s.count == count)
+                    })
+                    .unwrap()
+            };
+            let destination = find("minecraft:cobblestone", 7);
+            let hotbar = find("minecraft:stick", 3);
+            std::fs::write(
+                path,
+                format!("{focus_acquired} click {destination} {hotbar} SWAP\n"),
+            )
+            .unwrap();
+        }
     });
 }
