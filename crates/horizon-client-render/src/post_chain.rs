@@ -969,7 +969,6 @@ impl PostEffects {
     }
 
     /// A pass over the resources' own GLSL (`PostChain.createPass`).
-    #[allow(clippy::too_many_arguments)]
     fn translated_pass(
         root: &ResourceSource,
         device: &wgpu::Device,
@@ -1287,7 +1286,6 @@ impl PostEffects {
     /// depth buffer, for a pass that reads the depth of `minecraft:main` (it must
     /// allow `TEXTURE_BINDING`; without it that depth reads as 1). Returns whether
     /// any chain ran.
-    #[allow(clippy::too_many_arguments)]
     pub fn apply(
         &mut self,
         device: &wgpu::Device,
@@ -1555,7 +1553,6 @@ impl PostEffects {
         pass.draw(0..3, 0..1);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_chain(
         &mut self,
         device: &wgpu::Device,
@@ -1726,7 +1723,6 @@ impl PostEffects {
     }
 
     /// `PostPass.addToFrame`'s execution for a translated pass.
-    #[allow(clippy::too_many_arguments)]
     fn draw_translated(
         &self,
         device: &wgpu::Device,
@@ -1813,7 +1809,6 @@ impl PostEffects {
     }
 
     /// `PostPass.addToFrame`'s execution: one fullscreen triangle.
-    #[allow(clippy::too_many_arguments)]
     fn run_pass(
         &mut self,
         device: &wgpu::Device,
@@ -2700,7 +2695,7 @@ mod tests {
         let Some((device, queue)) = device() else {
             return;
         };
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4.1");
         let source = ResourceSource::directory(root.clone());
         if !root
             .join("assets/minecraft/post_effect/invert.json")
@@ -2735,7 +2730,7 @@ mod tests {
         let Some((device, queue)) = device() else {
             return;
         };
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4.1");
         let source = ResourceSource::directory(root.clone());
         if !root
             .join("assets/minecraft/post_effect/invert.json")

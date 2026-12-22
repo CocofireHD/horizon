@@ -509,6 +509,13 @@ pub enum Ruling {
     Replace(Vec<u8>),
 }
 
+/// Shared by sender clones to keep deferred payloads within their journal budget.
+#[derive(Default)]
+struct ConnectionInfo {
+    client_build: Option<String>,
+    far: std::sync::OnceLock<std::sync::Weak<crate::lod_net::Seat>>,
+}
+
 /// The sending half given to the game thread.
 #[derive(Clone)]
 pub struct PlayerSender {
@@ -554,8 +561,7 @@ pub struct PlayerSender {
     pub connect: Option<(Arc<str>, u16)>,
     /// The older release the client is on, `None` for the pinned one (`Connection::older_client`).
     pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
-    /// The player's far terrain seat (`lod_net`), once its connection made one.
-    far: Arc<std::sync::OnceLock<std::sync::Weak<crate::lod_net::Seat>>>,
+    info: Arc<ConnectionInfo>,
 }
 #[derive(Clone)]
 enum To {
@@ -569,13 +575,18 @@ enum To {
     Pool(Arc<io_pool::Outbox>, Arc<KeepAliveWatch>),
 }
 impl PlayerSender {
+    /// Optional client-reported Horizon build from configuration, for diagnostics only.
+    pub(super) fn client_build(&self) -> Option<&str> {
+        self.info.client_build.as_deref()
+    }
+
     /// This player's far terrain seat, made when its connection entered play.
     pub fn far_seat(&self) -> Option<Arc<crate::lod_net::Seat>> {
-        self.far.get()?.upgrade()
+        self.info.far.get()?.upgrade()
     }
     /// This player's far terrain seat is `seat`, from now on, for every clone of the sender.
     pub(crate) fn set_far_seat(&self, seat: &Arc<crate::lod_net::Seat>) {
-        let _ = self.far.set(Arc::downgrade(seat));
+        let _ = self.info.far.set(Arc::downgrade(seat));
     }
     /// The player is about to be told of another level (a `Respawn` or a `Login`):
     /// far terrain judges nothing of it until the tick has settled it there
@@ -655,7 +666,7 @@ impl PlayerSender {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         }
     }
     #[cfg(test)]
@@ -702,7 +713,7 @@ impl PlayerSender {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         };
         (sender, move || inspect.queued_contents())
     }
@@ -743,7 +754,7 @@ impl PlayerSender {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         }
     }
     /// The bytes received from and sent to the client on the wire so far.
@@ -1274,6 +1285,11 @@ pub fn flush_all<'a>(senders: impl IntoIterator<Item = &'a PlayerSender>) {
     wake.into_iter().for_each(|w| w.wake());
 }
 
+fn connection_id_allowed(shared: &Shared, host: &str) -> bool {
+    let ids = &shared.config.allowed_connection_ids;
+    ids.is_empty() || handshake::connection_id(host).is_some_and(|id| ids.contains(&id))
+}
+
 /// LegacyQueryHandler: the pre-1.7 server list ping. What the first read
 /// holds decides the reply (1.3 and older: no more bytes; 1.4 and 1.5: 0x01;
 /// 1.6: 0x01 then the MC|PingHost payload); anything else gets no reply.
@@ -1285,6 +1301,10 @@ fn serve_legacy(mut stream: TcpStream, shared: &Shared) -> Result<(), String> {
     // The bytes of the first read: what arrived together.
     if let Ok(n) = stream.read(&mut chunk) {
         data.extend_from_slice(&chunk[..n]);
+    }
+    // Before 1.6 there is no host, so a required ID cannot be supplied.
+    if data.len() <= 2 && !connection_id_allowed(shared, "") {
+        return Ok(());
     }
     let in_string = |d: &[u8], at: &mut usize| -> Option<String> {
         let len = usize::from(u16::from_be_bytes([*d.get(*at)?, *d.get(*at + 1)?]));
@@ -1320,7 +1340,8 @@ fn serve_legacy(mut stream: TcpStream, shared: &Shared) -> Result<(), String> {
                 }
                 && {
                     at += 1;
-                    in_string(&data, &mut at).is_some()
+                    in_string(&data, &mut at)
+                        .is_some_and(|host| connection_id_allowed(shared, &host))
                 }
                 && data
                     .get(at..at + 4)
@@ -1448,6 +1469,15 @@ fn serve_connection(
             _ => return Err("expected a handshake".into()),
         }
     };
+    // allowed-connection-ids (26.4): an empty list leaves every peer alone; otherwise
+    // the intention's host query must carry a listed `_id`. Status closes without a
+    // reply, as with enable-status off; login and transfer get a disconnect.
+    if !connection_id_allowed(&shared, &intention.host) {
+        if matches!(intention.intent, handshake::LOGIN | handshake::TRANSFER) {
+            login_disconnect(&mut c, &translatable("multiplayer.disconnect.generic", &[]));
+        }
+        return Ok(());
+    }
     match intention.intent {
         // ServerHandshakePacketListenerImpl: a server that does not reply
         // to status requests closes the connection.
@@ -1526,7 +1556,7 @@ fn older_client(
     use horizon_protocol::adapter::ServerVersion;
     let version = ServerVersion::from_protocol(protocol)?;
     (shared.config.accept_older_clients
-        && version.at_most(ServerVersion::V26_3)
+        && version.at_most(ServerVersion::V26_4)
         && !version.at_most(ServerVersion::V1_20_3))
     .then_some(version)
 }
@@ -1665,7 +1695,7 @@ fn authenticate(
     user: &str,
 ) -> Result<Result<(u128, Vec<login::Property>), String>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
-    let (digest, session) = match c.older_client() {
+    let (digest, session) = match c.older_client().filter(|v| !v.is_pinned_layout()) {
         // A client before 26.4 still logs in with RSA, encrypted as soon as its key arrives.
         Some(version) => (legacy_key_exchange(c, online, version)?, None),
         None => {
@@ -2183,6 +2213,7 @@ struct Parts {
     properties: Vec<login::Property>,
     info: ClientInformation,
     brand: String,
+    client_build: Option<String>,
     datapack_offer: Option<Vec<u8>>,
     data_map_generation: u64,
     channels: super::config_payloads::EngineChannels,
@@ -2239,7 +2270,7 @@ fn configure(
     let threshold = shared.config.compression_threshold;
     let compress = threshold >= 0 && !c.is_memory();
     // A client before 26.4 compresses as soon as it is told the threshold, both ways.
-    let legacy = c.older_client().is_some();
+    let legacy = c.older_client().is_some_and(|v| !v.is_pinned_layout());
     if compress {
         // ClientboundSetupCompressionPacket: the threshold is stored now and applied with the login
         // finished packet's options.
@@ -2437,7 +2468,7 @@ fn configure(
     };
     // An older client's packet ids are translated, not yet what is inside them (#10404): the registry data,
     // tags and play packets would reach it in 26.3's ids and layouts, so it is turned away before them.
-    if let Some(version) = c.older_client()
+    if let Some(version) = c.older_client().filter(|v| !v.is_pinned_layout())
         && !shared.config.older_clients_play
     {
         let text = super::OLDER_CLIENTS_UNFINISHED;
@@ -2716,6 +2747,7 @@ fn configure(
         properties,
         info,
         brand,
+        client_build: c.client_build.take(),
         datapack_offer,
         data_map_generation,
     }))
@@ -3164,7 +3196,10 @@ fn play(
         packet_counts: packet_counts.clone(),
         connect: typed,
         older_client: c.older_client(),
-        far: Arc::default(),
+        info: Arc::new(ConnectionInfo {
+            client_build: parts.client_build,
+            ..Default::default()
+        }),
     };
     let required_pack = shared
         .config
@@ -6394,7 +6429,7 @@ mod outgoing_budget_tests {
             packet_counts: Arc::default(),
             connect: None,
             older_client: None,
-            far: Arc::default(),
+            info: Arc::default(),
         }
     }
     #[test]

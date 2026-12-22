@@ -357,9 +357,8 @@ impl ClientSession {
 
     /// A client before 1.21.2 has no `client_tick_end`; it sends at most one movement per tick, so the end of
     /// its tick follows each movement (the server allows one movement per client tick).
-    fn tick_ended(&self, pinned: i32) {
+    fn tick_ended(&self) {
         if self.version.at_most(ServerVersion::V1_21_1) {
-            let _ = pinned;
             *self.pending.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((packet_ids::play::serverbound::CLIENT_TICK_END, Vec::new()));
         }
@@ -420,6 +419,9 @@ impl ClientSession {
     /// version has no such packet.
     pub fn serverbound(&self, id: i32, payload: Vec<u8>) -> Result<Option<(i32, Vec<u8>)>> {
         let state = self.reading();
+        if self.version == ServerVersion::V26_4 {
+            return self.serverbound_26_4(state, id, payload);
+        }
         // 26.3's punch took over the older swing of the main hand; an off-hand swing has no packet there.
         if state == State::Play && id == swing_id(self.version) {
             let hand = Reader::new(&payload).varint()?;
@@ -509,17 +511,19 @@ impl ClientSession {
                 w.bytes(r.rest());
                 w.data
             }
+            // 26.4.1 named a game rule by registry id; the client names it by identifier.
+            (State::Play, sb::SET_GAME_RULE) => super::translate::game_rule_up(&payload)?,
             (State::Play, sb::SET_CARRIED_ITEM) => {
                 self.hold(i32::from(Reader::new(&payload).i16()?));
                 payload
             }
             (State::Play, sb::MOVE_PLAYER_POS | sb::MOVE_PLAYER_POS_ROT | sb::MOVE_PLAYER_ROT) => {
                 self.moved(pinned, &payload)?;
-                self.tick_ended(pinned);
+                self.tick_ended();
                 payload
             }
             (State::Play, sb::MOVE_PLAYER_STATUS_ONLY) => {
-                self.tick_ended(pinned);
+                self.tick_ended();
                 payload
             }
             (State::Play, sb::SIGN_UPDATE) => sign_update_up(&payload)?,
@@ -540,6 +544,55 @@ impl ClientSession {
             _ => payload,
         };
         Ok(Some((pinned, payload)))
+    }
+
+    /// A 26.4 client's packet: the pinned layout, but for the game rule and the core pack it names.
+    fn serverbound_26_4(
+        &self,
+        state: State,
+        id: i32,
+        payload: Vec<u8>,
+    ) -> Result<Option<(i32, Vec<u8>)>> {
+        use packet_ids::{configuration::serverbound as cfg, login::serverbound as login};
+        let Some(pinned) = self.version.serverbound_id_up(state, id) else {
+            return Ok(None);
+        };
+        let next = match (state, pinned) {
+            (State::Login, login::LOGIN_ACKNOWLEDGED) => State::Configuration,
+            (State::Configuration, cfg::FINISH_CONFIGURATION) => State::Play,
+            (State::Play, packet_ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED) => {
+                State::Configuration
+            }
+            _ => state,
+        };
+        self.reading.store(to_u8(next), Ordering::Release);
+        let payload = match (state, pinned) {
+            (State::Configuration, cfg::SELECT_KNOWN_PACKS) => {
+                synced::core_pack_up(self.version, &payload)?
+            }
+            (State::Play, packet_ids::play::serverbound::SET_GAME_RULE) => {
+                super::translate::game_rule_up(&payload)?
+            }
+            _ => payload,
+        };
+        Ok(Some((pinned, payload)))
+    }
+
+    /// A packet for a 26.4 client: the pinned layout, but for the core pack the server names.
+    fn clientbound_26_4(&self, state: State, id: i32, payload: &[u8]) -> Result<Option<Vec<u8>>> {
+        let Some(mapped) = self.version.clientbound_id_down(state, id) else {
+            return Ok(None);
+        };
+        let payload = match (state, id) {
+            (State::Configuration, packet_ids::configuration::clientbound::SELECT_KNOWN_PACKS) => {
+                synced::core_pack_down(self.version, payload)?
+            }
+            _ => payload.to_vec(),
+        };
+        let mut w = Writer::new();
+        w.varint(mapped);
+        w.bytes(&payload);
+        Ok(Some(w.data))
     }
 
     /// A packet body (VarInt id + payload) the server sends, as the client numbers it. `None`: the client
@@ -577,7 +630,7 @@ impl ClientSession {
         body: &[u8],
     ) -> Result<(Option<Vec<u8>>, Vec<Vec<u8>>)> {
         use packet_ids::play::clientbound as cb;
-        if state != State::Play {
+        if state != State::Play || self.version == ServerVersion::V26_4 {
             return Ok((self.clientbound_in(state, body)?, Vec::new()));
         }
         let mut r = Reader::new(body);
@@ -757,6 +810,9 @@ impl ClientSession {
             _ => state,
         };
         self.writing.store(to_u8(next), Ordering::Release);
+        if self.version == ServerVersion::V26_4 {
+            return self.clientbound_26_4(state, id, payload);
+        }
         if state == State::Play
             && self.version != ServerVersion::Current
             && !self.menu_data_fits(id, payload)?
@@ -2501,6 +2557,36 @@ mod tests {
         assert!(ServerVersion::V1_21_8.shows_item(75));
         assert!(!ServerVersion::V1_21_8.shows_item(84));
         assert!(ServerVersion::Current.shows_item(84));
+    }
+
+    /// A 26.4 client names a game rule by identifier and its core pack as "26.4"; the pinned 26.4.1 reads the rule
+    /// by registry id (an unknown rule behind the escape id 59) and the pack as "26.4.1". Bytes built by hand.
+    #[test]
+    fn a_26_4_client_sends_the_rule_by_identifier_and_its_core_pack_by_its_release() {
+        let s = ClientSession::new(ServerVersion::V26_4);
+        s.reading.store(to_u8(State::Play), Ordering::Release);
+        let sent = b"\x02\x18minecraft:keep_inventory\x04true\x0amymod:rule\x011".to_vec();
+        let (id, body) = s
+            .serverbound(packet_ids::play::serverbound::SET_GAME_RULE, sent)
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, packet_ids::play::serverbound::SET_GAME_RULE);
+        assert_eq!(body, b"\x02\x12\x04true\x3b\x0amymod:rule\x011");
+
+        s.reading
+            .store(to_u8(State::Configuration), Ordering::Release);
+        let (id, body) = s
+            .serverbound(
+                packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS,
+                b"\x01\x09minecraft\x04core\x0426.4".to_vec(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            id,
+            packet_ids::configuration::serverbound::SELECT_KNOWN_PACKS
+        );
+        assert_eq!(body, b"\x01\x09minecraft\x04core\x0626.4.1");
     }
 
     /// 26.4's water (1) and lava (2) reach 26.3 as water (2) and lava (4) with their flowing forms (1, 3), which
