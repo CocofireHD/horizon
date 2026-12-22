@@ -80,11 +80,24 @@ impl W {
 pub struct R<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// Launches are Riptide levels (a file before format 9).
+    pub level_launch: bool,
 }
 
 impl<'a> R<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
+        Self {
+            bytes,
+            at: 0,
+            level_launch: false,
+        }
+    }
+    /// A launch's spin strength; from a level, what stock Riptide gave it.
+    pub fn launch_strength(&mut self) -> Result<f64> {
+        if self.level_launch {
+            return Ok(1.5 + 0.75 * (f64::from(self.u8()?) - 1.0));
+        }
+        self.f64()
     }
     pub fn done(&self) -> bool {
         self.at == self.bytes.len()
@@ -247,6 +260,7 @@ pub fn put_status(w: &mut W, status: &StatusFlags) {
         dolphins_grace,
         weaving,
         infested,
+        freezing,
         water_breathing,
         breath_of_the_nautilus,
         protection,
@@ -260,6 +274,7 @@ pub fn put_status(w: &mut W, status: &StatusFlags) {
         dolphins_grace,
         weaving,
         infested,
+        freezing,
         water_breathing,
         breath_of_the_nautilus,
     ] {
@@ -276,7 +291,7 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
     let jump_boost = r.opt(R::i32)?;
     let levitation = r.opt(R::i32)?;
     let resistance = r.opt(R::i32)?;
-    let mut flags = [false; 7];
+    let mut flags = [false; 8];
     for f in &mut flags {
         *f = r.bool()?;
     }
@@ -286,6 +301,7 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
         dolphins_grace,
         weaving,
         infested,
+        freezing,
         water_breathing,
         breath_of_the_nautilus,
     ] = flags;
@@ -302,6 +318,7 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
         dolphins_grace,
         weaving,
         infested,
+        freezing,
         water_breathing,
         breath_of_the_nautilus,
         protection,
@@ -865,7 +882,7 @@ pub fn get_tick(r: &mut R) -> Result<ClientTick> {
         position: r.opt(R::three)?,
         flags: r.opt(R::u8)?,
         seen: r.opt(R::u64)?,
-        launch: r.opt(|r| Ok((r.f64()?, r.bool()?)))?,
+        launch: r.opt(|r| Ok((r.launch_strength()?, r.bool()?)))?,
         used: r.opt(R::bool)?,
         slowed: r.opt(|r| Ok((r.f32()?, r.bool()?)))?,
     })
