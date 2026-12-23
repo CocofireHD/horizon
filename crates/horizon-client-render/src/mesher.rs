@@ -2843,7 +2843,10 @@ struct Tints<'a> {
     biomes: &'a Biomes,
     model_data: &'a ModelData,
     zoom: BiomeZoom,
-    sampling: BiomeSampling,
+    /// All loaded sections in the blend neighbourhood store a biome per block.
+    blocks: bool,
+    /// The neighbourhood contains both per-block and quart palettes.
+    mixed: bool,
     radius: i32,
     plains: u16,
     /// Chunk x, chunk z and the section's lowest block y.
@@ -2902,12 +2905,14 @@ impl<'a> Tints<'a> {
         origin: [i32; 3],
         model_data: &'a ModelData,
     ) -> Self {
+        let sampling = BiomeSampling::for_section(region, origin[2]);
         Self {
             region,
             biomes,
             model_data,
             zoom,
-            sampling: BiomeSampling::for_section(region, origin[2]),
+            blocks: sampling == BiomeSampling::Block,
+            mixed: sampling == BiomeSampling::Mixed,
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
             origin,
@@ -2943,12 +2948,14 @@ impl<'a> Tints<'a> {
         if !cells.is_empty() {
             cells.clear();
         }
+        let sampling = BiomeSampling::for_section(region, origin[2]);
         Self {
             region,
             biomes,
             model_data,
             zoom,
-            sampling: BiomeSampling::for_section(region, origin[2]),
+            blocks: sampling == BiomeSampling::Block,
+            mixed: sampling == BiomeSampling::Mixed,
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
             origin,
@@ -2961,6 +2968,15 @@ impl<'a> Tints<'a> {
             water_colormap: None,
             sampled,
             cells,
+        }
+    }
+    fn sampling(&self) -> BiomeSampling {
+        if self.mixed {
+            BiomeSampling::Mixed
+        } else if self.blocks {
+            BiomeSampling::Block
+        } else {
+            BiomeSampling::Quart
         }
     }
     /// Moves this [`Tints`]'s heap buffers back into `scratch` for the next section.
@@ -3028,7 +3044,7 @@ impl<'a> Tints<'a> {
             Some(biome) => biome,
             None => Self::biome_id(
                 &self.zoom,
-                self.sampling,
+                self.sampling(),
                 self.region,
                 self.plains,
                 self.origin,
@@ -3058,7 +3074,7 @@ impl<'a> Tints<'a> {
     fn biome(&self, x: i32, y: i32, z: i32) -> &'a str {
         let id = Self::biome_id(
             &self.zoom,
-            self.sampling,
+            self.sampling(),
             self.region,
             self.plains,
             self.origin,
@@ -3134,11 +3150,11 @@ impl<'a> Tints<'a> {
         if let Some(uniform) = self.uniform {
             return uniform;
         }
-        if self.sampling == BiomeSampling::Mixed {
+        if self.mixed {
             self.uniform = Some(None);
             return None;
         }
-        if self.sampling == BiomeSampling::Block {
+        if self.blocks {
             // Every column's section at this height holding one biome, the same (a missing
             // column counts as plains): the blend squares reach no other.
             let base_y = self.origin[2];
@@ -3198,6 +3214,7 @@ impl<'a> Tints<'a> {
                 Resolver::Water => return info.water & 0xFF_FFFF,
             }
         }
+        let sampling = self.sampling();
         let r = self.radius;
         let dim = (16 + 2 * r) as usize;
         let yi = y as usize;
@@ -3263,7 +3280,7 @@ impl<'a> Tints<'a> {
                         let mut biome = layer.zoomed[cell];
                         if biome == NO_BIOME
                             && let Some(id) = Self::block_biome(
-                                self.sampling,
+                                sampling,
                                 self.region,
                                 self.plains,
                                 [cx, cz],
@@ -3362,7 +3379,7 @@ impl<'a> Tints<'a> {
                 let mut biome = layer.zoomed[cell];
                 if biome == NO_BIOME
                     && let Some(id) = Self::block_biome(
-                        self.sampling,
+                        sampling,
                         self.region,
                         self.plains,
                         [cx, cz],
