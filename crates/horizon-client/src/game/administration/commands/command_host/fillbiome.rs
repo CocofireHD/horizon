@@ -187,6 +187,16 @@ mod tests {
 
             assert_eq!(game.zoomed_biome_id(edit), Some(1));
             assert_eq!(game.zoomed_biome_id(boundary), Some(2));
+
+            let target = world_biomes!(game).name(2).to_owned();
+            let noise = |game: &Game<'_>| game.world.chunks[&(0, 0)].quart_source_biome(1, 17, 1);
+            assert_eq!(noise(game), 0);
+            let transaction = game.transaction_open();
+            assert!(game.set_biome_at(edit, &target));
+            assert_eq!(noise(game), 2);
+            game.transaction_close(&transaction, false);
+            assert_eq!(noise(game), 0);
+            assert_eq!(game.zoomed_biome_id(edit), Some(1));
         });
     }
 

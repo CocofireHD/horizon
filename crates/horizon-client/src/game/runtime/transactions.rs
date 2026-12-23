@@ -127,7 +127,7 @@ pub(super) struct Level {
     /// Composter-local random streams before this depth first evaluated their layers.
     composter_randoms: ComposterRandoms,
     /// Each quart cell before this transaction first wrote it.
-    biomes: HashMap<Pos, u16>,
+    biomes: HashMap<Pos, (u16, Option<u16>)>,
     /// Each player's inventory before this transaction first wrote it, by UUID.
     players: HashMap<u128, KeptPlayer>,
     /// Synced player health and its unpublished update events before set_health.
@@ -1240,10 +1240,15 @@ impl Game<'_> {
     pub(in crate::game) fn journal_biome(&mut self, pos: [i32; 3], old: u16) {
         let dim = self.dim;
         if let Some(level) = entities::open_in(&mut self.transactions, dim) {
-            level
-                .biomes
-                .entry((pos[0] >> 2, pos[1] >> 2, pos[2] >> 2))
-                .or_insert(old);
+            let [qx, qy, qz] = pos.map(|v| v >> 2);
+            let legacy = self
+                .world
+                .chunks
+                .get(&(qx >> 2, qz >> 2))
+                .and_then(|chunk| {
+                    chunk.legacy_quart_cell(qx & 3, qy - (self.world.bottom_y() >> 2), qz & 3)
+                });
+            level.biomes.entry((qx, qy, qz)).or_insert((old, legacy));
         }
     }
     /// Queue a reusable interaction effect for the outermost successful commit.
@@ -1651,14 +1656,14 @@ impl Game<'_> {
             }
         }
         let bottom_quart = self.world.bottom_y() >> 2;
-        for ((qx, qy, qz), biome) in level.biomes {
+        for ((qx, qy, qz), (biome, legacy)) in level.biomes {
             self.world.chunks.mutate_chunk((qx >> 2, qz >> 2), |chunk| {
-                std::sync::Arc::make_mut(chunk).set_biome_cell(
-                    qx & 3,
-                    qy - bottom_quart,
-                    qz & 3,
-                    biome,
-                );
+                let chunk = std::sync::Arc::make_mut(chunk);
+                let [x, y, z] = [qx & 3, qy - bottom_quart, qz & 3];
+                chunk.set_biome_cell(x, y, z, biome);
+                if let Some(legacy) = legacy {
+                    chunk.set_legacy_quart_cell(x, y, z, legacy);
+                }
             });
         }
         for (pos, state) in level.blocks {

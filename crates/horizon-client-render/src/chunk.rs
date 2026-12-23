@@ -1720,9 +1720,28 @@ impl Chunk {
             .insert(index, source);
         }
     }
+    /// The retained noise value of a column-relative quart cell, when it has one.
+    pub fn legacy_quart_cell(&self, qx: i32, qy: i32, qz: i32) -> Option<u16> {
+        let palette = self
+            .legacy_quart_biomes
+            .as_ref()?
+            .get(&((qy >> 2) as usize))?;
+        let index = (qy & 3) << 4 | (qz & 3) << 2 | (qx & 3);
+        Some(palette.get(index as usize) as u16)
+    }
+    /// Restore the noise value separately from a converted section's block values.
+    pub fn set_legacy_quart_cell(&mut self, qx: i32, qy: i32, qz: i32, biome: u16) {
+        if let Some(palettes) = &mut self.legacy_quart_biomes
+            && let Some(palette) = Arc::make_mut(palettes).get_mut(&((qy >> 2) as usize))
+        {
+            let index = (qy & 3) << 4 | (qz & 3) << 2 | (qx & 3);
+            palette.set(index as usize, u32::from(biome));
+        }
+    }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     /// A column holding a biome per block takes it in each of the cell's 64 blocks.
     pub fn set_biome_cell(&mut self, qx: i32, qy: i32, qz: i32, biome: u16) {
+        self.set_legacy_quart_cell(qx, qy, qz, biome);
         let section = Arc::make_mut(&mut self.sections[(qy >> 2) as usize]);
         if section.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes {
             let [x, y, z] = [qx & 3, qy & 3, qz & 3].map(|q| q * 4);
@@ -2437,6 +2456,10 @@ mod tests {
         assert_eq!(chunk.biome(-3, -1, 2), 0);
         assert_eq!(chunk.quart_source_biome(-1, 0, 0), 7);
         assert_eq!(chunk.quart_source_biome(-2, 0, 0), 0);
+
+        chunk.set_biome_cell(3, 4, 0, 11);
+        assert_eq!(chunk.quart_source_biome(-1, 0, 0), 11);
+        assert_eq!(chunk.biome(-3, 1, 2), 11);
     }
 
     #[cfg(test)]
