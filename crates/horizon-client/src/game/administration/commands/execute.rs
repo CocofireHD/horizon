@@ -1717,15 +1717,14 @@ impl Game<'_> {
         Ok((true, count))
     }
     /// The stored biome id `LevelReader.getBiome(BlockPos)` reads at `p`.
-    /// A column holding a biome per block (26.4's `ChunkAccess.getBiome`)
-    /// is read at the block itself: the zoom was already applied when the
-    /// sections were baked. A quart column still applies
+    /// A section holding a biome per block (26.4's `ChunkAccess.getBiome`)
+    /// is read at the block itself. A quart section still applies
     /// `BiomeManager.getBiome`'s zoom to pick among the eight quart cells
     /// around the block. None where the needed chunk isn't loaded.
     pub(in crate::game) fn zoomed_biome_id(&self, p: [i32; 3]) -> Option<u16> {
         let [x, y, z] = p;
         let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
-        if chunk.block_biomes() {
+        if chunk.block_biomes_at_y(y) {
             return Some(chunk.biome(x, y, z));
         }
         let at = horizon_core::position::BlockPos::new(x, y, z);
@@ -1753,18 +1752,23 @@ impl Game<'_> {
     }
     /// A biome id or `#tag` matched against a biome name.
     pub(in crate::game) fn biome_matches(&self, wanted: &str, biome: &str) -> bool {
-        match wanted.strip_prefix('#') {
-            Some(tag) => self.biome_tag_has(tag, biome),
+        self.biome_filter(wanted)(biome)
+    }
+    /// Resolve a biome tag once when the same predicate is applied to many blocks.
+    pub(in crate::game) fn biome_filter<'a>(
+        &'a self,
+        wanted: &'a str,
+    ) -> impl Fn(&str) -> bool + 'a {
+        let tag = wanted
+            .strip_prefix('#')
+            .map(|tag| (tag, self.tag_entries("worldgen/biome", tag)));
+        move |biome| match &tag {
+            Some((tag, entries)) => {
+                entries.iter().any(|id| id == biome)
+                    || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+            }
             None => wanted == biome,
         }
-    }
-    /// `#tag`: the biome tags the game's files and the world's packs define,
-    /// nested tags expanded; an unknown tag falls back to the game's built-in
-    /// table.
-    fn biome_tag_has(&self, tag: &str, biome: &str) -> bool {
-        let entries = self.tag_entries("worldgen/biome", tag);
-        entries.iter().any(|id| id == biome)
-            || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
     }
 }
 
