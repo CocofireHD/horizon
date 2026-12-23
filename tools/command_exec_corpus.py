@@ -2054,6 +2054,15 @@ def loot_set_name_and_components():
     return ops + setup('/setblock 2 220 2 minecraft:air')
 
 
+def loot_block_slot_diagnostic():
+    """Block loot uses numeric slot IDs while /item reports the requested range name."""
+    table = '{pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:apple"}]}]}'
+    return [*setup('/setblock 3 206 3 barrel'),
+            cmd(f'/loot replace block 3 206 3 weapon.offhand loot {table}'),
+            cmd(f'/loot replace block 3 206 3 container.30 loot {table}'),
+            cmd('/item replace block 3 206 3 weapon.offhand with minecraft:apple')]
+
+
 def items_and_loot():
     return [
         *setup('/clear @s', '/gamemode survival'),
@@ -9428,6 +9437,7 @@ def groups():
         ('levels', levels()),
         ('end portal entities', end_portal_entities()),
         ('items and loot', items_and_loot()),
+        ('loot block slot diagnostic', loot_block_slot_diagnostic()),
         ('loot world pack tables', loot_world_pack_tables()),
         ('numeric array edits', numeric_array_edits()),
         ('projectile saved UUID', projectile_saved_uuid()),
