@@ -160,6 +160,10 @@ impl Validation<'_> {
                     .try_for_each(|level| self.provider(level)),
                 None => Ok(()),
             },
+            "set_custom_model_data" => {
+                self.provider(&value["floats"]["values"])?;
+                self.provider(&value["colors"]["values"])
+            }
             "set_count" => self.provider(&value["count"]),
             "set_damage" => self.provider(&value["damage"]),
             "set_ominous_bottle_amplifier" => self.provider(&value["amplifier"]),
@@ -172,7 +176,7 @@ impl Validation<'_> {
                 .iter()
                 .try_for_each(|effect| self.provider(&effect["duration"])),
             "modify_contents" => self.modifier(&value["modifier"]),
-            "sequence" => self.modifier(&value["functions"]),
+            "sequence" => self.modifier_set(&value["functions"]),
             "filtered" => {
                 self.modifier(&value["on_pass"])?;
                 self.modifier(&value["on_fail"])
@@ -184,6 +188,16 @@ impl Validation<'_> {
         }
     }
 
+    fn modifier_set(&mut self, functions: &Value) -> Check {
+        if let Some(tag) = functions.as_str().and_then(|id| id.strip_prefix('#')) {
+            return self
+                .tag_members("item_modifier", tag)?
+                .iter()
+                .try_for_each(|member| self.reference(Registry::Modifier, member).map(drop));
+        }
+        self.modifier(functions)
+    }
+
     /// Only statically known conditions can hide unavailable parameters.
     /// `LootItemCondition.canPass` treats an unknown result as reachable.
     fn condition(&mut self, value: &Value) -> Check<Option<bool>> {
@@ -191,17 +205,10 @@ impl Validation<'_> {
             return self.reference(Registry::Predicate, id);
         }
         if let Some(terms) = value.as_array() {
-            return self.combine(terms, false);
+            return combine(terms.iter().map(|term| self.condition(term)), false);
         }
         match kind(value) {
-            "all_of" | "any_of" => {
-                let terms = match &value["terms"] {
-                    Value::Array(terms) => terms.as_slice(),
-                    Value::Null => &[],
-                    term => std::slice::from_ref(term),
-                };
-                self.combine(terms, kind(value) == "any_of")
-            }
+            "all_of" | "any_of" => self.condition_set(&value["terms"], kind(value) == "any_of"),
             "inverted" => Ok(self.condition(&value["term"])?.map(|matches| !matches)),
             "match_tool" if !self.fishing => Ok(Some(false)),
             "survives_explosion" => Ok(Some(true)),
@@ -225,16 +232,35 @@ impl Validation<'_> {
         }
     }
 
-    fn combine(&mut self, terms: &[Value], any: bool) -> Check<Option<bool>> {
-        let mut state = Some(!any);
-        for term in terms {
-            match self.condition(term)? {
-                Some(value) if value == any => state = Some(any),
-                None if state != Some(any) => state = None,
-                _ => {}
-            }
+    fn condition_set(&mut self, terms: &Value, any: bool) -> Check<Option<bool>> {
+        if let Some(tag) = terms.as_str().and_then(|id| id.strip_prefix('#')) {
+            let members = self.tag_members("predicate", tag)?;
+            return combine(
+                members
+                    .iter()
+                    .map(|member| self.reference(Registry::Predicate, member)),
+                any,
+            );
         }
-        Ok(state)
+        let terms = match terms {
+            Value::Array(terms) => terms.as_slice(),
+            Value::Null => &[],
+            term => std::slice::from_ref(term),
+        };
+        combine(terms.iter().map(|term| self.condition(term)), any)
+    }
+
+    fn tag_members(&self, registry: &str, tag: &str) -> Check<Vec<String>> {
+        let name = loot_id(tag);
+        if self
+            .data
+            .tags
+            .get(registry)
+            .is_none_or(|tags| !tags.contains_key(&name))
+        {
+            return Err("a referenced loot tag is missing");
+        }
+        Ok(self.data.tag(registry, &name))
     }
 
     fn provider(&mut self, value: &Value) -> Check {
@@ -289,6 +315,18 @@ impl Validation<'_> {
             Some(_) => false,
         }
     }
+}
+
+fn combine(terms: impl IntoIterator<Item = Check<Option<bool>>>, any: bool) -> Check<Option<bool>> {
+    let mut state = Some(!any);
+    for term in terms {
+        match term? {
+            Some(value) if value == any => state = Some(any),
+            None if state != Some(any) => state = None,
+            _ => {}
+        }
+    }
+    Ok(state)
 }
 
 fn kind(value: &Value) -> &str {
