@@ -5,7 +5,7 @@
 use super::Game;
 #[path = "passengers/mob_seating.rs"]
 mod mob_seating;
-use horizon_client::mobs::{Species, happy_ghast, riders};
+use horizon_client::mobs::{Mob, Species, happy_ghast, riders};
 use horizon_core::{
     geometry::{Aabb, Vec3},
     random::{LegacyRandom, RandomSource},
@@ -603,6 +603,16 @@ impl Game<'_> {
         }
     }
 
+    /// A vehicle that has already ticked can seat its riders after leaving the ticking area.
+    pub(in crate::game) fn mob_vehicle_is_lazy(
+        &self,
+        mob: &Mob,
+        entity_ticking: &impl Fn(i32, i32) -> bool,
+    ) -> bool {
+        !self.creatures.ticked.contains(&mob.id)
+            && !entity_ticking(mob.position.x.floor() as i32, mob.position.z.floor() as i32)
+    }
+
     /// `Entity.positionRider` for every mob passenger: in its boat, then on
     /// its mob. A server's client places them itself too, as the server sends
     /// no passenger's position.
@@ -692,10 +702,21 @@ impl Game<'_> {
         // stand is drawn between the two even while the level is frozen and
         // its vehicle is not. Those riding the local player are seated after
         // its move (`seat_own_stands`).
+        let entity_ticking = (self.remote.is_none() && !self.armor_stands.is_empty())
+            .then(|| self.entity_ticking_area());
         for i in 0..self.armor_stands.len() {
             let Some(vehicle) = self.armor_stands[i].vehicle else {
                 continue;
             };
+            // In `ServerLevel.tickPassenger`, a lazy mob vehicle does not seat its riders.
+            if let Some(ticking) = &entity_ticking
+                && (lazy.contains(&vehicle)
+                    || index
+                        .get(&vehicle)
+                        .is_some_and(|&j| self.mob_vehicle_is_lazy(&self.mobs[j], ticking)))
+            {
+                continue;
+            }
             let Some(at) = self.passenger_riding_position(vehicle, me, own_seat, &index) else {
                 continue;
             };

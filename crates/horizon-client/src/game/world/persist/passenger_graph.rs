@@ -398,13 +398,10 @@ impl Game<'_> {
                     return false;
                 }
                 // An unmounted mob vehicle is not in the lazy passenger set.
-                if self.mob_object(parent).is_some_and(|mob| {
-                    !self.creatures.ticked.contains(&parent)
-                        && !entity_ticking(
-                            mob.position.x.floor() as i32,
-                            mob.position.z.floor() as i32,
-                        )
-                }) {
+                if self
+                    .mob_object(parent)
+                    .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &entity_ticking))
+                {
                     return false;
                 }
                 path.push(parent);
