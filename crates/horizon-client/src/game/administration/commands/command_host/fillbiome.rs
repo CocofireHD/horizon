@@ -4,6 +4,7 @@ use horizon_client::command::Context;
 use horizon_core::bounding_box::BoundingBox;
 use horizon_core::paletted::PalettedContainer;
 use horizon_gameplay::commands::{fillbiome::FillbiomeHost, host::R};
+use std::collections::BTreeMap;
 
 impl FillbiomeHost for Game<'_> {
     fn block_pos_arg(&self, ctx: &Context, name: &str) -> R<[i32; 3]> {
@@ -33,15 +34,17 @@ impl FillbiomeHost for Game<'_> {
         target: u16,
     ) -> (i32, Vec<(i32, i32)>) {
         let (lo, hi) = (region.min, region.max);
+        let mut changed = 0;
+        let mut touched = Vec::new();
         let changes = {
             let filter = filter.map(|wanted| self.biome_filter(wanted));
-            let eligible = |biome| {
+            let eligible = |biome: u16| {
                 biome != target
                     && filter
                         .as_ref()
                         .is_none_or(|matches| matches(world_biomes!(self).name(biome)))
             };
-            let mut changes = Vec::new();
+            let mut changes = BTreeMap::<_, BTreeMap<_, _>>::new();
             // Resolve every affected section against the same pre-edit world.
             for &key in columns {
                 let Some(chunk) = self.world.chunks.get(&key) else {
@@ -49,49 +52,53 @@ impl FillbiomeHost for Game<'_> {
                 };
                 let [base_x, base_z] = [key.0 << 4, key.1 << 4];
                 let mut count = 0;
-                let mut sections = Vec::new();
+                // Aliases share a palette but still select blocks at their
+                // requested coordinates.
+                let sections = changes.entry(self.world.chunks.canonical(key)).or_default();
                 for sy in (lo[1] >> 4)..=(hi[1] >> 4) {
                     let base_y = sy << 4;
                     let Ok(section) = chunk.section_at(base_y) else {
                         continue;
                     };
                     let block_biomes = chunk.block_biomes_at_y(base_y);
-                    let biome_at = |[x, y, z]| {
+                    let biome_at = |[x, y, z]: [i32; 3]| {
                         if !block_biomes && let Some(biome) = self.zoomed_biome_id([x, y, z]) {
                             biome
                         } else {
                             chunk.biome(x, y, z)
                         }
                     };
-                    if let Some((edited, palette)) = edit_section(
+                    let mut palette = sections.remove(&base_y);
+                    count += edit_section(
                         section,
                         [base_x, base_y, base_z],
                         region,
                         target,
                         biome_at,
                         eligible,
-                    ) {
-                        count += edited;
-                        sections.push((base_y, palette));
+                        &mut palette,
+                    );
+                    if let Some(palette) = palette {
+                        sections.insert(base_y, palette);
                     }
                 }
                 if count != 0 {
-                    changes.push((key, count, sections));
+                    changed += count;
+                    touched.push(key);
                 }
             }
             changes
         };
-        let mut changed = 0;
-        let mut touched = Vec::with_capacity(changes.len());
-        for (key, count, sections) in changes {
+        for (key, sections) in changes {
+            if sections.is_empty() {
+                continue;
+            }
             self.world.chunks.mutate_chunk(key, |chunk| {
                 let chunk = std::sync::Arc::make_mut(chunk);
                 for (y, palette) in sections {
                     chunk.install_block_biomes(y, palette);
                 }
             });
-            changed += count;
-            touched.push(key);
         }
         (changed, touched)
     }
@@ -111,11 +118,11 @@ fn edit_section(
     target: u16,
     biome_at: impl Fn([i32; 3]) -> u16,
     eligible: impl Fn(u16) -> bool,
-) -> Option<(i32, PalettedContainer)> {
+    edited: &mut Option<PalettedContainer>,
+) -> i32 {
     let (lo, hi) = (region.min, region.max);
     let span = |axis: usize, base: i32| lo[axis].max(base)..=hi[axis].min(base + 15);
     let mut count = 0;
-    let mut edited = None;
     for y in span(1, base_y) {
         for z in span(2, base_z) {
             for x in span(0, base_x) {
@@ -134,13 +141,15 @@ fn edit_section(
                     });
                     PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &values)
                 });
-                let index = (y & 15) << 8 | (z & 15) << 4 | (x & 15);
-                palette.set(index as usize, u32::from(target));
-                count += 1;
+                let index = ((y & 15) << 8 | (z & 15) << 4 | (x & 15)) as usize;
+                if palette.get(index) != u32::from(target) {
+                    palette.set(index, u32::from(target));
+                    count += 1;
+                }
             }
         }
     }
-    edited.map(|palette| (count, palette))
+    count
 }
 
 #[cfg(test)]
@@ -178,6 +187,31 @@ mod tests {
 
             assert_eq!(game.zoomed_biome_id(edit), Some(1));
             assert_eq!(game.zoomed_biome_id(boundary), Some(2));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn fill_merges_and_counts_edits_to_aliased_biome_sections() {
+        use horizon_core::chunk_alias::{LevelAlias, RepeatX};
+
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.world.chunks.clear();
+            game.world
+                .set_alias(LevelAlias::new(Some(Arc::new(RepeatX(1)))));
+            let mut chunk = Chunk::empty(0, 0);
+            chunk.install_block_biomes(64, PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0));
+            game.world.chunks.insert((0, 0), Arc::new(chunk));
+
+            let region = BoundingBox::from_corners([15, 64, 8], [32, 64, 8]);
+            assert_eq!(
+                game.fill_biomes(&[(0, 0), (1, 0), (2, 0)], region, None, 1),
+                (16, vec![(0, 0), (1, 0)])
+            );
+            for x in 0..16 {
+                assert_eq!(game.zoomed_biome_id([x, 64, 8]), Some(1));
+            }
+            assert_eq!(game.zoomed_biome_id([0, 64, 9]), Some(0));
         });
     }
 }

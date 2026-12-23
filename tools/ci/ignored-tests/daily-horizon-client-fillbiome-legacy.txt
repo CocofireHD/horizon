@@ -1,1 +1,2 @@
 horizon-client game::administration::commands::command_host::fillbiome::tests::fill_preserves_a_resolved_biome_on_the_legacy_quart_boundary lib daily resources
+horizon-client game::administration::commands::command_host::fillbiome::tests::fill_merges_and_counts_edits_to_aliased_biome_sections lib daily resources
