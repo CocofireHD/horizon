@@ -926,9 +926,20 @@ impl Game<'_> {
         tag
     }
 
-    /// Save a rider's position and the passenger tree rooted at this mob.
-    fn put_riding(&mut self, tag: &mut Tag, _object: MobObject, id: u32) {
-        self.put_saved_passenger_position(tag, crate::game::commands::Target::Mob(id));
+    /// `Entity.saveWithoutId`'s riding parts for a mob object (id `id`): a passenger saves `Pos`
+    /// at its vehicle's x and z with its own y, then the mobs riding it go under `Passengers`.
+    /// Resident and off-level mobs, and riders saved through their mount, all come here.
+    fn put_riding(&mut self, tag: &mut Tag, object: MobObject, id: u32) {
+        use crate::game::commands::Target;
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(Target::Mob(id))
+            && let Tag::Compound(compound) = tag
+        {
+            let pos = [x, self.mob_at(object).position.y, z];
+            compound.insert(
+                "Pos".into(),
+                Tag::List(pos.map(|v| Tag::Double(v.to_bits())).into()),
+            );
+        }
         self.put_mob_passengers(tag, id);
     }
 

@@ -1428,9 +1428,7 @@ impl Game<'_> {
         tag: &mut Tag,
         target: super::commands::Target,
     ) {
-        if let Some([x, _, z]) = self
-            .passenger_vehicle_target(target)
-            .and_then(|vehicle| self.target_position(vehicle))
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(target)
             && let Tag::Compound(compound) = tag
             && let Some(Tag::List(position)) = compound.get_mut(&"Pos".into())
             && let [pos_x, _, pos_z] = position.as_mut_slice()
@@ -1438,6 +1436,15 @@ impl Game<'_> {
             *pos_x = Tag::Double(x.to_bits());
             *pos_z = Tag::Double(z.to_bits());
         }
+    }
+
+    fn saved_passenger_horizontal_position(
+        &self,
+        target: super::commands::Target,
+    ) -> Option<[f64; 2]> {
+        let vehicle = self.passenger_vehicle_target(target)?;
+        let [x, _, z] = self.target_position(vehicle)?;
+        Some([x, z])
     }
 
     /// `Entity.shouldBeSaved`: serialize the ordered object graph once per rider.
