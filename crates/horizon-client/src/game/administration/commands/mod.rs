@@ -3071,6 +3071,9 @@ impl Game<'_> {
         if self.world_debug {
             return Err(err("commands.setblock.failed", &[]));
         }
+        // Level.getBlockState reaches ServerChunkCache.getChunk(FULL, true).
+        self.streaming
+            .record_full_column_access((pos[0] >> 4, pos[2] >> 4));
         let current = self.world.block(pos[0], pos[1], pos[2]);
         if ctx.has("keep") && !self.res.facts().is_air(current) {
             return Err(err("commands.setblock.failed", &[]));
@@ -3210,6 +3213,15 @@ impl Game<'_> {
             return Err(err("commands.fill.failed", &[]));
         }
         let state = self.block_state(&block)?;
+        // FillCommand reads or writes blocks throughout the box. Reuse the FULL
+        // lookup ticket once per resident column for this synchronous command.
+        for z in (min[2] >> 4)..=(max[2] >> 4) {
+            for x in (min[0] >> 4)..=(max[0] >> 4) {
+                if self.world.chunks.contains_key(&(x, z)) {
+                    self.streaming.record_full_column_access((x, z));
+                }
+            }
+        }
         let (hollow, outline, destroy, strict, keep) = (
             ctx.has("hollow"),
             ctx.has("outline"),

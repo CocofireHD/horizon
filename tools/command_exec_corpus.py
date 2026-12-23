@@ -7905,6 +7905,40 @@ def loaded_wolf_taming():
                        f'/forceload remove {x0} {z0}')
 
 
+def frozen_command_chunk_tickets():
+    """#16772: a block command's FULL lookup holds entities while ticket expiry is frozen."""
+    ops = setup('/tick unfreeze')
+    for index, touch in enumerate(('setblock', 'fill'), start=1):
+        x, y, z = 6336 + 160 * index, 200, 5504
+        block = f'{x} {y - 1} {z}'
+        end = f'{x + 1} {y - 1} {z}'
+        uuid = f'00004184-0000-0000-0000-{index:012x}'
+        ops += [*setup(f'/forceload add {x} {z}'),
+                {'op': 'wait_chunks', 'chunks': [[x >> 4, z >> 4]]},
+                *setup(f'/fill {block} {end} air'),
+                cmd(f'/summon wolf {x}.5 {y} {z}.5 '
+                    f'{{UUID:[I;16772,0,0,{index}],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}}',
+                    expect_result=1),
+                {'op': 'tick', 'n': 30},
+                cmd(f'/execute if entity {uuid}', expect_result=1),
+                *setup('/tick freeze'),
+                {'op': 'tick', 'n': 2, 'allow_chunk_io': True}]
+        if touch == 'setblock':
+            ops.append(cmd(f'/setblock {block} stone', expect_result=1))
+        else:
+            ops.append(cmd(f'/fill {block} {end} stone', expect_result=2))
+        # Let the chunk tracker see the FULL lookup before withdrawing the forced ticket.
+        ops += [{'op': 'tick', 'n': 2, 'allow_chunk_io': True},
+                *setup(f'/forceload remove {x} {z}'),
+                {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
+                cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
+                cmd(f'/execute if entity {uuid}', expect_result=1),
+                *setup('/tick unfreeze'),
+                {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
+                gone(uuid)]
+    return ops
+
+
 def loaded_dragon_health_above_max():
     """#16724: `LivingEntity.readAdditionalSaveData` reads the ender dragon's `Health` through
     `setHealth` too, which clamps it to its max health of 200. Read after summoning and after an
@@ -9388,6 +9422,7 @@ def groups():
         ('loaded dead mob', loaded_dead_mob()),
         ('loaded health above max', loaded_health_above_max()),
         ('loaded wolf taming', loaded_wolf_taming()),
+        ('frozen command chunk tickets', frozen_command_chunk_tickets()),
         ('loaded dragon health above max', loaded_dragon_health_above_max()),
         ('loaded minecart fire', loaded_minecart_fire()),
         ('falling block fall float', falling_block_fall_float()),
