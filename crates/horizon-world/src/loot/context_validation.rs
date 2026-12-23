@@ -2,7 +2,7 @@
 
 use super::{LootData, loot_id};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl LootData {
     /// `ValidationWrapper.validateAndGet`: validate against CHEST or FISHING.
@@ -12,6 +12,7 @@ impl LootData {
             data: self,
             fishing,
             visiting: HashSet::new(),
+            completed: HashMap::new(),
         }
         .table(table);
         if let Err(problem) = result {
@@ -34,16 +35,15 @@ struct Validation<'a> {
     data: &'a LootData,
     fishing: bool,
     visiting: HashSet<(Registry, String)>,
+    completed: HashMap<(Registry, String), Option<bool>>,
 }
 
 impl Validation<'_> {
-    fn reference<T>(
-        &mut self,
-        registry: Registry,
-        id: &str,
-        check: impl FnOnce(&mut Self, &Value) -> Check<T>,
-    ) -> Check<T> {
+    fn reference(&mut self, registry: Registry, id: &str) -> Check<Option<bool>> {
         let id = (registry, loot_id(id));
+        if let Some(&known) = self.completed.get(&id) {
+            return Ok(known);
+        }
         let value = match registry {
             Registry::Table => self.data.tables.get(&id.1),
             Registry::Modifier => self.data.modifiers.get(&id.1),
@@ -53,8 +53,15 @@ impl Validation<'_> {
         if !self.visiting.insert(id.clone()) {
             return Err("a loot resource refers to itself");
         }
-        let result = check(self, value);
+        let result = match registry {
+            Registry::Table => self.table(value).map(|()| None),
+            Registry::Modifier => self.modifier(value).map(|()| None),
+            Registry::Predicate => self.condition(value),
+        };
         self.visiting.remove(&id);
+        if let Ok(known) = result {
+            self.completed.insert(id, known);
+        }
         result
     }
 
@@ -62,11 +69,11 @@ impl Validation<'_> {
         if let Some(id) = value.as_str() {
             if let Some(tag) = id.strip_prefix('#') {
                 for member in self.data.tag("loot_table", &loot_id(tag)) {
-                    self.reference(Registry::Table, &member, Self::table)?;
+                    self.reference(Registry::Table, &member).map(drop)?;
                 }
                 return Ok(());
             }
-            return self.reference(Registry::Table, id, Self::table);
+            return self.reference(Registry::Table, id).map(drop);
         }
         if let Some(values) = value.as_array() {
             return values.iter().try_for_each(|table| self.table(table));
@@ -110,7 +117,7 @@ impl Validation<'_> {
 
     fn modifier(&mut self, value: &Value) -> Check {
         if let Some(id) = value.as_str() {
-            return self.reference(Registry::Modifier, id, Self::modifier);
+            return self.reference(Registry::Modifier, id).map(drop);
         }
         if let Some(values) = value.as_array() {
             return values
@@ -181,7 +188,7 @@ impl Validation<'_> {
     /// `LootItemCondition.canPass` treats an unknown result as reachable.
     fn condition(&mut self, value: &Value) -> Check<Option<bool>> {
         if let Some(id) = value.as_str() {
-            return self.reference(Registry::Predicate, id, Self::condition);
+            return self.reference(Registry::Predicate, id);
         }
         if let Some(terms) = value.as_array() {
             return self.combine(terms, false);
@@ -207,7 +214,7 @@ impl Validation<'_> {
             }
             "int_value_check" | "float_value_check" => {
                 self.provider(&value["value"])?;
-                self.range(&value["range"])?;
+                self.range(&value["test"])?;
                 Ok(None)
             }
             "time_check" => {
