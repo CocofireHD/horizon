@@ -781,7 +781,9 @@ impl Game<'_> {
         registries.loot_tables.dedup();
         // The candidate's recipes and advancements (`/recipe`, `/advancement`
         // parse against them while their functions compile, as `ResourceArgument`
-        // resolves at parse in 26.4).
+        // resolves at parse in 26.4). `files` leaves out what only the built-in pack has,
+        // the mods' own ones among it.
+        let hidden = pack_filters(stack);
         for (field, kind) in [
             (&mut registries.recipes, "recipe/"),
             (&mut registries.advancements, "advancement/"),
@@ -792,6 +794,14 @@ impl Game<'_> {
                     .keys()
                     .filter_map(|id| id.strip_prefix(kind).map(str::to_owned)),
             );
+            let selected = |id: &String| {
+                let key = format!("{kind}{id}");
+                let skipped = stack.skipped_recipes.get();
+                !skipped.is_some_and(|skipped| skipped.contains(&key))
+                    && !hidden.iter().any(|filter| datapack::hides_content(filter, &key))
+            };
+            let content = stack.content.ids(kind.trim_end_matches('/'));
+            field.extend(content.into_iter().filter(selected));
             field.sort();
             field.dedup();
         }
