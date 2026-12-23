@@ -209,6 +209,7 @@ def source_problems(rows, functions):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     rows = ignored_tests.listed_entries()
     print(f"{len(rows)} rows in {len({row.file for row in rows})} files of {ignored_tests.POLICY_PATH}/")
     daily = [row for row in rows if row.mark == "daily"]
