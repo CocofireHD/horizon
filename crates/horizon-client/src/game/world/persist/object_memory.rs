@@ -922,9 +922,14 @@ impl Game<'_> {
     pub(super) fn mob_object_tree_nbt(&mut self, object: MobObject) -> Tag {
         let id = self.mob_at(object).id;
         let mut tag = self.mob_object_nbt(object);
-        self.put_saved_passenger_position(&mut tag, crate::game::commands::Target::Mob(id));
-        self.put_mob_passengers(&mut tag, id);
+        self.put_riding(&mut tag, object, id);
         tag
+    }
+
+    /// Save a rider's position and the passenger tree rooted at this mob.
+    fn put_riding(&mut self, tag: &mut Tag, _object: MobObject, id: u32) {
+        self.put_saved_passenger_position(tag, crate::game::commands::Target::Mob(id));
+        self.put_mob_passengers(tag, id);
     }
 
     pub(super) fn mob_object_nbt(&mut self, object: MobObject) -> Tag {
