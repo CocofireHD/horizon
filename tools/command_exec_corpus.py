@@ -7908,7 +7908,7 @@ def loaded_wolf_taming():
 def frozen_command_chunk_tickets():
     """#16772: a block command's FULL lookup holds entities while ticket expiry is frozen."""
     ops = setup('/tick unfreeze')
-    for index, touch in enumerate(('setblock', 'fill'), start=1):
+    for index, touch in enumerate(('setblock', 'fill', 'cached fill'), start=1):
         x, y, z = 6336 + 160 * index, 200, 5504
         block = f'{x} {y - 1} {z}'
         end = f'{x + 1} {y - 1} {z}'
@@ -7923,6 +7923,9 @@ def frozen_command_chunk_tickets():
                 cmd(f'/execute if entity {uuid}', expect_result=1),
                 *setup('/tick freeze'),
                 {'op': 'tick', 'n': 2, 'allow_chunk_io': True}]
+        if touch == 'cached fill':
+            # The no-load status query primes the same lookup cache with no UNKNOWN ticket.
+            ops.append(cmd(f'/execute if loaded {x} {y} {z}', expect_result=1))
         if touch == 'setblock':
             ops.append(cmd(f'/setblock {block} stone', expect_result=1))
         else:
@@ -7932,7 +7935,7 @@ def frozen_command_chunk_tickets():
                 *setup(f'/forceload remove {x} {z}'),
                 {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
                 cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
-                cmd(f'/execute if entity {uuid}', expect_result=1),
+                gone(uuid) if touch == 'cached fill' else cmd(f'/execute if entity {uuid}', expect_result=1),
                 *setup('/tick unfreeze'),
                 {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
                 gone(uuid)]
