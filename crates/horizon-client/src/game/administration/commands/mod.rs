@@ -3073,7 +3073,7 @@ impl Game<'_> {
         }
         // Level.getBlockState reaches ServerChunkCache.getChunk(FULL, true).
         self.streaming
-            .record_full_column_access((pos[0] >> 4, pos[2] >> 4));
+            .record_full_column_access(&self.world, (pos[0] >> 4, pos[2] >> 4));
         let current = self.world.block(pos[0], pos[1], pos[2]);
         if ctx.has("keep") && !self.res.facts().is_air(current) {
             return Err(err("commands.setblock.failed", &[]));
@@ -3218,7 +3218,8 @@ impl Game<'_> {
         for z in (min[2] >> 4)..=(max[2] >> 4) {
             for x in (min[0] >> 4)..=(max[0] >> 4) {
                 if self.world.chunks.contains_key(&(x, z)) {
-                    self.streaming.record_full_column_access((x, z));
+                    self.streaming
+                        .record_full_column_access(&self.world, (x, z));
                 }
             }
         }

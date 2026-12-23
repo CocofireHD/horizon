@@ -4412,6 +4412,7 @@ impl Streaming {
 
     /// `ServerChunkCache.getChunkNow`: a resident lookup warms the FULL cache without a ticket.
     pub fn probe_full_column(&mut self, world: &World, key: (i32, i32)) -> bool {
+        let key = world.chunks.canonical(key);
         let resident = world.chunks.contains_key(&key);
         if resident && !self.unknown_tickets.is_recent(key) {
             self.unknown_tickets.touch_recent(key);
@@ -4425,7 +4426,8 @@ impl Streaming {
 
     /// Record `ServerChunkCache.getChunk(FULL, true)` for an already resident column.
     /// A recent lookup returns the same chunk without refreshing its `UNKNOWN` ticket.
-    pub fn record_full_column_access(&mut self, key: (i32, i32)) {
+    pub fn record_full_column_access(&mut self, world: &World, key: (i32, i32)) {
+        let key = world.chunks.canonical(key);
         if !self.unknown_tickets.is_recent(key) {
             self.unknown_tickets.add(key);
             self.unknown_tickets.touch_recent(key);
@@ -4449,7 +4451,7 @@ impl Streaming {
     /// can complete; pair every `Loading` return with [`Self::end_full_column`].
     pub fn begin_full_column(&mut self, world: &mut World, key: (i32, i32)) -> FullColumnStart {
         if self.full_column_ready(world, key) {
-            self.record_full_column_access(key);
+            self.record_full_column_access(world, key);
             return FullColumnStart::Ready;
         }
         if self.paused || self.aborted_or_emergency() {
