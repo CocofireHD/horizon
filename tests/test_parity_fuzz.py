@@ -2,6 +2,7 @@ import contextlib
 import json
 import random
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -340,6 +341,34 @@ class StackTests(unittest.TestCase):
             self.assertEqual(json.loads((out / 'slice-5/found.json').read_text(encoding='utf-8')),
                              json.loads(FOUND))
             self.assertIn('compared one scenario', (out / 'slice-5/output.txt').read_text(encoding='utf-8'))
+
+    @unittest.skipUnless(sys.platform == 'win32', 'checks that Windows releases a child-held file')
+    def test_a_timed_out_hosted_probe_stops_its_child_and_keeps_its_output(self):
+        import io
+        from unittest import mock
+
+        child = ('from pathlib import Path\n'
+                 'import sys, time\n'
+                 'work = Path(sys.argv[1])\n'
+                 'with (work / "child-handle").open("w"):\n'
+                 '    print("child started", flush=True)\n'
+                 '    time.sleep(8)\n'
+                 '(work / "child-finished").touch()\n')
+        stub = ('import subprocess, sys, time\n'
+                'work = sys.argv[sys.argv.index("--work-dir") + 1]\n'
+                f'subprocess.Popen([sys.executable, "-c", {child!r}, work])\n'
+                'time.sleep(20)\n')
+        with stand_in(stub) as (probe, _):
+            output = io.StringIO()
+            with mock.patch.object(probe, 'LIMIT', 3), mock.patch.dict('os.environ', PARITY_SHARD='1/1'), \
+                    contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as finished:
+                probe.run([['commands']])
+            self.assertEqual(finished.exception.code, 1)
+            self.assertIn('child started', output.getvalue())
+            self.assertIn('parity_fuzz stopped after 3 s', output.getvalue())
+            work = probe.ROOT / '.local/parity-fuzz-probe/shard-1'
+            self.assertFalse((work / 'child-finished').exists())
+            (work / 'child-handle').unlink()  # A still-running child would deny deletion on Windows.
 
     def test_slices_refuse_a_seed_twice_no_slice_and_a_results_folder_they_must_not_remove(self):
         import argparse

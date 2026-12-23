@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,6 +34,17 @@ LIMIT = 1800
 FUZZER = ROOT / 'tools/parity_fuzz.py'
 
 
+def wait_for_fuzzer(process, timeout):
+    try:
+        return process_tree.wait(process, timeout)
+    except subprocess.TimeoutExpired:
+        process_tree.kill(process)
+        process_tree.wait(process)
+        return None
+    finally:
+        process_tree.ended(process)
+
+
 def run(slices):
     """Run this shard's slice (PARITY_SHARD=i/n; `slices[i - 1]` is parity_fuzz.py's arguments) and exit 1."""
     index = int(os.environ.get('PARITY_SHARD', '1/1').split('/')[0])
@@ -43,15 +55,13 @@ def run(slices):
         print(kept.read_text(encoding='utf-8'))
         sys.exit(1)
     work.mkdir(parents=True, exist_ok=True)
-    command = [sys.executable, str(ROOT / 'tools/parity_fuzz.py'), *slices[index - 1], '--work-dir', str(work)]
-    try:
-        result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8',
-                                errors='replace', timeout=LIMIT)
-        text = result.stdout + f'\nparity_fuzz exited {result.returncode}\n'
-    except subprocess.TimeoutExpired as stopped:
-        output = stopped.stdout or ''
-        text = (output if isinstance(output, str) else output.decode('utf-8', 'replace')) \
-            + f'\nparity_fuzz stopped after {LIMIT} s\n'
+    command = [sys.executable, str(FUZZER), *slices[index - 1], '--work-dir', str(work)]
+    with tempfile.TemporaryFile(mode='w+', encoding='utf-8', errors='replace') as log:
+        process = process_tree.popen(command, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        code = wait_for_fuzzer(process, LIMIT)
+        log.seek(0)
+        text = log.read()
+    text += f'\nparity_fuzz stopped after {LIMIT} s\n' if code is None else f'\nparity_fuzz exited {code}\n'
     for name in ('found.json', 'report.json'):
         if (work / name).exists():
             text += f'\n=== {name} ===\n{(work / name).read_text(encoding="utf-8")}\n'
@@ -162,14 +172,8 @@ def slices(args):
         running.append((first, work, log, process))
     deadline, lost, ended = time.monotonic() + args.limit, [], {}
     for first, work, log, process in running:
-        try:
-            code = process_tree.wait(process, max(1.0, deadline - time.monotonic()))
-            ended[first] = f'exited {code}'
-        except subprocess.TimeoutExpired:
-            process_tree.kill(process)
-            process_tree.wait(process)
-            ended[first] = f'stopped after {args.limit} s'  # what it found by then is in found.json, written before it shrinks
-        process_tree.ended(process)
+        code = wait_for_fuzzer(process, max(1.0, deadline - time.monotonic()))
+        ended[first] = f'stopped after {args.limit} s' if code is None else f'exited {code}'
         log.close()
     emptied(args.out)
     args.out.mkdir(parents=True)  # new: nothing a slice could have put there
