@@ -360,7 +360,7 @@ def run_one_process_each(variable, jobs=None, report=None):
         # required harness variable itself.
         with scratch_env() as env:
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                       errors="replace", env=env)
+                                       encoding="utf-8", errors="replace", env=env)
             passed = False
             for line in process.stdout:
                 print(line, end="", flush=True)
@@ -776,7 +776,7 @@ def run(package, skip, number=None, count=None, only=None):
         # What the package's tests need built first (ignored_shards.PREPARE: the command verify runs too).
         if prepare := ignored_shards.PREPARE.get(package):
             built = subprocess.run(prepare, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   errors="replace", env=env, cwd=ROOT / workspace)
+                                   encoding="utf-8", errors="replace", env=env, cwd=ROOT / workspace)
             if built.returncode:
                 print(f"{package}: building what its tests need failed (cargo exit {built.returncode})")
                 compile_diagnostics(built.stdout)
@@ -791,7 +791,7 @@ def run(package, skip, number=None, count=None, only=None):
             # List what exists, then skip every test another leg owns.
             listing = subprocess.run(
                 [*command, "--", "--list", "--include-ignored"],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace", env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
                 cwd=ROOT / workspace,
             )
             names = {found[1] for line in listing.stdout.splitlines() if (found := LISTED.match(line))}
@@ -815,7 +815,7 @@ def run(package, skip, number=None, count=None, only=None):
             ["--include-ignored", "--exact", f"--test-threads={threads}", *skips]
         process = subprocess.run(
             [*command, "--", *selection],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env,
             cwd=ROOT / workspace,
         )
         if timing:
