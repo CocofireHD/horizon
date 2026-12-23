@@ -79,24 +79,42 @@ pub(crate) fn fire_living_jump(context: &LoopContext, entity: u32, kind: &str, v
 /// A living entity's jump power is about to be used (beyond NeoForge: there is no counterpart).
 /// Mods may change it. Fires on replayed ticks too, so a listener must be a pure function of its inputs.
 #[inline(never)]
-pub fn native_living_jump_power(context: &LoopContext, entity: u32, kind: &str, power: &mut f32) {
-    crate::native_client_hooks::living_jump_power(context, entity, kind, power);
+pub fn native_living_jump_power(
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    living: &dyn mod_api::LivingEntityView,
+    power: &mut f32,
+) {
+    crate::native_client_hooks::living_jump_power(context, entity, kind, living, power);
 }
 
 /// A living entity's movement speed is about to drive its travel (beyond NeoForge: there is no
 /// counterpart). Mods may change it. Fires on replayed ticks too, so a listener must be a pure
 /// function of its inputs.
 #[inline(never)]
-pub fn native_living_speed(context: &LoopContext, entity: u32, kind: &str, speed: &mut f32) {
-    crate::native_client_hooks::living_speed(context, entity, kind, speed);
+pub fn native_living_speed(
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    living: &dyn mod_api::LivingEntityView,
+    speed: &mut f32,
+) {
+    crate::native_client_hooks::living_speed(context, entity, kind, living, speed);
 }
 
 /// A living entity's airborne acceleration is about to be used (beyond NeoForge: there is no
 /// counterpart). Mods may change it. Fires on replayed ticks too, so a listener must be a pure
 /// function of its inputs.
 #[inline(never)]
-pub fn native_living_flying_speed(context: &LoopContext, entity: u32, kind: &str, speed: &mut f32) {
-    crate::native_client_hooks::living_flying_speed(context, entity, kind, speed);
+pub fn native_living_flying_speed(
+    context: &LoopContext,
+    entity: u32,
+    kind: &str,
+    living: &dyn mod_api::LivingEntityView,
+    speed: &mut f32,
+) {
+    crate::native_client_hooks::living_flying_speed(context, entity, kind, living, speed);
 }
 
 /// The player's swim admission for a fluid being tested by the movement loop.
@@ -322,7 +340,7 @@ pub enum MotionEvent {
         enabled: bool,
     },
     Health(crate::health::HealthEvent),
-    /// `LivingEntity.handleDamageEvent`: the hurt sound the player hears.
+    /// `LivingEntity.makeSound`'s hurt or death sound: the others hear it, not this player.
     HurtSound(&'static str),
     /// `Entity.lavaHurt`'s broadcast GENERIC_BURN after a landed lava hit.
     LavaBurn {
@@ -391,7 +409,8 @@ pub enum MotionEvent {
     /// wither rose; the server adds its Wither unless peaceful.
     InsideWitherRose,
     /// An `entity_inside` part's `EntityWrite::AddEffect`: the server adds the
-    /// effect, unless peaceful.
+    /// effect (`LivingEntity.addEffect`) on every difficulty, creative players
+    /// included (a spectator never sweeps blocks: `isAffectedByBlocks`).
     InsideEffect {
         id: &'static str,
         duration: i32,
@@ -569,6 +588,9 @@ pub struct PlayerMotion {
     /// `LocalPlayer.isSlowDueToUsingItem`: an item in use whose `use_effects`
     /// do not allow sprinting.
     pub item_use_slows_sprint: bool,
+    /// The ground the last tick on it pushed off from holds less than a normal block does (ice,
+    /// slime): momentum carries far on it.
+    pub slippery: bool,
     /// `LocalPlayer.moveTowardsClosestSpace`'s new x and z speeds this tick,
     /// worked out by the caller (which knows the blocks); applied before the
     /// move.
@@ -600,6 +622,9 @@ pub struct PlayerMotion {
     /// where no Game funnel respawns the parrots: the game drains this at
     /// its shoulder step the same tick, refused and zeroed hits included.
     pub shoulder_removal_pending: bool,
+    /// A hit reached `LivingEntity.stopSleeping` while this body slept: the
+    /// game takes it and gets the player up (`Game::wake_hurt_sleeper`).
+    pub wake_pending: bool,
     pub attributes: LiveAttributes<Box<dyn horizon_world::attributes::live::Identities>>,
     pub impulse: ImpulseContext,
     /// `ServerPlayer.spawnExtraParticlesOnFall`: a mace smash on a grounded
@@ -1358,7 +1383,11 @@ impl MotionWorld<'_, '_, '_> {
             self.player.ground.on_ground = false;
         }
         if self.player.flying {
-            self.player.fall_distance = 0.0;
+            // `Player.aiStep`: `abilities.flying && !isPassenger()` resets
+            // the fall distance; a flying passenger keeps accumulating it.
+            if !self.player.is_passenger {
+                self.player.fall_distance = 0.0;
+            }
             if self.player.ground.on_ground && !self.player.spectator {
                 self.player.flying = false;
             }
@@ -1438,6 +1467,13 @@ impl MotionWorld<'_, '_, '_> {
     /// ServerboundPlayerCommandPacket comes before the tick's move).
     pub fn replayed_tick(&mut self, keys: crate::sprint::Keys, sprinting: bool) -> Result<()> {
         self.player.replaying = true;
+        // `MobEffectInstance.tickClient`: the client's effects count down, and the server's
+        // copy the replay wears says nothing of it until they change.
+        for effect in &mut self.player.status.active_effects {
+            if effect.duration > 0 {
+                effect.duration -= 1;
+            }
+        }
         let result = match self.try_fast_stationary_replayed_tick(keys, sprinting) {
             Ok(true) => Ok(()),
             Ok(false) => self.local_tick(keys, false, |world, keys, in_water| {
@@ -2168,10 +2204,10 @@ impl MotionWorld<'_, '_, '_> {
     fn inside_quiet_holds(&mut self, at: Vec3) -> bool {
         let (key, facts) = self.inside_quiet_key(at);
         let bounds = self.player.dimensions.bounds(at);
-        match self.player.inside_quiet.as_mut() {
-            Some(quiet) => quiet.holds(&*self.scene, bounds, key, facts),
-            None => false,
-        }
+        self.player
+            .inside_quiet
+            .as_mut()
+            .is_some_and(|quiet| quiet.holds(&*self.scene, bounds, key, facts))
     }
     /// Keeps that the cells around this body's box at `at` hold only air.
     fn keep_inside_quiet(&mut self, at: Vec3) {
@@ -3648,10 +3684,12 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
         Ok(())
     }
     fn adjust_jump_power(&mut self, mut power: f32) -> f32 {
+        let view = crate::health::LiveEntityView::player(self.player, None);
         native_living_jump_power(
             self.loop_context,
             self.player.entity_id as u32,
             "minecraft:player",
+            &view,
             &mut power,
         );
         power
@@ -3690,7 +3728,7 @@ impl LivingMotionWorld for MotionWorld<'_, '_, '_> {
         self.player.needs_sync = true;
     }
     fn no_gravity(&mut self) -> Result<bool> {
-        Ok(false)
+        Ok(self.player.no_gravity)
     }
     fn gravity_attribute(&mut self) -> Result<f64> {
         self.player.attribute("minecraft:gravity")

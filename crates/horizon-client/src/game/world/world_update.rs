@@ -142,7 +142,21 @@ impl Game<'_> {
         self.lod_cache_invalidated = false;
         self.lod_cache_validated = false;
     }
+    pub(super) fn service_integrated_lod_eviction(&mut self) {
+        let Some(target) = self
+            .integrated
+            .as_ref()
+            .and_then(super::integrated::Integrated::pending_lod_eviction)
+        else {
+            return;
+        };
+        self.clear_lod();
+        if let Some(server) = &self.integrated {
+            server.ack_lod_eviction(target);
+        }
+    }
     pub(super) fn prepare_lod(&mut self) {
+        self.service_integrated_lod_eviction();
         let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
         let enabled = in_world && self.far_terrain_choice().0 > 0;
         if !enabled {
@@ -288,6 +302,7 @@ impl Game<'_> {
             self.prepare_lod();
         }
         self.apply_handoff_lod_edits();
+        self.swap_repacked_sections();
         let (uploads, unloaded) = self.advance_chunk_streaming();
         self.finish_loaded_chunks();
         self.mesh_viewed_levels();
@@ -295,6 +310,14 @@ impl Game<'_> {
         self.observe_lod_unloaded(&uploads, &unloaded);
         self.unload_chunk_contents(&unloaded);
         self.present_chunks(uploads, &unloaded);
+    }
+    /// The server's part of `update_world`: what the workers finished taken in and the next jobs
+    /// handed out, with nothing a client draws.
+    pub(in crate::game) fn pump_chunk_lifecycle(&mut self) {
+        let (_, unloaded) = self.advance_chunk_streaming();
+        self.finish_loaded_chunks();
+        self.persist_unloaded_chunks(&unloaded);
+        self.unload_chunk_contents(&unloaded);
     }
     /// Network ingress for this frame or tick: what a server sent, in order
     /// (a no-op on the server's own `Game`, which has no `remote`), and a
@@ -351,6 +374,21 @@ impl Game<'_> {
             }
         }
     }
+    /// The integrated handoff: the sections the single-player server packed or unpacked,
+    /// taken where this window holds the ones they replaced (`terrain_tiers`).
+    fn swap_repacked_sections(&mut self) {
+        // As above: only the owner has the integrated server.
+        if self.integrated.is_none() || self.remote.is_none() {
+            return;
+        }
+        // Not waited for: the server's sweep holds it while it packs.
+        if let Ok(mut swaps) = horizon_client::lan::handoff::SWAPS.try_lock() {
+            let dirty = self.streaming.mesh.then_some(&self.world.dirty_sections);
+            horizon_client::spans::time("swap_sections", || {
+                swaps.apply(&mut [(&mut self.world.chunks, dirty)])
+            });
+        }
+    }
     /// The chunk lifecycle: one streaming plan and commit. Generation,
     /// decoration, lighting and proto saves are the server's (a remote
     /// client's streamer generates nothing and unloads only what the server
@@ -376,6 +414,8 @@ impl Game<'_> {
         if self.options.headless {
             self.streaming.mesh = self.renderer.is_some();
         }
+        // Before the first frame too: most of the view is meshed behind the loading screen.
+        self.streaming.defer_hidden(self.cave_culling_decides());
         let areas = self.streaming.extra.len();
         // Only this level's waiting chunks load here; another level's stay
         // queued for their own update, instead of being drained (and lost
@@ -392,11 +432,41 @@ impl Game<'_> {
         self.streaming
             .extra
             .extend(waiting.into_iter().map(|chunk| (chunk, 0)));
+        // A region's: kept, not taken, as the server's game asks for them between this region's ticks.
+        self.streaming
+            .extra
+            .extend(self.regions.join_load.iter().map(|&chunk| (chunk, 0)));
         self.streaming.hold_unknown_tickets();
         self.streaming.upload_backlog = self.pending_uploads.len();
         let result = self.commit_chunk_streaming();
         self.streaming.extra.truncate(areas);
         result
+    }
+    /// Whether cave culling decides everything drawn, so a far section's
+    /// geometry may wait for it; `HORIZON_DEFER_HIDDEN=0` says never.
+    fn cave_culling_decides(&self) -> bool {
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("HORIZON_DEFER_HIDDEN").is_none_or(|v| v != "0")
+        });
+        *ENABLED
+            && self.settings.horizon.cave_culling
+            && self.title.is_none()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| !r.draws_hidden_sections())
+    }
+    /// Has the waiting sections meshed that cave culling, on or off this frame,
+    /// now needs. Without a graph they stay until one lands, as in the first
+    /// frames of a world.
+    pub(crate) fn wake_hidden_meshes(&mut self, camera: glam::DVec3, cave_culling: bool) {
+        let all = self.streaming.cave_culling_gone(cave_culling) || !self.cave_culling_decides();
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        for key in renderer.take_reached_sections(camera, all) {
+            self.streaming.wake_deferred(&mut self.world, key);
+        }
     }
     /// Run just the server's chunk lifecycle. A parked level has no camera,
     /// pregeneration or player spawn search: don't consume another level's
@@ -826,7 +896,7 @@ impl Game<'_> {
                 let upload_span = horizon_client::spans::guard("upload_queue");
                 while !pending.is_empty() {
                     if (limit > 0 && count >= limit)
-                        || auto.is_some_and(|time| count > 0 && started.elapsed() >= time)
+                        || auto.is_some_and(|time| !spent.is_empty() && started.elapsed() >= time)
                     {
                         break;
                     }
@@ -839,8 +909,9 @@ impl Game<'_> {
                     }
                     let (key, mesh) = pending.pop_nearest().expect("checked above");
                     renderer.upload(key, &mesh);
+                    // A deferred section uploads nothing: not a chunk update.
+                    count += usize::from(!mesh.deferred);
                     spent.push((key, mesh));
-                    count += 1;
                     bytes += size;
                 }
                 drop(upload_span);

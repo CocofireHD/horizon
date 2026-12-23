@@ -483,7 +483,7 @@ fn world_view<'a>(
         nearest_player: Some(player.position),
         others,
         live_mobs: None,
-        dragon: None,
+        dragons: Vec::new(),
         armor_stands: &res.empty_stands,
         leash_boats: &[],
         who_lookup: None,
@@ -528,6 +528,7 @@ fn world_view<'a>(
         asks_baby_spawn: false,
         asks_is_ladder: false,
         border: None,
+        compact_tickets: None,
         section_writer: None,
     }
 }

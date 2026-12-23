@@ -547,6 +547,19 @@ impl Game<'_> {
             ));
         }
         let Some((_, id)) = self.player_lookup(uuid) else {
+            // Spawn-location listeners can hide the newcomer before the first roster packet.
+            // Keep them out of online enumeration and normal player-state lookups until placed.
+            if let Some(host) = &self.lan
+                && let Some(conn) = host.placing
+                && let Some(guest) = host.hub.guest(conn)
+                && guest.uuid == uuid
+                && guest.participates_online()
+            {
+                return Some(mod_api::__private::game::player_ref(
+                    mod_api::EntityRef::new(epoch, guest.entity_id as u32),
+                    uuid,
+                ));
+            }
             // A player another region holds (native_far_players.rs).
             return self.far_player_ref(&self.far_player(uuid)?);
         };
@@ -554,6 +567,14 @@ impl Game<'_> {
             mod_api::EntityRef::new(epoch, id),
             uuid,
         ))
+    }
+
+    /// The player `uuid` with the entity id `id`, both as the caller knows them: for a hook told
+    /// of a player [`Self::player`] doesn't find, such as a fake one or another player on a
+    /// client. None with no world open.
+    pub(in crate::game) fn player_handle_of(&self, uuid: u128, id: u32) -> Option<PlayerRef> {
+        let entity = mod_api::EntityRef::new(self.native_lifecycle.epoch()?, id);
+        Some(mod_api::__private::game::player_ref(entity, uuid))
     }
 
     /// The chunks players started and stopped watching that the hub
@@ -2573,7 +2594,10 @@ impl Game<'_> {
         let Some(host) = &self.lan else {
             return false;
         };
-        if host.hub.provenance_on() && line.split_whitespace().next() == Some("antidupe") {
+        let root = line.split_whitespace().next();
+        if (host.hub.provenance_on() && root == Some("antidupe"))
+            || (host.hub.anticheat_command_level().is_some() && root == Some("anticheat"))
+        {
             return false;
         }
         if self
@@ -2621,6 +2645,11 @@ impl Game<'_> {
         if self.lan.is_none()
             || self.native_commands.level(line).is_none()
             || (self.provenance_on() && line.split_whitespace().next() == Some("antidupe"))
+            || (self
+                .lan
+                .as_ref()
+                .is_some_and(|h| h.hub.anticheat_command_level().is_some())
+                && line.split_whitespace().next() == Some("anticheat"))
         {
             return false;
         }
@@ -3216,13 +3245,7 @@ mod tests {
     }
 
     fn stack(item: &str, count: u32) -> Option<ItemStack> {
-        Some(ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: item.into(),
-            count,
-            damage: 0,
-            extra: None,
-        })
+        Some(ItemStack::new(item, count))
     }
 
     #[test]
@@ -6210,7 +6233,6 @@ pub(super) mod fake_action_tests {
     #[test]
     #[ignore = "daily"]
     fn a_viewer_keeps_the_vehicle_menu_a_fake_player_used() {
-        use super::super::minecarts::{CART_KEY_Y, CartKind, Minecart};
         use horizon_client::containers::BlockEntity;
         use horizon_client::lan::menu::Slots;
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -8161,7 +8183,10 @@ mod network_settings_tests {
         let loop_ctx = Arc::new(
             LoadContext::new(
                 DataLoadOrigin::ServerDataLoad,
-                Arc::new(LoadInputs::new(Default::default(), std::path::PathBuf::new())),
+                Arc::new(LoadInputs::new(
+                    Default::default(),
+                    std::path::PathBuf::new(),
+                )),
                 [],
             )
             .loop_context(LoopSide::Server, []),
@@ -8254,13 +8279,8 @@ mod network_settings_tests {
 
         // Unbounded `@a` (parsed through the real selector parser, which populates
         // `types: [("minecraft:player", false)]`) includes Bob while skipping local Alice (UUID 11).
-        let at_a = match_far_players_for_selector(
-            &region_a,
-            epoch,
-            &parse_selector("@a"),
-            true,
-            &[11],
-        );
+        let at_a =
+            match_far_players_for_selector(&region_a, epoch, &parse_selector("@a"), true, &[11]);
         assert_eq!(at_a.len(), 1);
         assert_eq!(at_a[0].uuid(), 22);
 

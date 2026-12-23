@@ -590,15 +590,19 @@ fn mesh_columns_with_edges<L: Look>(
         }
     };
     let mut materials = Vec::new();
-    let prepared: Vec<Vec<Segment<'_, L>>> = filled
-        .iter()
-        .map(FilledSpans::as_slice)
-        .chain(neighbors.iter().flatten().map(|edge| edge.spans))
-        .enumerate()
-        .map(|(index, column)| {
-            let at = centre(index);
-            materials.clear();
-            materials.extend(column.iter().map(|s| material(s, Direction::Up, at)));
+    // Every column's segments in one buffer: a list a column, grown as the
+    // filter passed each span, was a tenth of the bytes a far build allocated.
+    let sources = || {
+        let edges = neighbors.iter().flatten().map(|edge| edge.spans);
+        filled.iter().map(FilledSpans::as_slice).chain(edges)
+    };
+    let mut segments: Vec<Segment<'_, L>> = Vec::with_capacity(sources().map(<[_]>::len).sum());
+    let mut ends = Vec::with_capacity(sources().count());
+    for (index, column) in sources().enumerate() {
+        let at = centre(index);
+        materials.clear();
+        materials.extend(column.iter().map(|s| material(s, Direction::Up, at)));
+        segments.extend(
             column
                 .iter()
                 .enumerate()
@@ -624,10 +628,14 @@ fn mesh_columns_with_edges<L: Look>(
                         top,
                         bottom,
                     }
-                })
-                .collect()
-        })
-        .collect();
+                }),
+        );
+        ends.push(segments.len());
+    }
+    let prepared = |i: usize| {
+        let start = i.checked_sub(1).map_or(0, |before| ends[before]);
+        &segments[start..ends[i]]
+    };
     let mut faces = Faces::<L>::new();
     let finer_keys: FxHashSet<_> = finer.iter().copied().collect();
     let mut finer_levels: Vec<_> = finer.iter().map(|key| key.level).collect();
@@ -648,7 +656,7 @@ fn mesh_columns_with_edges<L: Look>(
         for x in 0..CELLS {
             let (wx, wz) = (ox + x as i32 * stride, oz + z as i32 * stride);
             let step = cell_step(x, z);
-            let column = &prepared[z * CELLS + x];
+            let column = prepared(z * CELLS + x);
             let own_sky = column.last().map_or(0, |top| top.span.light & 0xff);
             for dz in (0..stride).step_by(step as usize) {
                 for dx in (0..stride).step_by(step as usize) {
@@ -771,7 +779,7 @@ fn mesh_columns_with_edges<L: Look>(
                                     u0,
                                     u1,
                                     segment,
-                                    &prepared[nz as usize * CELLS + nx as usize],
+                                    prepared(nz as usize * CELLS + nx as usize),
                                     || material(segment.span, direction, centre(z * CELLS + x)),
                                     own_sky,
                                 );
@@ -812,7 +820,7 @@ fn mesh_columns_with_edges<L: Look>(
                                             start,
                                             end,
                                             segment,
-                                            &prepared[edge_offsets[edge_side] + i],
+                                            prepared(edge_offsets[edge_side] + i),
                                             || {
                                                 material(
                                                     segment.span,
@@ -832,8 +840,16 @@ fn mesh_columns_with_edges<L: Look>(
         }
     }
     let mut mesh = SectionMesh::default();
-    for (key, mut rects) in faces {
-        merge(&mut rects);
+    // Merged first, to size the vertex lists once; only a face `emit` cuts
+    // into pieces grows them.
+    let mut quads = [0usize; 2];
+    for ((key, _), rects) in &mut faces {
+        merge(rects);
+        quads[usize::from(key.translucent)] += rects.len();
+    }
+    mesh.solid.reserve(quads[0] * 4);
+    mesh.translucent.reserve(quads[1] * 4);
+    for (key, rects) in faces {
         for rect in rects {
             emit(&mut mesh, key, rect)
         }
@@ -1141,8 +1157,9 @@ const MAX_PIECES: f32 = 4.0;
 /// Steps along a cell of a tile cut around finer terrain, at most.
 const MAX_STEPS: i32 = 32;
 fn emit(mesh: &mut SectionMesh, key: (FaceKey, impl Look), rect: Rect) {
-    let pieces = ((rect.u1 - rect.u0) / MAX_FACE).ceil() * ((rect.v1 - rect.v0) / MAX_FACE).ceil();
-    if pieces > MAX_PIECES {
+    let u_pieces = crate::fast_round::ceil_f32_to_i32((rect.u1 - rect.u0) / MAX_FACE).max(0) as u64;
+    let v_pieces = crate::fast_round::ceil_f32_to_i32((rect.v1 - rect.v0) / MAX_FACE).max(0) as u64;
+    if u_pieces * v_pieces > MAX_PIECES as u64 {
         let extent = (rect.u1 - rect.u0).max(rect.v1 - rect.v0);
         emit_quad(mesh, key, rect, (MAX_FACE / extent).min(1.0));
         return;
@@ -1200,10 +1217,7 @@ fn emit_quad(mesh: &mut SectionMesh, grouped: (FaceKey, impl Look), rect: Rect, 
         Direction::West | Direction::East => [pos[2], -pos[1]],
     });
     let corner = [0, 1].map(|i| {
-        uvs.iter()
-            .map(|uv| uv[i])
-            .fold(f32::INFINITY, f32::min)
-            .floor()
+        crate::fast_round::floor_f32(uvs.iter().map(|uv| uv[i]).fold(f32::INFINITY, f32::min))
     });
     out.extend(points.into_iter().zip(uvs).map(|(pos, uv)| {
         TerrainVertex::tiled(
