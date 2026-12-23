@@ -476,10 +476,10 @@ impl Game<'_> {
         // A 26.4 server's sections hold a biome per block: the block's, or for the noise
         // biome its quart cell's centre block (`chunk::noise_biomes_of`).
         let chunk_here = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4));
+        let y = pos[1].clamp(world.shape.min_y, world.shape.max_y() - 1);
         if let Some(chunk) = chunk_here
-            && chunk.block_biomes_at_y(pos[1])
+            && chunk.block_biomes_at_y(y)
         {
-            let y = pos[1].clamp(world.shape.min_y, world.shape.max_y() - 1);
             let at = [pos[0], y, pos[2]];
             let at = if zoomed { at } else { at.map(|v| v & !3 | 2) };
             return Some(chunk.biome(at[0], at[1], at[2]));
@@ -506,8 +506,8 @@ impl Game<'_> {
         // Clamp before conversion to preserve signed block-coordinate extremes.
         let min_qy = world.shape.min_y >> 2;
         let max_qy = (world.shape.max_y() - 1) >> 2;
-        let y = qy.clamp(min_qy, max_qy) << 2;
-        Some(chunk.biome(qx << 2, y, qz << 2))
+        let qy = qy.clamp(min_qy, max_qy);
+        Some(chunk.quart_source_biome(qx, qy, qz))
     }
 
     /// The authoritative server's `LevelReader.getBiome`, including parked levels.

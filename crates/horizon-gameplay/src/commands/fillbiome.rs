@@ -16,14 +16,14 @@ pub trait FillbiomeHost: CommandHost {
     fn biome_index(&self, name: &str) -> Option<usize>;
     /// Whether the column `key` is loaded.
     fn column_loaded(&self, key: (i32, i32)) -> bool;
-    /// Replaces the matching blocks of a loaded column within the box and counts the changes.
-    fn fill_biomes_in_column(
+    /// Replaces matching blocks and reports the count and changed columns in input order.
+    fn fill_biomes(
         &mut self,
-        key: (i32, i32),
+        columns: &[(i32, i32)],
         region: BoundingBox,
         filter: Option<&str>,
         target: u16,
-    ) -> i32;
+    ) -> (i32, Vec<(i32, i32)>);
     /// The tail of a biome change: save, re-mesh and resend the `touched` columns.
     fn commit_biome_columns(
         &mut self,
@@ -74,20 +74,11 @@ pub fn fillbiome(host: &mut dyn FillbiomeHost, ctx: &Context) -> R<i32> {
             columns.push((cx, cz));
         }
     }
-    let mut changed = 0;
-    let mut touched = std::collections::HashSet::new();
-    columns.retain(|&key| {
-        let count = host.fill_biomes_in_column(key, region, filter, target as u16);
-        changed += count;
-        if count > 0 {
-            touched.insert(key);
-        }
-        count > 0
-    });
+    let (changed, columns) = host.fill_biomes(&columns, region, filter, target as u16);
     if changed == 0 {
         return Err(host.error("commands.fillbiome.no_changes", &[]));
     }
-    host.commit_biome_columns(&touched, &columns);
+    host.commit_biome_columns(&columns.iter().copied().collect(), &columns);
     host.feedback(Text::translate(
         "commands.fillbiome.success.count",
         &[

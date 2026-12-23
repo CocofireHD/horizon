@@ -2843,9 +2843,7 @@ struct Tints<'a> {
     biomes: &'a Biomes,
     model_data: &'a ModelData,
     zoom: BiomeZoom,
-    /// The columns hold a biome per block (a 26.4 server's, zoomed by it): 26.4's
-    /// `ClientLevel.calculateBlockTint` reads those as they are, and `zoom` goes unused.
-    blocks: bool,
+    sampling: BiomeSampling,
     radius: i32,
     plains: u16,
     /// Chunk x, chunk z and the section's lowest block y.
@@ -2868,6 +2866,33 @@ struct Tints<'a> {
     /// Each colormap's own colour by block, before the blend averages them.
     cells: crate::fast_hash::FxHashMap<(u16, [i32; 3]), Option<u32>>,
 }
+
+/// A blend square can reach columns with different section palettes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BiomeSampling {
+    Quart,
+    Block,
+    Mixed,
+}
+impl BiomeSampling {
+    fn for_section(region: &[[Option<&Chunk>; 3]; 3], y: i32) -> Self {
+        let mut block = false;
+        let mut quart = false;
+        for column in region.iter().flatten().flatten() {
+            if column.block_biomes_at_y(y) {
+                block = true;
+            } else {
+                quart = true;
+            }
+        }
+        match (block, quart) {
+            (true, true) => Self::Mixed,
+            (true, false) => Self::Block,
+            (false, _) => Self::Quart,
+        }
+    }
+}
+
 impl<'a> Tints<'a> {
     fn new(
         region: &'a [[Option<&'a Chunk>; 3]; 3],
@@ -2882,7 +2907,7 @@ impl<'a> Tints<'a> {
             biomes,
             model_data,
             zoom,
-            blocks: region[1][1].is_some_and(Chunk::block_biomes),
+            sampling: BiomeSampling::for_section(region, origin[2]),
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
             origin,
@@ -2923,7 +2948,7 @@ impl<'a> Tints<'a> {
             biomes,
             model_data,
             zoom,
-            blocks: region[1][1].is_some_and(Chunk::block_biomes),
+            sampling: BiomeSampling::for_section(region, origin[2]),
             radius: radius.clamp(0, 7),
             plains: biomes.id("minecraft:plains"),
             origin,
@@ -3003,7 +3028,7 @@ impl<'a> Tints<'a> {
             Some(biome) => biome,
             None => Self::biome_id(
                 &self.zoom,
-                self.blocks,
+                self.sampling,
                 self.region,
                 self.plains,
                 self.origin,
@@ -3033,7 +3058,7 @@ impl<'a> Tints<'a> {
     fn biome(&self, x: i32, y: i32, z: i32) -> &'a str {
         let id = Self::biome_id(
             &self.zoom,
-            self.blocks,
+            self.sampling,
             self.region,
             self.plains,
             self.origin,
@@ -3046,32 +3071,43 @@ impl<'a> Tints<'a> {
     /// while it holds a layer.
     fn biome_id(
         zoom: &BiomeZoom,
-        blocks: bool,
+        sampling: BiomeSampling,
         region: &[[Option<&Chunk>; 3]; 3],
         plains: u16,
         [cx, cz, base_y]: [i32; 3],
         [x, y, z]: [i32; 3],
     ) -> u16 {
         let block = [cx * 16 + x, base_y + y, cz * 16 + z];
-        if blocks {
-            return Self::block_biome(region, plains, [cx, cz], block);
+        if let Some(biome) = Self::block_biome(sampling, region, plains, [cx, cz], block) {
+            return biome;
         }
         let q = zoom.quart_at_block(BlockPos::new(block[0], block[1], block[2]));
         Self::quart_biome(region, plains, [cx, cz], q)
     }
-    /// The biome of block `b` in the loaded columns around chunk `(cx, cz)` that hold one per
-    /// block, plains where there is none.
+    /// The biome of block `b` when the sampled section stores one per block.
+    /// Legacy sections use the quart lookup instead.
     fn block_biome(
+        sampling: BiomeSampling,
         region: &[[Option<&Chunk>; 3]; 3],
         plains: u16,
         [cx, cz]: [i32; 2],
         b: [i32; 3],
-    ) -> u16 {
+    ) -> Option<u16> {
+        if sampling == BiomeSampling::Quart {
+            return None;
+        }
         let (rx, rz) = ((b[0] >> 4) - cx + 1, (b[2] >> 4) - cz + 1);
-        if (0..3).contains(&rx) && (0..3).contains(&rz) {
-            region[rz as usize][rx as usize].map_or(plains, |c| c.biome(b[0], b[1], b[2]))
-        } else {
-            plains
+        let column = region
+            .get(rz as usize)
+            .and_then(|row| row.get(rx as usize))
+            .copied()
+            .flatten();
+        match column {
+            Some(c) if sampling == BiomeSampling::Block || c.block_biomes_at_y(b[1]) => {
+                Some(c.biome(b[0], b[1], b[2]))
+            }
+            _ if sampling == BiomeSampling::Block => Some(plains),
+            _ => None,
         }
     }
     /// The biome of quart cell `q` in the loaded chunks around chunk `(cx, cz)`, plains where
@@ -3084,9 +3120,8 @@ impl<'a> Tints<'a> {
     ) -> u16 {
         let (rx, rz) = ((q[0] >> 2) - cx + 1, (q[2] >> 2) - cz + 1);
         if (0..3).contains(&rx) && (0..3).contains(&rz) {
-            region[rz as usize][rx as usize].map_or(plains, |c| {
-                c.biome((q[0] & 3) * 4, q[1] * 4, (q[2] & 3) * 4)
-            })
+            region[rz as usize][rx as usize]
+                .map_or(plains, |c| c.quart_source_biome(q[0], q[1], q[2]))
         } else {
             plains
         }
@@ -3099,7 +3134,11 @@ impl<'a> Tints<'a> {
         if let Some(uniform) = self.uniform {
             return uniform;
         }
-        if self.blocks {
+        if self.sampling == BiomeSampling::Mixed {
+            self.uniform = Some(None);
+            return None;
+        }
+        if self.sampling == BiomeSampling::Block {
             // Every column's section at this height holding one biome, the same (a missing
             // column counts as plains): the blend squares reach no other.
             let base_y = self.origin[2];
@@ -3222,9 +3261,16 @@ impl<'a> Tints<'a> {
                     if cells[cell] == UNSET {
                         let wx = bx + rx as i32 - r;
                         let mut biome = layer.zoomed[cell];
-                        if biome == NO_BIOME && self.blocks {
-                            biome =
-                                Self::block_biome(self.region, self.plains, [cx, cz], [wx, by, wz]);
+                        if biome == NO_BIOME
+                            && let Some(id) = Self::block_biome(
+                                self.sampling,
+                                self.region,
+                                self.plains,
+                                [cx, cz],
+                                [wx, by, wz],
+                            )
+                        {
+                            biome = id;
                             layer.zoomed[cell] = biome;
                         }
                         if biome == NO_BIOME {
@@ -3314,8 +3360,16 @@ impl<'a> Tints<'a> {
                 }
                 let wx = bx + x + dx;
                 let mut biome = layer.zoomed[cell];
-                if biome == NO_BIOME && self.blocks {
-                    biome = Self::block_biome(self.region, self.plains, [cx, cz], [wx, by, wz]);
+                if biome == NO_BIOME
+                    && let Some(id) = Self::block_biome(
+                        self.sampling,
+                        self.region,
+                        self.plains,
+                        [cx, cz],
+                        [wx, by, wz],
+                    )
+                {
+                    biome = id;
                     layer.zoomed[cell] = biome;
                 }
                 if biome == NO_BIOME {

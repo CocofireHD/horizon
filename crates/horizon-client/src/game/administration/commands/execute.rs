@@ -1734,12 +1734,12 @@ impl Game<'_> {
                 return Some(biome);
             }
         }
-        let [qx, qy, qz] = self.streaming.biome_zoom.quart_at_block(at).map(|q| q << 2);
+        let [qx, qy, qz] = self.streaming.biome_zoom.quart_at_block(at);
         Some(
             self.world
                 .chunks
-                .get(&(qx >> 4, qz >> 4))?
-                .biome(qx, qy, qz),
+                .get(&(qx >> 2, qz >> 2))?
+                .quart_source_biome(qx, qy, qz),
         )
     }
     /// The biome name at a block position, as `LevelReader.getBiome` zooms it.

@@ -1035,6 +1035,8 @@ pub struct Chunk {
     /// The minimum block Y of `sections[0]` (the layout's when it was made).
     min_y: i32,
     pub sections: Vec<Arc<Section>>,
+    /// Noise cells still read by neighbouring legacy sections after a block edit.
+    legacy_quart_biomes: Option<Arc<std::collections::BTreeMap<usize, PalettedContainer>>>,
     /// `Heightmap.Types.WORLD_SURFACE` per column (`z << 4 | x`): one above
     /// the highest non-air block, or the column's minimum Y. Built on the first read; a
     /// `set` that can move a column's surface marks that column, found again on its next read.
@@ -1191,6 +1193,7 @@ impl Chunk {
             z,
             min_y: layout.min_y(),
             sections,
+            legacy_quart_biomes: None,
             surface: Heights::default(),
             motion_blocking: Heights::default(),
             lit: false,
@@ -1662,9 +1665,9 @@ impl Chunk {
         let y0 = (qy0 << 2).clamp(min_y, max_y);
         let y1 = (qy1 << 2).clamp(min_y, max_y);
         let s0 = (y0.wrapping_sub(self.min_y).clamp(0, max_rel) >> 4) as usize;
-        let b0 = self.sections[s0].biomes.single_value()?;
+        let b0 = self.quart_source_palette(s0).single_value()?;
         let s1 = (y1.wrapping_sub(self.min_y).clamp(0, max_rel) >> 4) as usize;
-        if s0 != s1 && self.sections[s1].biomes.single_value() != Some(b0) {
+        if s0 != s1 && self.quart_source_palette(s1).single_value() != Some(b0) {
             return None;
         }
         Some(b0 as u16)
@@ -1682,16 +1685,40 @@ impl Chunk {
             .or_else(|| self.sections.last())
             .is_some_and(|s| s.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes)
     }
-    /// Sets one block's biome. Expand an older quart palette before the first block edit.
-    pub fn set_biome_block(&mut self, x: i32, y: i32, z: i32, biome: u16) {
-        let y = y - self.min_y;
-        let section = Arc::make_mut(&mut self.sections[(y >> 4) as usize]);
-        if section.biomes.strategy().kind != horizon_core::paletted::Kind::BlockBiomes {
-            let values: [u32; 4096] = std::array::from_fn(|i| section.biome_at_block(i));
-            section.biomes = PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &values);
+    fn quart_source_palette(&self, section: usize) -> &PalettedContainer {
+        self.legacy_quart_biomes
+            .as_ref()
+            .and_then(|sources| sources.get(&section))
+            .unwrap_or(&self.sections[section].biomes)
+    }
+    /// The noise cell sampled by a legacy Voronoi lookup. Block palettes without
+    /// a legacy source use the biome at the centre of the requested quart cell.
+    pub fn quart_source_biome(&self, qx: i32, qy: i32, qz: i32) -> u16 {
+        let quart_y = qy
+            .saturating_sub(self.min_y >> 2)
+            .clamp(0, self.sections.len() as i32 * 4 - 1);
+        let palette = self.quart_source_palette((quart_y >> 2) as usize);
+        let [x, y, z] = [qx & 3, quart_y & 3, qz & 3];
+        let index = if palette.strategy().kind == Kind::BlockBiomes {
+            (4 * y + 2) << 8 | (4 * z + 2) << 4 | (4 * x + 2)
+        } else {
+            y << 4 | z << 2 | x
+        };
+        palette.get(index as usize) as u16
+    }
+    /// Replace the section's block biomes, retaining the source for legacy neighbours.
+    pub fn install_block_biomes(&mut self, y: i32, palette: PalettedContainer) {
+        let index = (y - self.min_y) as usize >> 4;
+        let section = Arc::make_mut(&mut self.sections[index]);
+        debug_assert_eq!(palette.strategy().kind, Kind::BlockBiomes);
+        let source = std::mem::replace(&mut section.biomes, palette);
+        if source.strategy().kind == Kind::Biomes {
+            Arc::make_mut(
+                self.legacy_quart_biomes
+                    .get_or_insert_with(Default::default),
+            )
+            .insert(index, source);
         }
-        let index = (y & 15) << 8 | (z & 15) << 4 | (x & 15);
-        section.biomes.set(index as usize, u32::from(biome));
     }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     /// A column holding a biome per block takes it in each of the cell's 64 blocks.
@@ -2394,16 +2421,22 @@ mod tests {
     }
 
     #[test]
-    fn editing_one_block_preserves_neighbouring_legacy_biomes() {
+    fn block_biome_edits_preserve_noise_for_neighbouring_legacy_sections() {
         let mut chunk = Chunk::with_layout(-1, 0, ColumnLayout::new(-16, 32).unwrap());
         chunk.set_biome_cell(3, 4, 0, 7);
 
-        chunk.set_biome_block(-3, 1, 2, 9);
+        // A resolved section can disagree with the original quart at both an
+        // edited block and a block near a Voronoi boundary.
+        let mut biomes = PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0);
+        biomes.set(1 << 8 | 2 << 4 | 13, 9);
+        biomes.set(1 << 8 | 2 << 4 | 11, 7);
+        chunk.install_block_biomes(0, biomes);
 
         assert_eq!(chunk.biome(-3, 1, 2), 9);
-        assert_eq!(chunk.biome(-2, 1, 2), 7);
-        assert_eq!(chunk.biome(-5, 1, 2), 0);
+        assert_eq!(chunk.biome(-5, 1, 2), 7);
         assert_eq!(chunk.biome(-3, -1, 2), 0);
+        assert_eq!(chunk.quart_source_biome(-1, 0, 0), 7);
+        assert_eq!(chunk.quart_source_biome(-2, 0, 0), 0);
     }
 
     #[cfg(test)]
