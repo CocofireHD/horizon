@@ -153,8 +153,12 @@ def ignored_functions(root=ROOT):
     function in the tracked sources of every workspace."""
     owners = source_packages()
     folders = sorted(owners, key=len, reverse=True)  # longest first: the first match is the deepest folder
-    listing = subprocess.run(["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True, text=True,
-                             encoding="utf-8", check=True)
+    # An ignored test must contain these literal bytes, even with whitespace or comments in its attribute.
+    listing = subprocess.run(["git", "grep", "--text", "-lz", "-F", "-e", "ignore", "--", "*.rs"],
+                             cwd=root, capture_output=True, text=True, encoding="utf-8")
+    if listing.returncode == 1:
+        return []
+    listing.check_returncode()
     found = []
     for path in filter(None, listing.stdout.split("\0")):
         folder = next((member for member in folders if path.startswith(member + "/")), None)
