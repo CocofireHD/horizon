@@ -716,6 +716,7 @@ pub(in crate::game) struct ProjectileInside<'a, 'g> {
     pub(in crate::game) game: &'a mut Game<'g>,
     pub(in crate::game) shot: &'a mut Projectile,
     fall_distance: f64,
+    reset_at: Option<horizon_core::position::BlockPos>,
 }
 
 impl horizon_client::block_contact::InsideWalk for ProjectileInside<'_, '_> {
@@ -768,6 +769,11 @@ impl horizon_client::block_contact::InsideWalk for ProjectileInside<'_, '_> {
         precise: bool,
         effects: &mut mod_api::InsideEffects,
     ) -> std::result::Result<(), ()> {
+        // Honey and inside bubble columns reset immediately in their own
+        // entityInside call, before the part on that block and later contacts.
+        if self.reset_at == Some(at) {
+            self.fall_distance = 0.0;
+        }
         let shot = &*self.shot;
         self.game.fire_batch_inside(
             horizon_client::block_contact::Contact {
@@ -987,9 +993,13 @@ impl Game<'_> {
     /// item's is: the shared walk over its move, the staged fire over a lent
     /// level, and the flush into this projectile's own tick.
     pub(in crate::game) fn sweep_projectile_inside(&mut self, shot: &mut Projectile) {
-        let (fall_distance, after_reset) = shot
-            .take_block_contact_fall_distances()
-            .unwrap_or((shot.fall_distance, 0.0));
+        let fall = shot.take_block_contact_fall_distances().unwrap_or(
+            horizon_client::projectiles::ProjectileContactFall {
+                before: shot.fall_distance,
+                after_reset: 0.0,
+                reset_at: None,
+            },
+        );
         if !horizon_client::block_contact::HOOKS
             .get()
             .is_some_and(|hooks| (hooks.any_inside)())
@@ -1000,7 +1010,8 @@ impl Game<'_> {
         let mut inside = ProjectileInside {
             game: self,
             shot,
-            fall_distance,
+            fall_distance: fall.before,
+            reset_at: fall.reset_at,
         };
         let movement = horizon_world::entity_move::MovementRecord {
             from: inside.shot.previous,
@@ -1020,7 +1031,7 @@ impl Game<'_> {
                 break;
             }
             if let mod_api::PlannedInside::Write(write) = planned {
-                game.apply_projectile_write(shot, write, after_reset);
+                game.apply_projectile_write(shot, write, fall.after_reset);
             }
         }
     }
@@ -2998,6 +3009,8 @@ impl Entity for FallingBlock {
 impl Entity for Projectile {
     nonliving_ground!();
     fn reset_fall_distance(&mut self) {
+        // An explicit reset after flight supersedes what its contact sweep kept.
+        let _ = self.take_block_contact_fall_distances();
         self.fall_distance = 0.0;
         if let Some(arrow) = self.arrow.as_deref_mut() {
             arrow.fall_distance = 0.0;
