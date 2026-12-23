@@ -3137,6 +3137,7 @@ impl Game<'_> {
                         self.set_mob_hurt_target(attacker, Some(id));
                     }
                 }
+                MobEvent::HitWrite(write) => self.apply_hit_write(*write),
                 MobEvent::ElderCurse { mob, at, silent } => self.elder_curse(mob, at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
                     let v = Vec3::new(velocity[0], velocity[1], velocity[2]);
@@ -5144,12 +5145,14 @@ impl Game<'_> {
         let living_cause = attacker.or(owner).is_some();
         // The native damage hook's causing entity: the one given, or the
         // owner of the projectile that hit (`projectile_owner` outlives a
-        // projectile's other hits), not the guessed melee attacker.
+        // projectile's other hits), not the guessed melee attacker. A caller that knows no mob
+        // did it leaves the attack it landed the hit in: a player's, or none.
         let owner = owner.filter(|_| projectile);
-        let causing = known.map_or_else(
-            || attacker.or(owner).map_or(attack.attacker, |id| id as i32),
-            |known| known.map_or(0, |id| id as i32),
-        );
+        let causing = match known {
+            Some(Some(id)) => id as i32,
+            Some(None) => self.combat.attack().attacker,
+            None => attacker.or(owner).map_or(attack.attacker, |id| id as i32),
+        };
         let mut outcome = horizon_client::health::BlockOutcome::default();
         // The hit's own push, held back until after the shield's (`hurtServer`
         // runs `applyItemBlocking` before `dealDefaultKnockback`).
