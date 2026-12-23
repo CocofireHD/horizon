@@ -154,13 +154,13 @@ def ignored_functions(root=ROOT):
     owners = source_packages()
     folders = sorted(owners, key=len, reverse=True)  # longest first: the first match is the deepest folder
     listing = subprocess.run(["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True, text=True,
-                             check=True)
+                             encoding="utf-8", check=True)
     found = []
     for path in filter(None, listing.stdout.split("\0")):
         folder = next((member for member in folders if path.startswith(member + "/")), None)
         if folder is None:
             continue
-        source = (root / path).read_text(errors="replace")
+        source = (root / path).read_text(encoding="utf-8", errors="replace")
         if "ignore" not in source:
             continue
         found.extend(ignored_in_file(path, source, owners[folder], target_kind(folder, path)))

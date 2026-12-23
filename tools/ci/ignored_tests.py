@@ -228,7 +228,7 @@ def listed_entries():
     rows = []
     for path in sorted(POLICY.glob("*.txt")):
         file = f"{POLICY_PATH}/{path.name}"
-        for number, text in enumerate(path.read_text().splitlines(), 1):
+        for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             line = text.split(" # ", 1)[0].split()
             if not line or line[0].startswith("#"):
                 continue
