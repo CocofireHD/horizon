@@ -1752,22 +1752,35 @@ impl Game<'_> {
     }
     /// A biome id or `#tag` matched against a biome name.
     pub(in crate::game) fn biome_matches(&self, wanted: &str, biome: &str) -> bool {
-        self.biome_filter(wanted)(biome)
+        match wanted.strip_prefix('#') {
+            Some(tag) => self.biome_tag_has(tag, biome),
+            None => wanted == biome,
+        }
     }
     /// Resolve a biome tag once when the same predicate is applied to many blocks.
     pub(in crate::game) fn biome_filter<'a>(
         &'a self,
         wanted: &'a str,
     ) -> impl Fn(&str) -> bool + 'a {
-        let tag = wanted
+        let tag_matches = wanted
             .strip_prefix('#')
-            .map(|tag| (tag, self.tag_entries("worldgen/biome", tag)));
-        move |biome| match &tag {
-            Some((tag, entries)) => {
-                entries.iter().any(|id| id == biome)
-                    || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
-            }
+            .map(|tag| self.biome_tag_filter(tag));
+        move |biome| match &tag_matches {
+            Some(matches) => matches(biome),
             None => wanted == biome,
+        }
+    }
+
+    fn biome_tag_has(&self, tag: &str, biome: &str) -> bool {
+        self.biome_tag_filter(tag)(biome)
+    }
+
+    /// Resolve nested pack tags, falling back to the built-in table for unknown tags.
+    fn biome_tag_filter<'a>(&'a self, tag: &'a str) -> impl Fn(&str) -> bool + 'a {
+        let entries = self.tag_entries("worldgen/biome", tag);
+        move |biome| {
+            entries.iter().any(|id| id == biome)
+                || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
         }
     }
 }
