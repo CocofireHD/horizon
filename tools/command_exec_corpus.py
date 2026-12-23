@@ -7908,13 +7908,15 @@ def loaded_wolf_taming():
 def frozen_command_chunk_tickets():
     """#16772: a block command's FULL lookup holds entities while ticket expiry is frozen."""
     ops = setup('/tick unfreeze')
-    for index, touch in enumerate(('setblock', 'fill', 'cached fill'), start=1):
+    for index, touch in enumerate(('setblock', 'fill', 'cached fill', 'wide fill'), start=1):
         x, y, z = 6336 + 160 * index, 200, 5504
         block = f'{x} {y - 1} {z}'
-        end = f'{x + 1} {y - 1} {z}'
+        wide = touch == 'wide fill'
+        end = f'{x + 64} {y - 1} {z + 1}' if wide else f'{x + 1} {y - 1} {z}'
+        forced = f'{x} {z} {x + 64} {z}' if wide else f'{x} {z}'
         uuid = f'00004184-0000-0000-0000-{index:012x}'
-        ops += [*setup(f'/forceload add {x} {z}'),
-                {'op': 'wait_chunks', 'chunks': [[x >> 4, z >> 4]]},
+        ops += [*setup(f'/forceload add {forced}'),
+                {'op': 'wait_chunks', 'chunks': [[(x >> 4) + offset, z >> 4] for offset in range(5 if wide else 1)]},
                 *setup(f'/fill {block} {end} air'),
                 cmd(f'/summon wolf {x}.5 {y} {z}.5 '
                     f'{{UUID:[I;16772,0,0,{index}],NoAI:1b,NoGravity:1b,PersistenceRequired:1b}}',
@@ -7923,16 +7925,16 @@ def frozen_command_chunk_tickets():
                 cmd(f'/execute if entity {uuid}', expect_result=1),
                 *setup('/tick freeze'),
                 {'op': 'tick', 'n': 2, 'allow_chunk_io': True}]
-        if touch == 'cached fill':
+        if touch in ('cached fill', 'wide fill'):
             # The no-load status query primes the same lookup cache with no UNKNOWN ticket.
             ops.append(cmd(f'/execute if loaded {x} {y} {z}', expect_result=1))
         if touch == 'setblock':
             ops.append(cmd(f'/setblock {block} stone', expect_result=1))
         else:
-            ops.append(cmd(f'/fill {block} {end} stone', expect_result=2))
+            ops.append(cmd(f'/fill {block} {end} stone', expect_result=130 if wide else 2))
         # Let the chunk tracker see the FULL lookup before withdrawing the forced ticket.
         ops += [{'op': 'tick', 'n': 2, 'allow_chunk_io': True},
-                *setup(f'/forceload remove {x} {z}'),
+                *setup(f'/forceload remove {forced}'),
                 {'op': 'tick', 'n': 60, 'allow_chunk_io': True},
                 cmd(f'/execute unless loaded {x} {y} {z}', expect_result=1),
                 gone(uuid) if touch == 'cached fill' else cmd(f'/execute if entity {uuid}', expect_result=1),
