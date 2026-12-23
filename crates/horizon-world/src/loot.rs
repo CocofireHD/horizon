@@ -435,6 +435,8 @@ impl Enchantment {
     }
 }
 
+#[path = "loot/context_validation.rs"]
+mod context_validation;
 #[path = "loot/holder_sets.rs"]
 mod holder_sets;
 
