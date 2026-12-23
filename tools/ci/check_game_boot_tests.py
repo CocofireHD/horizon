@@ -11,10 +11,10 @@ Limits (tools/ci/rust_tests.py reads the source, it does not compile it): calls 
 in another file, a method reached through a trait, or a call a macro writes is not followed; a same-file helper
 and a fixture match any function or method of that name. Builds nothing.
 
-The launcher's separate workspace uses similarly named fixtures for SDK metadata and mock responses.
-Those fixtures cannot boot the game through the engine API and are outside this check's scope.
+In the launcher's separate workspace, `Game::new` builds a release model and `with_game` supplies mock
+shader-API metadata. Those two names count as engine fixtures only outside that workspace.
 
-Usage: check_game_boot_tests.py [FILE.rs...]   (default: every tracked .rs file under crates/)
+Usage: check_game_boot_tests.py [FILE.rs...]   (default: every tracked .rs file under crates/ and launcher/)
 """
 
 import re
@@ -27,6 +27,7 @@ from tools.ci import rust_tests  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).with_name("game-boot-fixtures.txt")
+LAUNCHER_MODEL_NAMES = {"Game::new", "with_game"}
 
 
 def fixtures(path=FIXTURES):
@@ -90,7 +91,7 @@ def offenders(source, names):
 
 
 def tracked_sources():
-    listing = subprocess.run(["git", "ls-files", "-z", "--", "crates/*.rs"], cwd=ROOT, capture_output=True,
+    listing = subprocess.run(["git", "ls-files", "-z", "--", "crates/*.rs", "launcher/*.rs"], cwd=ROOT, capture_output=True,
                              text=True, check=True)
     return [path for path in listing.stdout.split("\0") if path]
 
@@ -98,7 +99,7 @@ def tracked_sources():
 def offenders_in_file(path, names, root=ROOT):
     source = root / path
     if source.is_relative_to(root / "launcher"):
-        return []
+        names = [name for name in names if name not in LAUNCHER_MODEL_NAMES]
     return offenders(source.read_text(encoding="utf-8", errors="replace"), names)
 
 
