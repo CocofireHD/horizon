@@ -112,10 +112,7 @@ macro_rules! entity_count_view {
                 ("minecraft:lightning_bolt", $level.bolts.len()),
                 ("minecraft:evoker_fangs", $level.fangs.perf_count()),
                 // Multipart hitboxes are not independently admitted world entities.
-                (
-                    "minecraft:ender_dragon",
-                    $level.dragon.iter().count(),
-                ),
+                ("minecraft:ender_dragon", $level.dragon.iter().count()),
             ],
             mobs: &$level.mobs,
             projectiles: $projectiles,

@@ -577,10 +577,7 @@ impl Game<'_> {
                 .iter()
                 .find(|a| a.id == id)
                 .map(|a| a.health),
-            Target::Dragon(id) => self
-                .dragon
-                .get(id)
-                .map(|d| d.health),
+            Target::Dragon(id) => self.dragon.get(id).map(|d| d.health),
             _ => None,
         }
     }
@@ -844,7 +841,10 @@ impl Game<'_> {
                     .set(slot as usize, updated);
             }
             Target::Dragon(id) => {
-                self.dragon.get_mut(id)?.equipment.set(slot as usize, updated);
+                self.dragon
+                    .get_mut(id)?
+                    .equipment
+                    .set(slot as usize, updated);
             }
             _ => return None,
         }
