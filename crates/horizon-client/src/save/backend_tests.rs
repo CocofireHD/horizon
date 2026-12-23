@@ -1343,10 +1343,46 @@ fn mixed_quart_sections_are_saved_as_4096_block_biomes() {
     let mut chunk = Chunk::empty(0, 0);
     chunk.set_biome_cell(3, 3, 3, 1);
     let saved = encode(&chunk, registry(), &biomes);
+    assert!(saved.tag.get(LEGACY_QUART_BIOMES_KEY).is_none());
     let again = decode(&saved, registry(), &biomes).unwrap();
     assert!(again.block_biomes());
     assert_eq!(again.biome(15, -49, 15), 1);
     assert_eq!(again.biome(11, -49, 15), 0);
+}
+
+#[test]
+fn a_saved_block_biome_edit_keeps_its_original_quart_for_a_legacy_neighbor() {
+    let biomes = section_nbt::tests::test_biomes(&["plains", "forest", "desert"]);
+    let plains = biomes.id("minecraft:plains");
+    let forest = biomes.id("minecraft:forest");
+    let desert = biomes.id("minecraft:desert");
+    let mut chunk = Chunk::empty(0, 0);
+    let min_y = chunk.min_y();
+    chunk.set_biome_cell(3, 3, 1, forest);
+    let mut blocks = PalettedContainer::new(BLOCK_BIOME_STRATEGY, u32::from(plains));
+    blocks.set((14 << 8) | (6 << 4) | 13, u32::from(desert));
+    chunk.install_block_biomes(min_y, blocks);
+
+    let saved = encode(&chunk, registry(), &biomes);
+    let anvil = decode(&saved, registry(), &biomes).unwrap();
+
+    let mut native = Chunk::empty(0, 0);
+    native.sections[0] = Arc::clone(&chunk.sections[0]);
+    let rest = encode_rest_saved(
+        &chunk,
+        registry(),
+        &biomes,
+        None,
+        LevelShape::OVERWORLD,
+        None,
+    );
+    decode_legacy_quart_biomes(&rest, &mut native, &biomes);
+
+    for restored in [anvil, native] {
+        assert_eq!(restored.biome(13, min_y + 14, 6), desert);
+        assert_eq!(restored.biome(14, min_y + 14, 6), plains);
+        assert_eq!(restored.quart_source_biome(3, (min_y >> 2) + 3, 1), forest);
+    }
 }
 
 #[test]

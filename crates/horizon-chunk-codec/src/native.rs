@@ -453,6 +453,7 @@ impl ChunkCodec {
         } else {
             save::decode_rest(&rest, &mut chunk, context.registry, context.tables);
         }
+        save::decode_legacy_quart_biomes(&rest, &mut chunk, context.biomes);
         if let Some(extras) = chunk.saved.as_mut().and_then(Arc::get_mut) {
             extras.block_ticks = block_ticks;
             extras.fluid_ticks = fluid_ticks;

@@ -1893,7 +1893,7 @@ fn encode_with_palette_cache(
     caches: SaveCaches<'_>,
 ) -> NamedTag {
     let sections = encode_sections(chunk, registry, biomes, tables, shape, caches.palettes);
-    encode_root(
+    let mut root = encode_root(
         chunk,
         sections,
         registry,
@@ -1901,7 +1901,9 @@ fn encode_with_palette_cache(
         shape,
         true,
         caches.block_entities,
-    )
+    );
+    encode_legacy_quart_biomes(&mut root, chunk, biomes, shape);
+    root
 }
 
 /// The chunk NBT of [`encode_with`] without sections, heightmaps or saved tick lists.
@@ -1909,23 +1911,23 @@ fn encode_with_palette_cache(
 pub fn encode_rest(
     chunk: &Chunk,
     registry: &BlockRegistry,
-    _biomes: &Biomes,
+    biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
 ) -> NamedTag {
-    encode_root(chunk, Vec::new(), registry, tables, shape, false, None)
+    encode_rest_with_cache(chunk, registry, biomes, tables, shape, None, None)
 }
 
 /// [`encode_rest`] with the old chunk's calculated blending data, as [`encode_saved`] does.
 pub fn encode_rest_saved(
     chunk: &Chunk,
     registry: &BlockRegistry,
-    _biomes: &Biomes,
+    biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
     blending: Option<&BlendingData>,
 ) -> NamedTag {
-    encode_rest_with_cache(chunk, registry, tables, shape, blending, None)
+    encode_rest_with_cache(chunk, registry, biomes, tables, shape, blending, None)
 }
 
 impl BlockEntityCache {
@@ -1939,6 +1941,7 @@ impl BlockEntityCache {
         encode_rest_with_cache(
             chunk,
             context.registry,
+            context.biomes,
             context.tables,
             context.shape,
             blending,
@@ -1950,16 +1953,51 @@ impl BlockEntityCache {
 fn encode_rest_with_cache(
     chunk: &Chunk,
     registry: &BlockRegistry,
+    biomes: &Biomes,
     tables: Option<&SaveTables>,
     shape: LevelShape,
     blending: Option<&BlendingData>,
     cache: Option<&BlockEntityCache>,
 ) -> NamedTag {
     let mut root = encode_root(chunk, Vec::new(), registry, tables, shape, false, cache);
+    encode_legacy_quart_biomes(&mut root, chunk, biomes, shape);
     if let Some(data) = blending {
         put_calculated_blending(&mut root, data);
     }
     root
+}
+
+const LEGACY_QUART_BIOMES_KEY: &str = "horizon:legacy_quart_biomes";
+
+fn encode_legacy_quart_biomes(
+    root: &mut NamedTag,
+    chunk: &Chunk,
+    biomes: &Biomes,
+    shape: LevelShape,
+) {
+    let Tag::Compound(map) = &mut root.tag else {
+        return;
+    };
+    let sources: Vec<Tag> = (0..chunk.sections.len())
+        .filter_map(|index| {
+            let source = chunk.legacy_quart_palette(index)?;
+            let y = (chunk.min_y() >> 4) + index as i32;
+            shape.has_section(y).then(|| {
+                Tag::compound([
+                    ("Y", Tag::Int(y)),
+                    (
+                        "biomes",
+                        source.pack_nbt(None, |id| string(&biomes.saved_name(id as u16))),
+                    ),
+                ])
+            })
+        })
+        .collect();
+    if sources.is_empty() {
+        map.remove(&LEGACY_QUART_BIOMES_KEY.into());
+    } else {
+        map.insert(LEGACY_QUART_BIOMES_KEY.into(), Tag::List(sources));
+    }
 }
 
 fn encode_sections(
@@ -2199,7 +2237,7 @@ fn encode_root(
     }
 }
 /// Root keys `encode_with` regenerates; everything else is kept as loaded.
-const GENERATED_KEYS: [&str; 17] = [
+const GENERATED_KEYS: [&str; 18] = [
     "DataVersion",
     "xPos",
     "zPos",
@@ -2217,6 +2255,7 @@ const GENERATED_KEYS: [&str; 17] = [
     "fluid_ticks",
     "entities",
     "CarvingMask",
+    LEGACY_QUART_BIOMES_KEY,
 ];
 // Fix 5116 rewinds even completed chunks to noise_biomes. When the
 // only pending work is baking biomes, retain the target's blocks and
@@ -2327,8 +2366,32 @@ fn decode_column(
             Arc::make_mut(&mut chunk.sections[si]).biomes = container;
         }
     }
+    decode_legacy_quart_biomes(root, &mut chunk, biomes);
     decode_after_sections(root, &mut chunk, registry, tables);
     Some(chunk)
+}
+
+/// Restore the optional Horizon-only quart sources after the block biome sections are ready.
+pub fn decode_legacy_quart_biomes(root: &NamedTag, chunk: &mut Chunk, biomes: &Biomes) {
+    let Some(Tag::List(sources)) = root.tag.get(LEGACY_QUART_BIOMES_KEY) else {
+        return;
+    };
+    let layout = chunk.layout();
+    for source in sources {
+        let Some(Tag::Int(y)) = source.get("Y") else {
+            continue;
+        };
+        let Some(index) = y.checked_mul(16).and_then(|y| layout.section_index(y)) else {
+            continue;
+        };
+        if chunk.sections[index].biomes.strategy() == BLOCK_BIOME_STRATEGY
+            && let Some(palette) = source
+                .get("biomes")
+                .and_then(|palette| biome_palette(palette, biomes, false))
+        {
+            chunk.restore_legacy_quart_palette(index, palette);
+        }
+    }
 }
 
 fn section_biomes(section: &Tag, biomes: &Biomes, per_block: bool) -> Option<PalettedContainer> {
