@@ -1204,8 +1204,9 @@ game runs, for seasons (a golden autumn, a pale winter) or a world that greens a
 to the server, and other players don't hear it. It takes `&self`, so the screen, key and mouse hooks, where interface
 sounds belong, can call it: the sound is queued and starts at the next audio update (once a client tick), `after` ticks
 counted from then (0 to 1200; `SoundEngine.playDelayed`). The answer is exact: the checks run at the call.
-- `SoundPlay::ui(id)` is an interface sound (`SimpleSoundInstance.forUI`): at the listener, on the `Ui` source, not
-  fading with distance, as the game's own button clicks play.
+- `SoundPlay::ui(id)` plays at the listener on the `Ui` source without distance attenuation. Its initial volume and
+  pitch are both 1.0. Use `SoundPlay::ui("minecraft:ui.button.click").with_volume(0.25)` for the volume vanilla uses
+  for an ordinary button click.
 - `SoundPlay::at(id, source, position)` plays at a place in the client's level, fading with distance. A volume past 1
   carries farther, as vanilla's attenuation does.
 - `with_volume`, `with_pitch` and `looping(delay)` (repeating, `delay` ticks between repeats: vanilla's
