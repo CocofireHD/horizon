@@ -138,6 +138,7 @@ pub mod change_cause;
 mod creaking;
 mod falling;
 mod feature_world;
+pub mod flip;
 mod fluids;
 mod growth;
 mod hooks;
@@ -1567,7 +1568,10 @@ pub struct Behaviours {
     pub tags: Tags,
     all_tags: HashMap<String, Arc<data::BlockSet>>,
     hot_tags: HotTags,
-    facts: Vec<StateFacts>,
+    /// Per state, equal rows kept once (see [`horizon_core::interned_table`]).
+    facts: horizon_core::interned_table::InternedTable<StateFacts>,
+    /// Per state, the reaction a piston reads: the facts' `push`, or a part's answer.
+    resolved_push: Vec<piston_reactions::CachedReaction>,
     shapes: Vec<VoxelShape>,
     shape_info: Vec<data::ShapeInfo>,
     pub fluid_tags: data::FluidTags,
@@ -1651,6 +1655,18 @@ impl Behaviours {
     pub fn data(&self, state: BlockStateId) -> &BlockData {
         self.block_data(self.table.block(state))
     }
+    /// Java's `instanceof AnvilBlock` (the falling block's impact and wear;
+    /// `BlockTags.ANVIL` holds exactly vanilla's three anvils).
+    pub fn is_anvil(&self, state: BlockStateId) -> bool {
+        self.data(state).is(classes::Class::Anvil)
+    }
+    /// Java's `state.is(BlockTags.ANVIL)`: the datapack tag, which a content
+    /// block joins only by adding itself to it. Vanilla reads the tag for a
+    /// falling block's saved `HurtEntities` default and for its wear chance.
+    pub fn is_anvil_tag(&self, state: BlockStateId) -> bool {
+        self.tag("minecraft:anvil")
+            .is_some_and(|anvils| anvils.contains(self.block(state)))
+    }
     pub fn block(&self, state: BlockStateId) -> BlockId {
         self.table.block(state)
     }
@@ -1679,6 +1695,12 @@ impl Behaviours {
     /// holds plant, if any.
     pub fn potted_block(&self, plant: BlockId) -> Option<BlockId> {
         self.potted_by_content.get(&plant).copied()
+    }
+    /// Java's `state.getBlock() instanceof ChestBlock`: the class, never the
+    /// name, so a content block of a chest's template answers true and a block
+    /// whose id only ends in a chest's name does not.
+    pub fn is_chest_block(&self, state: BlockStateId) -> bool {
+        self.data(state).is(classes::Class::Chest)
     }
     pub fn tag(&self, name: &str) -> Option<&data::BlockSet> {
         self.all_tags.get(name).map(|s| &**s)
@@ -1719,6 +1741,11 @@ impl Behaviours {
     }
     pub fn is_randomly_ticking(&self, state: BlockStateId) -> bool {
         self.has_flag(state, data::state_flags::RANDOM_TICKS)
+    }
+    /// Java's `instanceof ShulkerBoxBlock` (`ShulkerBoxBlockEntity`'s slots,
+    /// the dropped box's contents).
+    pub fn is_shulker_box(&self, state: BlockStateId) -> bool {
+        self.data(state).is(classes::Class::ShulkerBox)
     }
     /// Whether the exported vanilla support cache can answer for this state.
     pub fn has_cached_support(&self, state: BlockStateId) -> bool {
@@ -1827,7 +1854,29 @@ impl Behaviours {
         source: Option<LevelEventPlayer>,
     ) -> bool {
         self.sim(level, ticks)
-            .player_destroy(pos, creative, correct_tool, source)
+            .player_destroy(pos, None, creative, correct_tool, source)
+    }
+    /// [`Self::player_destroy_block`] after the caller ran a block's own `playerWillDestroy`
+    /// steps: `will_destroy` is the state they hand on to `Block.playerWillDestroy` (the original
+    /// tripwire that shears disarmed in the world, a decorated pot cracked), which its particles
+    /// and `block_destroy` game event carry instead of the block now in the world.
+    pub fn player_destroy_block_as<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+        will_destroy: BlockStateId,
+        creative: bool,
+        correct_tool: bool,
+        source: Option<LevelEventPlayer>,
+    ) -> bool {
+        self.sim(level, ticks).player_destroy(
+            pos,
+            Some(will_destroy),
+            creative,
+            correct_tool,
+            source,
+        )
     }
     /// `IceBlock.playerDestroy` after the drops: mined ice melts into water
     /// unless the tool prevents ice melting (silk touch). `destroyed` is the
@@ -1919,7 +1968,6 @@ impl Behaviours {
     /// `BlockState.updateShape(level, ticks, pos, direction, neighbourPos,
     /// neighbourState, random)`: the state `state` at `pos` would take after its
     /// neighbour in `direction` became `neighbour` (ticks it requests are queued).
-    #[allow(clippy::too_many_arguments)]
     pub fn update_shape<L: LevelAccess + ?Sized>(
         &self,
         level: &mut L,
@@ -2210,6 +2258,14 @@ impl Behaviours {
         pos: BlockPos,
     ) -> i32 {
         self.sim(level, ticks).best_neighbor_signal(pos)
+    }
+    pub fn best_own_or_neighbor_signal<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        pos: BlockPos,
+    ) -> i32 {
+        self.sim(level, ticks).best_own_or_neighbor_signal(pos)
     }
     /// `BlockState.onProjectileHit` of a target block (`TargetBlock`) hit by
     /// a projectile at `location` on the face with normal `face`; `arrow`

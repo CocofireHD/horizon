@@ -74,7 +74,7 @@ class DatafixSourceCoverage(unittest.TestCase):
         self.assertEqual(self.harness.missing_sources(self.generator, ['26.4']), ['26.4'])
         self.source()
         self.assertEqual(self.harness.missing_sources(self.generator, ['26.4']), [])
-        missing = self.harness.missing_sources(self.generator, None)
+        missing = self.harness.missing_sources(self.generator, self.generator.WORLDS)
         self.assertIn('1.8.9', missing)
         self.assertIn('26.3', missing)
         self.assertNotIn('26.4', missing)

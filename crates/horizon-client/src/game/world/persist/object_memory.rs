@@ -303,7 +303,7 @@ impl Game<'_> {
                 stuck: Vec3::ZERO,
                 damage: horizon_client::falling_block::Damage::from_nbt(
                     &tag,
-                    self.res.facts().get(state).name.ends_with("anvil"),
+                    self.res.behaviours().is_anvil_tag(state),
                 ),
                 saved: Some(Box::new((uuid, tag.clone()))),
                 size_answer: None,
@@ -406,7 +406,7 @@ impl Game<'_> {
                 id,
                 position,
                 previous: position,
-                velocity: entity_nbt::motion(&tag),
+                velocity: entity_nbt::loaded_motion(&tag),
                 fuse,
                 on_ground: entity_nbt::flag(&tag, "OnGround"),
                 support: Default::default(),

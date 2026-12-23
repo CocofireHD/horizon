@@ -522,8 +522,7 @@ impl Game<'_> {
                 .filter(|s| &*s.item != "minecraft:air" && s.count > 0),
             Slot::Dragon(id, i) => self
                 .dragon
-                .as_ref()
-                .filter(|d| d.id == *id)?
+                .get(*id)?
                 .equipment
                 .get(*i)
                 .cloned(),
@@ -554,14 +553,11 @@ impl Game<'_> {
         let Slot::Block(p, i) = s else {
             return true;
         };
-        let air = ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:air".into(),
-            count: 0,
-            damage: 0,
-            extra: None,
+        let stack = match stack {
+            Some(stack) => stack,
+            None => &ItemStack::new("minecraft:air", 0),
         };
-        self.block_can_place(*p, *i, stack.unwrap_or(&air))
+        self.block_can_place(*p, *i, stack)
     }
     pub(super) fn block_container_size(&self, p: [i32; 3]) -> Option<usize> {
         // A decorated pot is a one-slot ContainerSingleItem kept in its
@@ -1012,8 +1008,7 @@ impl Game<'_> {
             }
             Slot::Dragon(id, i) => self
                 .dragon
-                .as_mut()
-                .filter(|d| d.id == *id)
+                .get_mut(*id)
                 .is_some_and(|d| d.equipment.set(*i, stack)),
             Slot::Item(id) => match self.dropped.iter_mut().find(|e| e.id == *id) {
                 Some(entity) => {

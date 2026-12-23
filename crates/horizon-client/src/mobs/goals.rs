@@ -316,7 +316,6 @@ impl Mob {
         let z = self.random.next_int_bound(2 * h + 1).unwrap_or(0) - h;
         [x, y, z]
     }
-    #[allow(clippy::too_many_arguments)]
     fn random_direction_within(
         &mut self,
         min: f64,
@@ -628,7 +627,6 @@ impl Mob {
     /// HoverRandomPos.getPos: a stable spot within the radians of a
     /// direction, raised a random `hover_min..=hover_max` blocks above the
     /// solid ground it is in, out of water and free of path maluses.
-    #[allow(clippy::too_many_arguments)]
     pub fn hover_random_pos(
         &mut self,
         w: &MobWorld,
@@ -1050,7 +1048,9 @@ impl Mob {
         }
     }
     /// TargetingConditions.forCombat().test for the player: alive, not
-    /// creative, within range scaled by visibility, optionally visible.
+    /// creative or invulnerable (the ability, the `Invulnerable` flag or its
+    /// window, as `PlayerView.invulnerable` folds them), within range scaled
+    /// by visibility, optionally visible.
     pub fn can_target_player(&mut self, w: &MobWorld, range: f64, check_sight: bool) -> bool {
         let Some(p) = w.selected_player() else {
             return false;
@@ -1059,7 +1059,7 @@ impl Mob {
             return false;
         }
         // TargetingConditions.isCombat: never an ally or a hidden player.
-        if p.creative || p.hidden || p.allies.contains(&self.id) {
+        if p.creative || p.invulnerable || p.hidden || p.allies.contains(&self.id) {
             return false;
         }
         self.player_in_range(w, range, check_sight, true)
@@ -1171,8 +1171,7 @@ impl Goal for ClimbOnTopOfPowderSnow {
         if !super::ai::in_powder_snow(m, cx.w)
             || !cx
                 .w
-                .data
-                .entity_has("minecraft:powder_snow_walkable_mobs", &m.kind.id)
+                .entity_type_is("minecraft:powder_snow_walkable_mobs", &m.kind.id)
         {
             return false;
         }
@@ -3002,7 +3001,8 @@ impl Goal for EatBlock {
     }
     fn can_use(&mut self, m: &mut Mob, cx: &mut Cx) -> bool {
         let chance = reduced(if m.is_baby() { 50 } else { 1000 });
-        if m.random.next_int_bound(chance).unwrap_or(1) != 0 {
+        let delta = super::dab::ai_step_ticks(m);
+        if m.random.next_int_bound(chance).unwrap_or(chance) >= delta {
             return false;
         }
         let (x, y, z) = (
@@ -3212,6 +3212,18 @@ impl MoveToBlock {
             ..Default::default()
         }
     }
+    /// Count down `next_start` by the elapsed AI ticks (1 when DAB is off).
+    /// Returns `true` while the cooldown is still waiting.
+    pub fn cooling_down(&mut self, m: &Mob) -> bool {
+        if self.next_start > 0 {
+            self.next_start -= super::dab::ai_step_ticks(m);
+            if self.next_start >= 0 {
+                return true;
+            }
+            self.next_start = 0;
+        }
+        false
+    }
     /// `canUse` with a custom `nextStartTick` delay.
     pub fn can_use(
         &mut self,
@@ -3220,8 +3232,7 @@ impl MoveToBlock {
         next: i32,
         valid: impl Fn(&MobWorld, [i32; 3]) -> bool,
     ) -> bool {
-        if self.next_start > 0 {
-            self.next_start -= 1;
+        if self.cooling_down(m) {
             return false;
         }
         self.next_start = next;
@@ -3341,15 +3352,17 @@ impl MoveToBlock {
         let d2 = (m.position.x - t[0]).powi(2)
             + (m.position.y - t[1]).powi(2)
             + (m.position.z - t[2]).powi(2);
+        let delta = super::dab::ai_step_ticks(m);
         if d2 >= accepted * accepted {
             self.reached = false;
-            self.try_ticks += 1;
-            if self.try_ticks % 40 == 0 {
+            let prev = self.try_ticks;
+            self.try_ticks += delta;
+            if self.try_ticks.div_euclid(40) > prev.div_euclid(40) {
                 m.nav_move_to(w, [t[0], t[1] - 0.5, t[2]], self.speed);
             }
         } else {
             self.reached = true;
-            self.try_ticks -= 1;
+            self.try_ticks -= delta;
         }
     }
 }
@@ -4180,6 +4193,31 @@ mod peaceful_targets_tests {
                 );
                 assert!(!wolf.can_target_player(&peaceful, 16.0, false), "peaceful");
                 assert!(!wolf.can_keep_target_player(&peaceful, 16.0), "peaceful");
+            }),
+            "vanilla data is missing"
+        );
+    }
+
+    /// `TargetingConditions.forCombat().test` for the player: an invulnerable
+    /// player (the `Invulnerable` flag or its window) is no combat target,
+    /// as a creative one is not.
+    #[test]
+    #[ignore = "daily"]
+    fn an_invulnerable_player_is_no_for_combat_target() {
+        assert!(
+            with_test_world(&[], |w, types| {
+                let mut w = w.clone();
+                w.player = Some(test_player(Vec3::new(2.5, 64.0, 0.5)));
+                let kind = Arc::new(types.types["minecraft:wolf"].clone());
+                let mut wolf = Mob::new(1, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+                assert!(wolf.can_target_player(&w, 16.0, false), "normal");
+
+                let mut covered = w.clone();
+                covered.player.as_mut().unwrap().invulnerable = true;
+                assert!(
+                    !wolf.can_target_player(&covered, 16.0, false),
+                    "invulnerable"
+                );
             }),
             "vanilla data is missing"
         );

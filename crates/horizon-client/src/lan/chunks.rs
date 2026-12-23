@@ -34,80 +34,22 @@ const ENTITY: u8 = 4;
 /// clients get of it; none sends no tag.
 pub type ModUpdateTag = fn([i32; 3], mod_api::LevelRef, &ModBlockEntity) -> Option<Compound>;
 
-/// The vanilla block entity type of a block (BlockEntityType.validBlocks).
-pub fn block_entity_type(name: &str) -> Option<&'static str> {
-    if crate::block_entity_types::factory_valid(name) == Some(false) {
-        return None;
-    }
-    let n = crate::block_entity_types::factory_block(name).strip_prefix("minecraft:")?;
-    Some(match n {
-        "chest" => "minecraft:chest",
-        "trapped_chest" => "minecraft:trapped_chest",
-        "ender_chest" => "minecraft:ender_chest",
-        "barrel" => "minecraft:barrel",
-        "furnace" => "minecraft:furnace",
-        "blast_furnace" => "minecraft:blast_furnace",
-        "smoker" => "minecraft:smoker",
-        "hopper" => "minecraft:hopper",
-        "dispenser" => "minecraft:dispenser",
-        "dropper" => "minecraft:dropper",
-        "brewing_stand" => "minecraft:brewing_stand",
-        "beacon" => "minecraft:beacon",
-        "bell" => "minecraft:bell",
-        "campfire" | "soul_campfire" => "minecraft:campfire",
-        "enchanting_table" => "minecraft:enchanting_table",
-        "jukebox" => "minecraft:jukebox",
-        "lectern" => "minecraft:lectern",
-        "spawner" => "minecraft:mob_spawner",
-        "comparator" => "minecraft:comparator",
-        "daylight_detector" => "minecraft:daylight_detector",
-        "conduit" => "minecraft:conduit",
-        "decorated_pot" => "minecraft:decorated_pot",
-        "moving_piston" => "minecraft:piston",
-        "structure_block" => "minecraft:structure_block",
-        "jigsaw" => "minecraft:jigsaw",
-        "command_block" | "chain_command_block" | "repeating_command_block" => {
-            "minecraft:command_block"
-        }
-        "end_portal" => "minecraft:end_portal",
-        "end_gateway" => "minecraft:end_gateway",
-        "sculk_sensor" => "minecraft:sculk_sensor",
-        "calibrated_sculk_sensor" => "minecraft:calibrated_sculk_sensor",
-        "sculk_catalyst" => "minecraft:sculk_catalyst",
-        "sculk_shrieker" => "minecraft:sculk_shrieker",
-        "crafter" => "minecraft:crafter",
-        "potent_sulfur" => "minecraft:potent_sulfur",
-        "chiseled_bookshelf" => "minecraft:chiseled_bookshelf",
-        "trial_spawner" => "minecraft:trial_spawner",
-        "vault" => "minecraft:vault",
-        "beehive" | "bee_nest" => "minecraft:beehive",
-        "suspicious_sand" | "suspicious_gravel" => "minecraft:brushable_block",
-        "creaking_heart" => "minecraft:creaking_heart",
-        "test_block" => "minecraft:test_block",
-        "test_instance_block" => "minecraft:test_instance_block",
-        n if n.ends_with("shulker_box") => "minecraft:shulker_box",
-        n if n.ends_with("_wall_hanging_sign") || n.ends_with("_hanging_sign") => {
-            "minecraft:hanging_sign"
-        }
-        n if n.ends_with("_sign") => "minecraft:sign",
-        n if n.ends_with("_banner") => "minecraft:banner",
-        n if n.ends_with("_head") || n.ends_with("_skull") => "minecraft:skull",
-        n if n.ends_with("_shelf") => "minecraft:shelf",
-        n if n.ends_with("copper_golem_statue") => "minecraft:copper_golem_statue",
-        _ => return None,
-    })
-}
+/// The vanilla block entity type of a block (BlockEntityType.validBlocks): the
+/// container table's, which every reader of a block's entity type shares.
+pub use crate::containers::block_entity_type;
 
 /// Per-state facts and registry ids for encoding chunks.
 pub struct ChunkEncoder {
     /// What encoding a section needs, shared with the warm-up threads.
     coder: Arc<SectionCoder>,
+    /// These state tables never change after construction. Detached encoders share
+    /// them with the server while keeping separate wire and heightmap caches.
     /// Block entity type id per state (-1 for none).
-    entity_types: Vec<i32>,
+    entity_types: Arc<[i32]>,
     /// Vanilla chest types, separate from other containers stored as `BlockEntity::Chest`.
     chest_types: [i32; 3],
     /// A native state's declared type, sent only for a matching instance.
-    mod_entities: Vec<Option<Arc<str>>>,
+    mod_entities: Arc<[Option<Arc<str>>]>,
     /// The mods' update tags (`native_block_entity_update_tag`).
     pub mod_update_tag: Option<ModUpdateTag>,
     /// The level handle passed to `mod_update_tag` (`LevelRef`).
@@ -116,7 +58,7 @@ pub struct ChunkEncoder {
     /// update tag holds `next_mob_spawns_at`.
     pub trial_active: Vec<u32>,
     /// The block registry id of each state's block, for BlockEvent.
-    pub block_ids: Vec<i32>,
+    pub block_ids: Arc<[i32]>,
     /// The save's tables, for the heightmaps.
     pub tables: Option<Arc<crate::save::SaveTables>>,
     /// Sections already looked at, by address (see `Encoded`).
@@ -641,7 +583,7 @@ impl SectionCoder {
         let global_bits = crate::chunk::block_strategy().global_bits;
         // One block everywhere (all air, mostly): what from_values would give.
         let uniform = section.blocks.uniform();
-        let mut raw = [0u16; BLOCKS];
+        let mut raw: [u16; BLOCKS];
         let states = if let Some(v) = uniform {
             if count(v, BLOCKS as i16) {
                 entities = (0..BLOCKS as u16).map(|i| (i, v)).collect();
@@ -651,7 +593,11 @@ impl SectionCoder {
                 palette: vec![v as i32],
                 data: Vec::new(),
             }
-        } else if let Some(list) = section.blocks.unpack_ids(&mut raw) {
+        } else if let Some(list) = {
+            // Only a section with more than one block needs the ids' buffer (most are one block of air).
+            raw = [0u16; BLOCKS];
+            section.blocks.unpack_ids(&mut raw)
+        } {
             // The stored palette's ids, renumbered in first-seen order: the
             // palette from_values would find in the values, without them.
             let (palette, ids, uses) = network_palette(list, &raw);
@@ -709,9 +655,39 @@ impl SectionCoder {
                 data: Vec::new(),
             };
         }
+        // The stored palette's ids, renumbered in first-seen order as the blocks are, without
+        // reading and re-palettising a value per block.
+        let mut stored = [0u16; BLOCKS];
+        let list = if section.biomes.strategy().entries() == BLOCKS {
+            section.biomes.unpack_ids(&mut stored)
+        } else {
+            // A quart-resolution section: each block reads its 4x4x4 cell (`biome_at_block`).
+            let mut cells = [0u16; 64];
+            let list = section.biomes.unpack_ids(&mut cells);
+            if list.is_some() {
+                for (j, id) in stored.iter_mut().enumerate() {
+                    *id = cells[(j >> 6 & 48) | (j >> 4 & 12) | (j >> 2 & 3)];
+                }
+            }
+            list
+        };
+        let Some(list) = list else {
+            return self.biomes_from_values(section);
+        };
+        let network: Vec<u32> = list.iter().map(|&v| net(v) as u32).collect();
+        let (palette, ids, _) = network_palette(&network, &stored);
+        Paletted::from_palette(palette, &ids, Strategy::BlockBiomes, self.biome_bits)
+    }
+
+    /// [`Self::biomes`] value by value: what the stored palette's ids must give.
+    fn biomes_from_values(&self, section: &Section) -> Paletted {
         let mut values = [0i32; BLOCKS];
         for (j, v) in values.iter_mut().enumerate() {
-            *v = net(section.biome_at_block(j));
+            *v = self
+                .biome_ids
+                .get(usize::from(section.biome_at_block(j) as u16))
+                .copied()
+                .unwrap_or(self.biome_fallback);
         }
         Paletted::from_values(&values, Strategy::BlockBiomes, self.biome_bits)
     }
@@ -1322,21 +1298,21 @@ impl ChunkEncoder {
                     .map_or(0, |i| i as i32),
                 biome_bits: ceil_log2(biome_registry.len()),
             }),
-            entity_types,
+            entity_types: entity_types.into(),
             chest_types: [
                 "minecraft:chest",
                 "minecraft:trapped_chest",
                 "minecraft:ender_chest",
             ]
             .map(|name| types.and_then(|ids| ids.id(name)).unwrap_or(-1)),
-            mod_entities,
+            mod_entities: mod_entities.into(),
             mod_update_tag: None,
             mod_level: mod_api::LevelRef::new(
                 mod_api::WorldEpoch::new(0),
                 mod_api::DimensionKey::OVERWORLD,
             ),
             trial_active: Vec::new(),
-            block_ids,
+            block_ids: block_ids.into(),
             tables: None,
             cache: Default::default(),
             heights: Default::default(),
@@ -2388,9 +2364,9 @@ fn java_hash_order<T>(items: &mut Vec<T>, pos: impl Fn(&T) -> (i32, i32, i32)) {
             }
         }
     }
-    let iteration: Vec<usize> = table.iter().rev().flatten().copied().collect();
+    let indices = table.into_iter().rev().flatten();
     let mut slots: Vec<Option<T>> = items.drain(..).map(Some).collect();
-    items.extend(iteration.into_iter().filter_map(|i| slots[i].take()));
+    items.extend(indices.filter_map(|i| slots[i].take()));
 }
 
 /// The update tag of a block entity (getUpdateTag) for what the client shows.
@@ -2670,7 +2646,7 @@ mod light_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::{BLOCK_BIOME_STRATEGY, MIN_Y, SECTIONS};
+    use crate::chunk::{BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, MIN_Y, SECTIONS};
     use horizon_core::nbt::JavaString;
     use horizon_protocol::packets::play;
 
@@ -3200,6 +3176,37 @@ mod tests {
                 data: Vec::new()
             }
         );
+    }
+
+    #[test]
+    fn stored_biome_ids_give_the_network_palette_a_value_per_block_would() {
+        let names: Vec<String> = ["plains", "desert", "forest", "taiga", "swamp", "beach"]
+            .iter()
+            .map(|n| format!("minecraft:{n}"))
+            .collect();
+        let encoder = ChunkEncoder::new(
+            [(Arc::<str>::from("minecraft:air"), false)],
+            &Builtin::default(),
+            &names,
+            &names,
+        );
+        // Quart and per-block sections of two to six biomes, one of them a stored index past the table.
+        for (strategy, entries) in [(BLOCK_BIOME_STRATEGY, BLOCKS), (BIOME_STRATEGY, 64)] {
+            for kinds in 2..=7u32 {
+                let mut section = Section {
+                    biomes: horizon_core::paletted::PalettedContainer::new(strategy, 0),
+                    ..Section::default()
+                };
+                for i in 0..entries {
+                    section.biomes.set(i, ((i * 7 + i / 5) as u32) % kinds);
+                }
+                assert_eq!(
+                    encoder.coder.biomes(&section),
+                    encoder.coder.biomes_from_values(&section),
+                    "{entries} entries, {kinds} kinds"
+                );
+            }
+        }
     }
 
     #[test]

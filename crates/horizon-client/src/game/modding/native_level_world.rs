@@ -268,6 +268,13 @@ impl Game<'_> {
         ))
     }
 
+    /// The time the level's dimension type holds it at.
+    pub(super) fn level_fixed_time(&self, level: LevelRef) -> Option<i64> {
+        self.native_level_read_world(level)?;
+        let key = horizon_core::LevelKey::parse(level.dimension_id()).ok()?;
+        self.dimension_facts_for(key).fixed_time
+    }
+
     /// The level's dimension type with its gameplay attributes, from the facts the game uses.
     pub(super) fn level_dimension_type(&self, level: LevelRef) -> Option<LevelDimensionType> {
         use horizon_world::dimension_type::{CardinalLight, Skybox};
@@ -435,13 +442,18 @@ impl Game<'_> {
             return false;
         }
         let dim = Dim::from_id(level.dimension_id());
-        if self.dimension_type_of(dim).default_clock.is_none() {
+        let facts = self.dimension_type_of(dim);
+        if facts.default_clock.is_none() {
             return false;
         }
         let clock = self.level_clock_name(dim);
         let total = self.command_clock_time(&clock);
         if total == time {
             return true;
+        }
+        // A level whose type holds its time answers it: nothing can set another.
+        if facts.fixed_time.is_some() {
+            return false;
         }
         let mut cancel = false;
         self.native_time_skip(level.dimension_id(), total, time, "mod", &mut cancel);

@@ -177,6 +177,7 @@ pub(super) struct Arrival {
 /// Every queue of a server, shared by all its games.
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) profile: std::sync::Arc<horizon_client::server_perf::RegionFeed>,
     regions: Mutex<FxHashMap<RegionId, VecDeque<Task>>>,
     /// Crossing entity parcels queued for each region (oldest first), kept separate from opaque
     /// task closures so terminal stops, spent checks, and watchdog recovery can drain them safely.
@@ -781,7 +782,11 @@ impl Game<'_> {
             .into_iter()
             .partition(|(_, _, last)| *last < now);
         host.deferred_commands = wait;
-        for (c, first, _) in due {
+        for (mut c, first, _) in due {
+            // Held since an earlier tick: the player runs it with no more than the level they have now.
+            if let Some(guest) = self.lan.as_ref().and_then(|h| h.hub.guest(c.conn)) {
+                c.permission = c.permission.min(guest.permission);
+            }
             self.regions.deferred_since = Some(first);
             self.run_guest_command(c);
         }

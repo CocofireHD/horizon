@@ -184,6 +184,7 @@ impl Title {
                 let lines = self.optimize_lines(atlas, w);
                 lines.len()
             }
+            Mode::GraphicsApi(prompt) => prompt.lines(atlas, w).1,
             Mode::LowDiskSpace { .. } => {
                 let lines = self.low_disk_lines(atlas, w);
                 lines.len()
@@ -335,7 +336,6 @@ impl Title {
     }
     /// [`Title::draw`] with the item models, which draw the item icons of the
     /// Superflat screens the way `GuiGraphicsExtractor.item` does.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_with_items(
         &self,
         atlas: &HudAtlas,
@@ -348,6 +348,14 @@ impl Title {
         decorate_server_row: Option<&mut crate::multiplayer::DecorateServerRow<'_>>,
     ) {
         let (w, h) = (batch.width.ceil(), batch.height.ceil());
+        let drawing_main = matches!(self.mode, Mode::Main)
+            && self.rules.borrow().is_none()
+            && !self.preparing
+            && self.confirm_experiments.borrow().is_none()
+            && self.experiments.borrow().is_none();
+        if !drawing_main {
+            self.pause_edition_timer();
+        }
         if self.rules.borrow().is_some() {
             self.rules
                 .borrow()
@@ -394,7 +402,6 @@ impl Title {
             return screen.draw(batch, atlas, cursor, phases);
         }
         let mut fade_from = None;
-        let mut main_fade = None;
         let mut row_tooltip = Vec::new();
         if crate::widgets::narrating()
             && let Some(info) = self.narration()
@@ -404,21 +411,14 @@ impl Title {
         match &self.mode {
             Mode::Main => {
                 phases(crate::screen_draw::RenderPhase::Background, batch);
-                // `TitleScreen.extractRenderState`: the panorama behind this
-                // is not faded; the logo takes `ARGB.white(fade)` unless kept
-                // through the fade, and everything drawn from here — splash,
-                // version text, credits button, the menu buttons below —
-                // takes the fade as its widget alpha.
-                let fade = self.title_fade(self.fade_now());
-                let logo_tint = self.logo_tint(fade);
-                if self.title_banner_parallax.get()
+                if self.title_banner_mode.get().active()
                     && crate::options_ui::HORIZON_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
                 {
-                    self.draw_main_logo(atlas, batch, w, h, cursor, logo_tint);
+                    self.draw_main_logo(atlas, batch, w, h, cursor);
                 } else {
-                    draw_logo(atlas, batch, w, logo_tint);
+                    self.pause_edition_timer();
+                    draw_logo(atlas, batch, w);
                 }
-                main_fade = Some((batch.vertices.len(), fade));
                 if let Some(splash) = self.splash_text(hide_splash) {
                     let tw = HudBatch::text_width(atlas, splash);
                     let start = batch.vertices.len();
@@ -797,6 +797,11 @@ impl Title {
                     centered(atlas, batch, line, top + 17.0 + i as f32 * 9.0, u32::MAX);
                 }
             }
+            Mode::GraphicsApi(prompt) => {
+                crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
+                phases(crate::screen_draw::RenderPhase::Background, batch);
+                self.draw_graphics_api(atlas, batch, (w, h), prompt)
+            }
             Mode::LowDiskSpace { .. } => {
                 crate::ui::menu_background(batch, atlas, 0.0, 0.0, w, h, false);
                 phases(crate::screen_draw::RenderPhase::Background, batch);
@@ -1087,9 +1092,6 @@ impl Title {
         }
         if let Some(from) = fade_from {
             self.draw_onboarding_logo(atlas, batch, w, from);
-        }
-        if let Some((from, fade)) = main_fade {
-            fade_vertices_since(batch, from, fade);
         }
         phases(crate::screen_draw::RenderPhase::Foreground, batch);
         if let Mode::Create {

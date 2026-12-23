@@ -166,9 +166,15 @@ impl Hub {
             // A launch's path starts where its release found the player: after a teleport the
             // hub has none to follow (the replay judges what is left of the spin).
             g.riptide_launch = None;
+            // The client is still to hear the Respawn that ends its credits: only the
+            // position sent with that one counts (`PlayerList.respawn`).
+            if g.credits_pending {
+                return;
+            }
             g.teleport_counter = g.teleport_counter.wrapping_add(1) & 0x7FFF_FFFF;
             let id = g.teleport_counter;
             g.awaiting_teleport = Some((id, g.position));
+            g.teleport_barrier_ping = None;
             use play::relative::{DELTA_X, DELTA_Y, DELTA_Z};
             g.awaiting_keeps_motion = relatives & (DELTA_X | DELTA_Y | DELTA_Z) != 0;
             let turn = relatives & (play::relative::Y_ROT | play::relative::X_ROT) != 0;

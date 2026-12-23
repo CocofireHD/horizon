@@ -46,7 +46,7 @@ impl Game<'_> {
         });
         let dragon = self
             .dragon
-            .as_ref()
+            .get(id as u32)
             .map(|d| (d.id as i32, [d.position.x, d.position.y, d.position.z]));
         let mut state = entity_sound_state(id, player, mob, &r.entities, dragon)?;
         // Mob states already use the live position. In particular,
@@ -308,7 +308,7 @@ impl Game<'_> {
         self.ui.registries = Default::default();
         self.build_registries();
         self.ui.registries.permission = 0;
-        self.ui.chat.clear();
+        self.clear_chat_for_new_session(false);
         self.set_screen(Screen::Playing);
         self.hide_title();
         self.dim = Dim::Overworld;
@@ -446,7 +446,12 @@ impl Game<'_> {
             menu_state_id: 0,
             use_target: None,
             menu_extra: None,
+            inventory_extra_slots: Vec::new(),
+            inventory_extra_generation: 0,
+            inventory_extra_press: None,
+            inventory_extra_geometry_rev: 0,
             entities: HashMap::new(),
+            discarded: Default::default(),
             tick_fluids: Vec::new(),
             tick_rain: Vec::new(),
             tick_standings: Vec::new(),
@@ -463,6 +468,7 @@ impl Game<'_> {
             pending_items: HashMap::new(),
             entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
+            own_synced: Default::default(),
             flash_on_set_health: false,
             game_mode: 0,
             chat: Vec::new(),
@@ -485,6 +491,7 @@ impl Game<'_> {
             skin_textures: HashMap::new(),
             own_profile: OwnProfile::Idle,
             skins: HashMap::new(),
+            skin_slim: Default::default(),
             skins_revision: 0,
             published_skins: None,
             listed: Default::default(),
@@ -529,6 +536,7 @@ impl Game<'_> {
             overworld_clock: None,
             clock_game_time: 0,
             chunk_center: (0, 0),
+            chunk_slots: Default::default(),
             backlog: VecDeque::new(),
             backlog_since: None,
             server_links: Vec::new(),
@@ -616,7 +624,7 @@ impl Game<'_> {
         self.ui.registries = Default::default();
         self.build_registries();
         self.ui.registries.permission = 0;
-        self.ui.chat.clear();
+        self.clear_chat_for_new_session(false);
         self.set_screen(Screen::Playing);
         self.title = None;
         self.dim = Dim::Overworld;
@@ -725,7 +733,12 @@ impl Game<'_> {
             menu_state_id: 0,
             use_target: None,
             menu_extra: None,
+            inventory_extra_slots: Vec::new(),
+            inventory_extra_generation: 0,
+            inventory_extra_press: None,
+            inventory_extra_geometry_rev: 0,
             entities: HashMap::new(),
+            discarded: Default::default(),
             tick_fluids: Vec::new(),
             tick_rain: Vec::new(),
             tick_standings: Vec::new(),
@@ -742,6 +755,7 @@ impl Game<'_> {
             pending_items: HashMap::new(),
             entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
+            own_synced: Default::default(),
             flash_on_set_health: false,
             game_mode: 0,
             chat: Vec::new(),
@@ -764,6 +778,7 @@ impl Game<'_> {
             skin_textures: HashMap::new(),
             own_profile: OwnProfile::Idle,
             skins: HashMap::new(),
+            skin_slim: Default::default(),
             skins_revision: 0,
             published_skins: None,
             listed: Default::default(),
@@ -808,6 +823,7 @@ impl Game<'_> {
             overworld_clock: None,
             clock_game_time: 0,
             chunk_center: (0, 0),
+            chunk_slots: Default::default(),
             backlog: VecDeque::new(),
             backlog_since: None,
             server_links: Vec::new(),
@@ -922,6 +938,7 @@ impl Game<'_> {
         if self.remote.is_some() {
             self.native_client_disconnecting();
         }
+        self.close_udp_sockets();
         if let Some(mut r) = self.remote.take() {
             self.sky_darken_memo.set(None);
             r.session.disconnect();
