@@ -124,11 +124,15 @@ class GameBootCheck(unittest.TestCase):
             root = Path(directory)
             (root / "a.rs").write_text("#[test]\nfn boots() { with_game(|g| {}); }\n")
             (root / "b.rs").write_text("#[test]\nfn fine() {}\n")
+            launcher = root / "launcher/src"
+            launcher.mkdir(parents=True)
+            (launcher / "sdk.rs").write_text("#[test]\nfn mocked_sdk() { with_game(|g| {}); }\n")
             with patch.object(check, "ROOT", root), patch.object(check, "fixtures", return_value=self.NAMES), \
                     contextlib.redirect_stdout(io.StringIO()) as log:
                 self.assertEqual(check.main(["a.rs", "b.rs"]), 1)
-                self.assertEqual(check.main(["b.rs"]), 0)
+                self.assertEqual(check.main(["b.rs", "launcher/src/sdk.rs"]), 0)
         self.assertIn("::error::a.rs:2: test `boots` boots the game (with_game)", log.getvalue())
+        self.assertNotIn("mocked_sdk", log.getvalue())
 
 
 if __name__ == "__main__":

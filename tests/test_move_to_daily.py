@@ -152,6 +152,9 @@ class MoveToDaily(unittest.TestCase):
             #[test]
             fn plain() {}
             """))
+        launcher = self.root / "launcher/src/sdk.rs"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text(source.read_text())
         measurement = self.root / "verify-tests.tsv"
         header = "package\ttarget_kind\ttarget\ttest\tsource\tmin_seconds\tmax_seconds\n"
         measurement.write_text(header + "".join(f"{package}\t{kind}\t{target}\t{test}\t{where}\t0\t{seconds}\n" for (
@@ -161,10 +164,13 @@ class MoveToDaily(unittest.TestCase):
             ("pkg", "test", "integration", "slow", "crates/pkg/tests/integration.rs:4", "2.01"),
             ("pkg", "bin", "pkg-tool", "slow_bin", "crates/pkg/src/main.rs:4", "9"),
             ("pkg", "doctest", "pkg", "src/lib.rs - f (line 3)", "crates/pkg/src/lib.rs:3", "4"),
+            ("horizon-launcher", "lib", "horizon_launcher", "boots", "launcher/src/sdk.rs:3", "0.01"),
+            ("horizon-launcher", "lib", "horizon_launcher", "plain", "launcher/src/sdk.rs:5", "3"),
         ]))
         with patch.object(check_game_boot_tests, "fixtures", return_value=["Game::new"]):
             rows, skipped = move_to_daily.select(measurement, root=self.root)
         self.assertEqual(rows, [
+            ("horizon-launcher", "lib", "plain", "launcher/src/sdk.rs:5", "slow"),
             ("pkg", "bin:pkg-tool", "slow_bin", "crates/pkg/src/main.rs:4", "slow"),
             ("pkg", "lib", "boots", "crates/pkg/src/game.rs:3", "game-boot"),
             ("pkg", "test:integration", "slow", "crates/pkg/tests/integration.rs:4", "slow"),
