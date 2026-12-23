@@ -33,7 +33,7 @@ use horizon_client::{items::ItemStack, world::BlockEntityExtras};
 use horizon_client_render::block_entities::TickerRegistration;
 use horizon_mod_runtime::attachments::{Attachments, Holder};
 use mod_api::{Transaction, TransactionLifecycle, TransactionSeal};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 #[path = "transactions/decision.rs"]
 pub(in crate::game) mod decision;
@@ -128,6 +128,8 @@ pub(super) struct Level {
     composter_randoms: ComposterRandoms,
     /// Each quart cell before this transaction first wrote it.
     biomes: HashMap<Pos, (u16, Option<u16>)>,
+    /// The individual block biomes for journaled cells in block-resolution sections.
+    biome_blocks: HashMap<Pos, [u16; 64]>,
     /// Each player's inventory before this transaction first wrote it, by UUID.
     players: HashMap<u128, KeptPlayer>,
     /// Synced player health and its unpublished update events before set_health.
@@ -699,7 +701,13 @@ impl Game<'_> {
                         self.transactions[idx].blocks.entry(pos).or_insert(state);
                     }
                     for (pos, biome) in level.biomes {
-                        self.transactions[idx].biomes.entry(pos).or_insert(biome);
+                        let parent = &mut self.transactions[idx];
+                        if let Entry::Vacant(entry) = parent.biomes.entry(pos) {
+                            entry.insert(biome);
+                            if let Some(blocks) = level.biome_blocks.remove(&pos) {
+                                parent.biome_blocks.insert(pos, blocks);
+                            }
+                        }
                     }
                     for (holder, kept) in level.attachments {
                         self.transactions[idx]
@@ -1239,16 +1247,18 @@ impl Game<'_> {
     /// Keep the original cell without publishing the tentative write.
     pub(in crate::game) fn journal_biome(&mut self, pos: [i32; 3], old: u16) {
         let dim = self.dim;
-        if let Some(level) = entities::open_in(&mut self.transactions, dim) {
-            let [qx, qy, qz] = pos.map(|v| v >> 2);
-            let legacy = self
-                .world
-                .chunks
-                .get(&(qx >> 2, qz >> 2))
-                .and_then(|chunk| {
-                    chunk.legacy_quart_cell(qx & 3, qy - (self.world.bottom_y() >> 2), qz & 3)
-                });
-            level.biomes.entry((qx, qy, qz)).or_insert((old, legacy));
+        let [qx, qy, qz] = pos.map(|v| v >> 2);
+        let key = (qx, qy, qz);
+        if let Some(level) = entities::open_in(&mut self.transactions, dim)
+            && let Entry::Vacant(entry) = level.biomes.entry(key)
+        {
+            let [x, y, z] = [qx & 3, qy - (self.world.bottom_y() >> 2), qz & 3];
+            let chunk = self.world.chunks.get(&(qx >> 2, qz >> 2));
+            let legacy = chunk.and_then(|chunk| chunk.legacy_quart_cell(x, y, z));
+            if let Some(blocks) = chunk.and_then(|chunk| chunk.biome_cell_blocks(x, y, z)) {
+                level.biome_blocks.insert(key, blocks);
+            }
+            entry.insert((old, legacy));
         }
     }
     /// Queue a reusable interaction effect for the outermost successful commit.
@@ -1656,11 +1666,16 @@ impl Game<'_> {
             }
         }
         let bottom_quart = self.world.bottom_y() >> 2;
-        for ((qx, qy, qz), (biome, legacy)) in level.biomes {
+        for (pos @ (qx, qy, qz), (biome, legacy)) in level.biomes {
+            let blocks = level.biome_blocks.remove(&pos);
             self.world.chunks.mutate_chunk((qx >> 2, qz >> 2), |chunk| {
                 let chunk = std::sync::Arc::make_mut(chunk);
                 let [x, y, z] = [qx & 3, qy - bottom_quart, qz & 3];
-                chunk.set_biome_cell(x, y, z, biome);
+                if let Some(blocks) = blocks {
+                    chunk.restore_biome_cell_blocks(x, y, z, blocks);
+                } else {
+                    chunk.set_biome_cell(x, y, z, biome);
+                }
                 if let Some(legacy) = legacy {
                     chunk.set_legacy_quart_cell(x, y, z, legacy);
                 }

@@ -189,14 +189,20 @@ mod tests {
             assert_eq!(game.zoomed_biome_id(boundary), Some(2));
 
             let target = world_biomes!(game).name(2).to_owned();
+            let untouched = [5, 70, 4]; // In the same quart cell as the edited block.
             let noise = |game: &Game<'_>| game.world.chunks[&(0, 0)].quart_source_biome(1, 17, 1);
             assert_eq!(noise(game), 0);
-            let transaction = game.transaction_open();
+            assert_eq!(game.zoomed_biome_id(untouched), Some(0));
+            let outer = game.transaction_open();
+            let inner = game.transaction_open();
             assert!(game.set_biome_at(edit, &target));
+            game.transaction_close(&inner, true);
             assert_eq!(noise(game), 2);
-            game.transaction_close(&transaction, false);
+            assert_eq!(game.zoomed_biome_id(untouched), Some(2));
+            game.transaction_close(&outer, false);
             assert_eq!(noise(game), 0);
             assert_eq!(game.zoomed_biome_id(edit), Some(1));
+            assert_eq!(game.zoomed_biome_id(untouched), Some(0));
         });
     }
 

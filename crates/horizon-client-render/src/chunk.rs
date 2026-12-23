@@ -1592,8 +1592,8 @@ impl Chunk {
         self.sections.iter().map(|s| s.heap_bytes()).sum::<usize>()
     }
     /// Adds this column's heap bytes to `census` by what holds them. A
-    /// section shared with another column (`share_uniform`, or a copy not yet
-    /// written to) counts once: `seen` holds the sections counted so far.
+    /// section or retained biome map shared with another column counts once:
+    /// `seen` holds their allocation addresses, used only for identity.
     pub fn census(
         &self,
         census: &mut ColumnCensus,
@@ -1608,6 +1608,18 @@ impl Chunk {
             .filter(|map| map.heights.get().is_some())
             .count()
             * std::mem::size_of::<[i16; 256]>();
+        if let Some(palettes) = &self.legacy_quart_biomes
+            && seen.insert(Arc::as_ptr(palettes).cast())
+        {
+            // Count the Arc header, the map record and its live entries and palette storage.
+            census.biome_bytes += 2 * std::mem::size_of::<usize>()
+                + std::mem::size_of_val(palettes.as_ref())
+                + palettes.len() * std::mem::size_of::<(usize, PalettedContainer)>()
+                + palettes
+                    .values()
+                    .map(PalettedContainer::heap_bytes)
+                    .sum::<usize>();
+        }
         for section in &self.sections {
             if !seen.insert(Arc::as_ptr(section)) {
                 continue;
@@ -1685,10 +1697,24 @@ impl Chunk {
             .or_else(|| self.sections.last())
             .is_some_and(|s| s.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes)
     }
-    fn quart_source_palette(&self, section: usize) -> &PalettedContainer {
+    /// The original quart palette of a section converted to block biomes in place.
+    pub fn legacy_quart_palette(&self, section: usize) -> Option<&PalettedContainer> {
         self.legacy_quart_biomes
             .as_ref()
             .and_then(|sources| sources.get(&section))
+    }
+    /// Keep a section's original quart palette for adjacent legacy lookups.
+    pub fn restore_legacy_quart_palette(&mut self, section: usize, palette: PalettedContainer) {
+        debug_assert!(section < self.sections.len());
+        debug_assert_eq!(palette.strategy().kind, Kind::Biomes);
+        Arc::make_mut(
+            self.legacy_quart_biomes
+                .get_or_insert_with(Default::default),
+        )
+        .insert(section, palette);
+    }
+    fn quart_source_palette(&self, section: usize) -> &PalettedContainer {
+        self.legacy_quart_palette(section)
             .unwrap_or(&self.sections[section].biomes)
     }
     /// The noise cell sampled by a legacy Voronoi lookup. Block palettes without
@@ -1713,19 +1739,12 @@ impl Chunk {
         debug_assert_eq!(palette.strategy().kind, Kind::BlockBiomes);
         let source = std::mem::replace(&mut section.biomes, palette);
         if source.strategy().kind == Kind::Biomes {
-            Arc::make_mut(
-                self.legacy_quart_biomes
-                    .get_or_insert_with(Default::default),
-            )
-            .insert(index, source);
+            self.restore_legacy_quart_palette(index, source);
         }
     }
     /// The retained noise value of a column-relative quart cell, when it has one.
     pub fn legacy_quart_cell(&self, qx: i32, qy: i32, qz: i32) -> Option<u16> {
-        let palette = self
-            .legacy_quart_biomes
-            .as_ref()?
-            .get(&((qy >> 2) as usize))?;
+        let palette = self.legacy_quart_palette((qy >> 2) as usize)?;
         let index = (qy & 3) << 4 | (qz & 3) << 2 | (qx & 3);
         Some(palette.get(index as usize) as u16)
     }
@@ -1738,17 +1757,30 @@ impl Chunk {
             palette.set(index as usize, u32::from(biome));
         }
     }
+    /// The block biomes in a quart cell, when the section stores one biome per block.
+    pub fn biome_cell_blocks(&self, qx: i32, qy: i32, qz: i32) -> Option<[u16; 64]> {
+        let biomes = &self.sections.get((qy >> 2) as usize)?.biomes;
+        (biomes.strategy().kind == Kind::BlockBiomes)
+            .then(|| std::array::from_fn(|i| biomes.get(quart_block_index(qx, qy, qz, i)) as u16))
+    }
+    /// Restore a block-resolution cell without modifying its retained noise biome.
+    pub fn restore_biome_cell_blocks(&mut self, qx: i32, qy: i32, qz: i32, blocks: [u16; 64]) {
+        let biomes = &mut Arc::make_mut(&mut self.sections[(qy >> 2) as usize]).biomes;
+        debug_assert_eq!(biomes.strategy().kind, Kind::BlockBiomes);
+        for (i, biome) in blocks.into_iter().enumerate() {
+            biomes.set(quart_block_index(qx, qy, qz, i), u32::from(biome));
+        }
+    }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     /// A column holding a biome per block takes it in each of the cell's 64 blocks.
     pub fn set_biome_cell(&mut self, qx: i32, qy: i32, qz: i32, biome: u16) {
         self.set_legacy_quart_cell(qx, qy, qz, biome);
         let section = Arc::make_mut(&mut self.sections[(qy >> 2) as usize]);
         if section.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes {
-            let [x, y, z] = [qx & 3, qy & 3, qz & 3].map(|q| q * 4);
             for i in 0..64 {
-                let (dx, dy, dz) = (i & 3, i >> 4, i >> 2 & 3);
-                let at = (y + dy) << 8 | (z + dz) << 4 | (x + dx);
-                section.biomes.set(at as usize, u32::from(biome));
+                section
+                    .biomes
+                    .set(quart_block_index(qx, qy, qz, i), u32::from(biome));
             }
             return;
         }
@@ -1757,6 +1789,11 @@ impl Chunk {
             u32::from(biome),
         );
     }
+}
+
+fn quart_block_index(qx: i32, qy: i32, qz: i32, i: usize) -> usize {
+    let [x, y, z] = [qx, qy, qz].map(|q| ((q & 3) * 4) as usize);
+    (y + (i >> 4)) << 8 | (z + (i >> 2 & 3)) << 4 | (x + (i & 3))
 }
 
 /// [`Chunk::biome`] over a detached column snapshot.
