@@ -449,6 +449,9 @@ pub struct Projectile {
     /// `Entity.fallDistance` (`fall_distance` in its save), updated when the
     /// authoritative projectile applies block effects after moving.
     pub fall_distance: f64,
+    /// The distance seen by block contacts and the tick's distance if a
+    /// contact resets it. The game runs these contacts after the flight step.
+    block_contact_fall_distances: Option<(f64, f64)>,
     /// `Entity.DATA_SHARED_FLAGS_ID`'s fire bit, set by the server's base tick.
     pub synced_fire: bool,
     /// `Fireball.DATA_ITEM_STACK`: the item a fireball is drawn as, a fire
@@ -946,6 +949,7 @@ impl Projectile {
             air_supply: 300,
             has_visual_fire: false,
             fall_distance: 0.0,
+            block_contact_fall_distances: None,
             synced_fire: false,
             item,
             arrow: kind_is_arrow.then(|| Box::new(crate::arrows::ArrowState::new())),
@@ -2098,6 +2102,7 @@ impl Projectile {
     ) -> (bool, Hit) {
         self.fire_destroyed = false;
         self.lava_destroyed = false;
+        self.block_contact_fall_distances = None;
         // LlamaSpit and ShulkerBullet call Projectile.tick before moving;
         // ThrowableProjectile and AbstractHurtingProjectile call it afterwards.
         let base_first = matches!(
@@ -2153,6 +2158,8 @@ impl Projectile {
         result
     }
     /// `Entity.updateFallDistanceAndCheckFallDamage`, after the sweep's block effects.
+    /// Flight ticks finish without a mutable level. Save the two values the
+    /// later game-owned contact sweep needs to reproduce this ordering.
     fn update_fall_distance(
         &mut self,
         w: &impl ProjectileWorld,
@@ -2160,31 +2167,42 @@ impl Projectile {
         was_in_water: bool,
         base_first: bool,
     ) {
+        let before = self.fall_distance;
         if self.on_ground {
             self.fall_distance = 0.0;
+            self.block_contact_fall_distances = Some((before, 0.0));
             return;
         }
-        let movement = self.position.subtract(from);
-        if movement.y < 0.0 {
-            self.fall_distance -= movement.y;
+        let descent = (from.y - self.position.y).max(0.0);
+        if descent > 0.0 {
+            self.fall_distance += descent;
         }
-        if self.fall_distance == 0.0 {
-            return;
+        let mut after_reset = descent;
+        if self.fall_distance != 0.0 || descent > 0.0 {
+            let bounds_at_end = self.bounds();
+            // Most projectiles' base tick follows the move. A shulker bullet's base tick
+            // has already refreshed its fluid heights at the start of this movement.
+            let (in_water, in_lava) = if base_first {
+                let bounds_at_start = bounds_at_end.move_by(from.subtract(self.position));
+                (w.in_water(bounds_at_start), w.in_lava(bounds_at_start))
+            } else {
+                (was_in_water, self.touching_lava)
+            };
+            if in_water || w.crossed_water(from, self.position, bounds_at_end) {
+                self.fall_distance *= 0.0;
+                after_reset *= 0.0;
+            } else if in_lava {
+                self.fall_distance *= 0.5;
+                after_reset *= 0.5;
+            }
         }
-        let bounds_at_end = self.bounds();
-        // Most projectiles' base tick follows the move. A shulker bullet's base tick
-        // has already refreshed its fluid heights at the start of this movement.
-        let (in_water, in_lava) = if base_first {
-            let bounds_at_start = bounds_at_end.move_by(from.subtract(self.position));
-            (w.in_water(bounds_at_start), w.in_lava(bounds_at_start))
-        } else {
-            (was_in_water, self.touching_lava)
-        };
-        if in_water || w.crossed_water(from, self.position, bounds_at_end) {
-            self.fall_distance *= 0.0;
-        } else if in_lava {
-            self.fall_distance *= 0.5;
-        }
+        self.block_contact_fall_distances = Some((before, after_reset));
+    }
+
+    /// Fall distances before the contact and after a reset followed by the
+    /// tick's descent, available once for the game's `checkInsideBlocks` walk.
+    pub fn take_block_contact_fall_distances(&mut self) -> Option<(f64, f64)> {
+        self.block_contact_fall_distances.take()
     }
     /// `Projectile.deflect`, which `WindCharge` refuses while its
     /// `noDeflectTicks` last.

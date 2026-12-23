@@ -129,6 +129,7 @@ mod sweep_tests {
         wither: std::sync::Arc<std::sync::Mutex<Option<mod_api::EffectKey>>>,
         speed: std::sync::Arc<std::sync::Mutex<Option<mod_api::EffectKey>>>,
         stuck: bool,
+        reset_fall_distance: bool,
         kill_after: Option<usize>,
         panic_after: Option<usize>,
     }
@@ -173,6 +174,12 @@ mod sweep_tests {
                 mod_api::InsideEffect::Freeze,
                 mod_api::EntityWrite::Push([0.5, 0.0, 0.0]),
             );
+            if self.reset_fall_distance {
+                event.run_after(
+                    mod_api::InsideEffect::Freeze,
+                    mod_api::EntityWrite::ResetFallDistance,
+                );
+            }
             if self.stuck {
                 event.run_after(
                     mod_api::InsideEffect::Freeze,
@@ -954,6 +961,56 @@ mod sweep_tests {
                     "a removed projectile is not walked"
                 );
                 assert!((arrow.velocity.x - before).abs() < 1e-9);
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_projectile_contact_reset_keeps_the_current_descent() {
+        use crate::game::creatures::ProjWorld;
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        use horizon_core::geometry::Vec3;
+
+        let part = InsidePart {
+            reset_fall_distance: true,
+            ..InsidePart::default()
+        };
+        let mods = install_inside_mod("inside-shot-fall", &part);
+        mod_platform::testing::with_mods(mods, || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let _ = horizon_client::block_contact::HOOKS.set(super::BLOCK_CONTACT_HOOKS);
+                let stone = game
+                    .pack
+                    .assets
+                    .registry
+                    .default_state("minecraft:stone")
+                    .unwrap();
+                game.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                );
+                game.world.set(1, 100, 0, stone).unwrap();
+                for (x, expected) in [(1.5, 1.0), (3.5, 5.0)] {
+                    let mut shot =
+                        Projectile::new(ProjectileKind::Snowball, Vec3::new(x, 101.5, 0.5), None);
+                    shot.id = 9;
+                    shot.no_gravity = true;
+                    shot.velocity.y = -1.0 / f64::from(0.99_f32);
+                    shot.fall_distance = 4.0;
+                    shot.tick_through(&ProjWorld {
+                        w: &game.mob_world_base(&[]),
+                        targets: &[],
+                        border: None,
+                    });
+                    horizon_client::block_contact::in_level(Some("minecraft:overworld"), || {
+                        game.sweep_projectile_inside(&mut shot);
+                    });
+                    assert_eq!(shot.fall_distance, expected);
+                }
+                let contacts = part.swept.lock().unwrap();
+                assert_eq!(contacts.len(), 1);
+                assert_eq!(contacts[0].fall_distance, 4.0);
             });
         });
     }
