@@ -1435,7 +1435,12 @@ impl Game<'_> {
         &self,
         target: super::commands::Target,
     ) -> Option<[f64; 2]> {
-        let vehicle = self.passenger_vehicle_target(target)?;
+        // A rider's saved slot can outlive its availability to live entity queries.
+        let vehicle = self.passenger_vehicle_target(target).or_else(|| {
+            let rider = super::native_entities::target_id(target)?;
+            let parent = self.slot_passenger_vehicle(rider)?;
+            self.level_entity(parent as i32)
+        })?;
         let [x, _, z] = self.target_position(vehicle)?;
         Some([x, z])
     }
