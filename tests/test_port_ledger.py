@@ -310,13 +310,32 @@ class PortLedgerFixTests(unittest.TestCase):
             rust.write_text("/// \u00dd\npub fn entry() {}\n", encoding="utf-8")
             (root / untracked).write_text("pub fn first() {}\npub fn second() {}\n", encoding="utf-8")
 
-            env = dict(os.environ, PORT_LEDGER_ROOT=str(root), PYTHONUTF8="0" if os.name == "nt" else "1")
-            script = ('import json; from tools import port_ledger; '
-                      'print(json.dumps([port_ledger.rust_files(), port_ledger.changed_ranges("HEAD")[1]]))')
-            done = subprocess.run([sys.executable, "-c", script], cwd=SCRIPT.parents[1], env=env,
-                                  capture_output=True, encoding="utf-8", errors="replace")
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(json.loads(done.stdout), [[tracked], {tracked: [[1, 1]], untracked: [[1, 2]]}])
+            mapping = root / "map.tsv"
+            mapping.write_text(f"Example.entry\tport\t{tracked}::entry\n", encoding="utf-8")
+            env = dict(os.environ, PORT_LEDGER_ROOT=str(root))
+            script = (
+                'import json; from tools import port_ledger as p; '
+                'files = p.rust_files(); ranges = p.changed_ranges("HEAD")[1]; '
+                'parsed = p.parse_rust(files[0]); '
+                'mapped = p.check_port_map_rust([p.ROOT / "map.tsv"], jobs=1); '
+                'print(json.dumps([files, ranges, parsed["file"], '
+                '[f["name"] for f in parsed["fns"]], mapped["errors"]]))'
+            )
+            # Preserve the C-locale test even when the new path fixture contains Unicode.
+            locales = ([{"PYTHONUTF8": "0"}] if os.name == "nt" else [
+                {"PYTHONUTF8": "1"},
+                {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"},
+            ])
+            for locale in locales:
+                with self.subTest(locale=locale):
+                    done = subprocess.run([sys.executable, "-c", script], cwd=SCRIPT.parents[1],
+                                          env=dict(env, **locale), capture_output=True,
+                                          encoding="utf-8", errors="replace")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(json.loads(done.stdout), [
+                        [tracked], {tracked: [[1, 1]], untracked: [[1, 2]]},
+                        tracked, ["entry"], [],
+                    ])
 
     def test_diff_ledgers_reports_removed_method(self):
         cls, k = "a/b/C", "a/b/C#m"
