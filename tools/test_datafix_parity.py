@@ -280,12 +280,19 @@ def main():
         versions = requested
     elif band:  # worlds in the layout of before 1.16, saved before the target
         versions = [w for w in sorted(present)
-                    if json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band]
+                    if not (world_path(w) / 'dimensions').is_dir()
+                    and json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band]
     else:
         # The shard's part of the list, not of what is there: a shard that made only its own must check exactly those.
         # Worlds put there by hand are checked with the first ones.
         versions = parity_shard.shard(
             [*datafix_worlds.WORLDS, *sorted(present - set(datafix_worlds.WORLDS))])
+    if band:
+        modern = [w for w in versions if (world_path(w) / 'dimensions').is_dir()]
+        if modern:
+            p.error('--band only reads the legacy dimension layout: ' + ', '.join(modern))
+        if not versions:
+            p.error('--band selects no source worlds in the legacy dimension layout')
     if '26.4' in versions:
         coverage = coverage_26_4(world_path('26.4'))
         print('26.4 source heightmap chunk coverage:', ', '.join(f'{name}={count}' for name, count in coverage.items()), flush=True)

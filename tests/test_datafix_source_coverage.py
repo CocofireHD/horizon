@@ -107,6 +107,31 @@ class DatafixSourceCoverage(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'DataVersion 5136'):
                 self.harness.main()
 
+    def test_explicit_band_rejects_modern_terrain_before_upgrades(self):
+        self.source(chunks=[(5136, dict.fromkeys(MAPS, [1]))])
+        with mock.patch.object(sys, 'argv', ['datafix', '26.4', '--band', '5138']), \
+                mock.patch.object(self.harness, 'java_classpath', side_effect=AssertionError('unexpected oracle')), \
+                contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as failure:
+            self.harness.main()
+        self.assertEqual(failure.exception.code, 2)
+        self.assertIn('--band only reads the legacy dimension layout: 26.4', err.getvalue())
+
+    def test_automatic_band_compares_legacy_terrain_only(self):
+        self.source(chunks=[(5136, dict.fromkeys(MAPS, [1]))])
+        legacy = self.world.with_name('1.12.2')
+        region(legacy / 'region/r.0.0.mca', (1343, {}))
+        level = compound('', compound('Data', int_tag('DataVersion', 1343)))
+        (legacy / 'level.dat').write_bytes(gzip.compress(level))
+        (legacy / 'datafix-source.json').write_text(json.dumps({'version': '1.12.2', 'data_version': 1343}))
+        checked = []
+        with mock.patch.object(self.generator, 'WORLDS', ['1.12.2', '26.4']), \
+                mock.patch.object(sys, 'argv', ['datafix', '--band', '5138', '--vanilla-only']), \
+                mock.patch.object(self.harness, 'java_classpath', return_value=''), \
+                mock.patch.object(self.harness, 'run_vanilla', lambda _classpath, world, *_: checked.append(world.name)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.harness.main()
+        self.assertEqual(checked, ['1.12.2'])
+
     def test_foreign_chunk_version_is_rejected(self):
         self.source(chunks=[(5141, dict.fromkeys(MAPS, [1]))])
         with self.assertRaisesRegex(ValueError, 'terrain DataVersion 5136'):

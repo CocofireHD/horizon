@@ -174,7 +174,8 @@ class Server:
         directory.mkdir(parents=True, exist_ok=True)
         self.directory = directory
         (directory / 'eula.txt').write_text('eula=true\n')
-        props = {'server-port': port, 'online-mode': 'false', 'level-name': 'world', 'level-seed': '4242',
+        props = {'server-ip': '127.0.0.1', 'server-port': port, 'online-mode': 'false',
+                 'level-name': 'world', 'level-seed': '4242',
                  'view-distance': '4', 'simulation-distance': '4', 'spawn-protection': '0', 'sync-chunk-writes': 'true',
                  'enable-rcon': 'false', 'enable-query': 'false', 'max-tick-time': '-1',
                  # 26.3 turned the whitelist on by default, which refuses the bot; older servers ignore the key.
