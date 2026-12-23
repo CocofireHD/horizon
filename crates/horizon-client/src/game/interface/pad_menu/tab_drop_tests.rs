@@ -154,3 +154,59 @@ fn tab_bound_to_hotbar_swaps_the_hovered_slot_while_focus_moves() {
         }
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn tab_bound_to_hotbar_follows_the_focused_creative_slot_without_mouse_hover() {
+    let name = "game::pad_menu::tab_drop_tests::tab_bound_to_hotbar_follows_the_focused_creative_slot_without_mouse_hover";
+    if run_fresh_cases(name, "HORIZON_TAB_HOTBAR_FOCUS_CHILD", &["window"]) {
+        return;
+    }
+    with_hovered_inventory_slot(|game, _, _| {
+        game.screen = Screen::Creative;
+        game.creative_screen.selected = game
+            .creative_screen
+            .tabs
+            .iter()
+            .position(|tab| tab.inventory)
+            .unwrap();
+        game.settings.keys.set("key.hotbar.6", "key.keyboard.tab");
+        game.inventory[5] = Some(ItemStack::new("minecraft:cobblestone", 7));
+        game.inventory[10] = Some(ItemStack::new("minecraft:dirt", 2));
+        game.inventory[11] = Some(ItemStack::new("minecraft:stone", 4));
+
+        let batch = game.gui_batch().unwrap();
+        let (x, y) = game.inventory_origin(&batch);
+        let (sx, sy) = game.slot_position(9);
+        let target = game
+            .key_targets()
+            .into_iter()
+            .find(|t| t.kind == Kind::Slot && t.rect[..2] == [x + sx, y + sy])
+            .unwrap();
+        // Start after clicking slot 9 and moving the mouse away from the slots.
+        let outside = (1.0, 1.0);
+        let position = game.pointer_metrics().unwrap().window_position(outside);
+        assert_eq!(game.slot_at(&batch, outside.0, outside.1), None);
+        game.cursor = outside.into();
+        game.pad.menu.real_pointer = Some(position);
+        game.pad.menu.origin = Some(target.rect);
+
+        for _ in 0..2 {
+            assert!(!game.key_focus_key(&TestLoop, KeyCode::Tab));
+            game.mapped_key_event(KeyCode::Tab, true, false).unwrap();
+            game.mapped_key_event(KeyCode::Tab, false, false).unwrap();
+        }
+        assert_eq!(
+            game.inventory[10],
+            Some(ItemStack::new("minecraft:cobblestone", 7))
+        );
+        assert_eq!(
+            game.inventory[11],
+            Some(ItemStack::new("minecraft:dirt", 2))
+        );
+        assert_eq!(
+            game.inventory[5],
+            Some(ItemStack::new("minecraft:stone", 4))
+        );
+    });
+}
