@@ -97,8 +97,8 @@ def tracked_sources():
 
 
 def offenders_in_file(path, names, root=ROOT):
-    source = root / path
-    if source.is_relative_to(root / "launcher"):
+    source = (root / path).resolve()
+    if source.is_relative_to((root / "launcher").resolve()):
         names = [name for name in names if name not in LAUNCHER_MODEL_NAMES]
     return offenders(source.read_text(encoding="utf-8", errors="replace"), names)
 

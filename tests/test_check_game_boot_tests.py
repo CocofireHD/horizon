@@ -132,6 +132,7 @@ class GameBootCheck(unittest.TestCase):
                     patch.object(check, "fixtures", return_value=[*self.NAMES, "with_game_at"]), \
                     contextlib.redirect_stdout(io.StringIO()) as log:
                 self.assertEqual(check.main(["a.rs", "b.rs"]), 1)
+                self.assertEqual(check.main(["launcher/../a.rs"]), 1)
                 self.assertEqual(check.main(["b.rs", "launcher/src/sdk.rs"]), 0)
                 self.assertEqual(check.main(["launcher/src/integration.rs"]), 1)
         self.assertIn("::error::a.rs:2: test `boots` boots the game (with_game)", log.getvalue())
