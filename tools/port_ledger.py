@@ -1010,8 +1010,9 @@ def parse_rust(path):
 
 
 def rust_files():
-    out = subprocess.run(["git", "ls-files", "crates/*.rs", "launcher/*.rs"], cwd=ROOT, capture_output=True, text=True).stdout
-    return [f for f in out.split() if f.endswith(".rs")]
+    out = subprocess.run(["git", "ls-files", "-z", "crates/*.rs", "launcher/*.rs"],
+                         cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape").stdout
+    return [f for f in out.split("\0") if f.endswith(".rs")]
 
 
 # ---- Build --------------------------------------------------------------------------------------------
@@ -2721,21 +2722,23 @@ def changed_ranges(base):
     mb = subprocess.run(["git", "merge-base", base, "HEAD"], cwd=ROOT, capture_output=True, text=True)
     if mb.returncode:
         sys.exit(f"No merge base with {base}: {mb.stderr.strip()}")
-    diff = subprocess.run(["git", "diff", "-U0", mb.stdout.strip(), "--", "crates", "launcher"],
-                          cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace").stdout
+    diff = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "-U0", mb.stdout.strip(), "--", "crates", "launcher"],
+        cwd=ROOT, capture_output=True, encoding="utf-8", errors="replace",
+    ).stdout
     ranges, path = defaultdict(list), None
     for line in diff.split("\n"):
         if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+            path = line[6:].removesuffix("\t") if line.startswith("+++ b/") else None
         elif line.startswith("@@") and path and path.endswith(".rs"):
             m = re.search(r"\+(\d+)(?:,(\d+))?", line)
             start, n = int(m.group(1)), int(m.group(2) or 1)
             ranges[path].append((start, start + max(n, 1) - 1))
     # A brand-new, untracked source file is uncommitted work too: cover the whole file so cmd_check
     # sees every fn in it. Keep the same crates/launcher scope as the diff above.
-    new = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "*.rs"],
-                         cwd=ROOT, capture_output=True, text=True).stdout
-    for path in new.splitlines():
+    new = subprocess.run(["git", "ls-files", "-z", "--others", "--exclude-standard", "*.rs"],
+                         cwd=ROOT, capture_output=True, encoding="utf-8", errors="surrogateescape").stdout
+    for path in new.split("\0"):
         if not path.endswith(".rs") or not (path.startswith("crates/") or path.startswith("launcher/")):
             continue
         try:
