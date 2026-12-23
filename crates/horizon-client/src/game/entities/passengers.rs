@@ -607,10 +607,12 @@ impl Game<'_> {
     pub(in crate::game) fn mob_vehicle_is_lazy(
         &self,
         mob: &Mob,
+        lazy_passengers: &std::collections::HashSet<u32>,
         entity_ticking: &impl Fn(i32, i32) -> bool,
     ) -> bool {
         !self.creatures.ticked.contains(&mob.id)
-            && !entity_ticking(mob.position.x.floor() as i32, mob.position.z.floor() as i32)
+            && (lazy_passengers.contains(&mob.id)
+                || !entity_ticking(mob.position.x.floor() as i32, mob.position.z.floor() as i32))
     }
 
     /// `Entity.positionRider` for every mob passenger: in its boat, then on
@@ -710,10 +712,9 @@ impl Game<'_> {
             };
             // In `ServerLevel.tickPassenger`, a lazy mob vehicle does not seat its riders.
             if let Some(ticking) = &entity_ticking
-                && (lazy.contains(&vehicle)
-                    || index
-                        .get(&vehicle)
-                        .is_some_and(|&j| self.mob_vehicle_is_lazy(&self.mobs[j], ticking)))
+                && index
+                    .get(&vehicle)
+                    .is_some_and(|&j| self.mob_vehicle_is_lazy(&self.mobs[j], &lazy, ticking))
             {
                 continue;
             }
@@ -1271,6 +1272,41 @@ mod lazy_passenger_tests {
                 game.lazy_vehicle_passengers(&none_ticked),
                 std::collections::HashSet::from([202, 203, 233, 243])
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_mounted_mob_that_ticked_seats_its_stand_outside_the_ticking_area() {
+        use horizon_client::entities::ArmorStand;
+
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            ticking_neighborhood(game);
+            let ticking = Vec3::new(8.5, 64.0, 8.5);
+            let lazy_at = Vec3::new(136.5, 64.0, 8.5);
+            game.boats.push(super::super::boats::Boat::new(
+                201,
+                "oak".into(),
+                ticking,
+                0.0,
+            ));
+            game.mobs.push(pig(game, 202, lazy_at, Some(201)));
+            game.armor_stands.push(ArmorStand::new(203, ticking, 0.0));
+            game.link_loaded_passenger(203, 202);
+
+            game.position_riders();
+            game.position_saved_passengers();
+            assert_eq!(game.armor_stands[0].position, ticking);
+
+            // Its rider tick already ran before it passed out of range.
+            game.creatures.ticked.insert(202);
+            let seat = Vec3::new(136.5, 64.0 + f64::from(0.86875_f32), 8.5);
+            game.position_riders();
+            assert_eq!(game.armor_stands[0].position, seat);
+
+            game.armor_stands[0].position = ticking;
+            game.position_saved_passengers();
+            assert_eq!(game.armor_stands[0].position, seat);
         });
     }
 }

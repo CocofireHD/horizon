@@ -394,13 +394,10 @@ impl Game<'_> {
                 // ServerLevel.tickPassenger: only a ticked vehicle's riders
                 // ride-tick, and a retained off-level root never ticks, so
                 // nothing below it is seated again.
-                if self.persist.off_level.contains_key(&parent) || lazy.contains(&parent) {
-                    return false;
-                }
-                // An unmounted mob vehicle is not in the lazy passenger set.
-                if self
-                    .mob_object(parent)
-                    .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &entity_ticking))
+                if self.persist.off_level.contains_key(&parent)
+                    || self
+                        .mob_object(parent)
+                        .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &lazy, &entity_ticking))
                 {
                     return false;
                 }

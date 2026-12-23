@@ -28,6 +28,8 @@ def cases(cmd, setup):
         *observe(),
         {'op': 'tick', 'n': 59, 'allow_chunk_io': True},
         cmd('/execute unless loaded 5344 300 4096', expect_result=1),
+        cmd(f'/execute unless entity {stand}', expect_result=1),
+        cmd(f'/execute unless entity {pig}', expect_result=1),
         *setup('/forceload add 5344 4096'),
         {'op': 'wait_chunks', 'chunks': chunks},
         *observe(),
