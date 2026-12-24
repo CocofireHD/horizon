@@ -79,7 +79,15 @@ class CheckChangedTests(unittest.TestCase):
     def test_only_documentation_with_a_declared_reader_runs_checks(self):
         ctl = package("horizon-ctl", "crates/horizon-ctl")
         ctl["targets"] = [{"kind": ["bin"], "src_path": "/repo/crates/horizon-ctl/src/main.rs"}]
-        metadata = {"workspace_root": "/repo", "packages": [ctl, package("other", "crates/other")]}
+        metadata = {
+            "workspace_root": "/repo",
+            "packages": [
+                ctl,
+                package("horizon-client", "crates/horizon-client"),
+                package("horizon-client-lib", "crates/horizon-client-lib", source="crates/horizon-client/src"),
+                package("other", "crates/other"),
+            ],
+        }
         for path, should_check in (
             ("docs/horizon-ctl-commands.md", True),
             ("docs/setup.md", False),
