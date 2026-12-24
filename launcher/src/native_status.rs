@@ -398,50 +398,56 @@ pub(crate) fn build_still_enabled(home: &Path, version: &str) -> bool {
 }
 
 fn all_compiled_mods_enabled(home: &Path, build: &serde_json::Value) -> bool {
-    use horizon_platform::mod_package::manifest::{Manifest, MANIFEST};
+    use horizon_platform::mod_package::manifest::{Manifest, Rules, MANIFEST};
 
     let Some(mods) = build["mods"].as_array() else {
         return false;
     };
-    let list = java::mods_list(home);
-    let bundles = if draws() {
-        enabled(home)
-    } else {
-        enabled_now(home)
-    };
-    let projects = std::cell::OnceCell::new();
-    !mods.is_empty()
-        && mods.iter().all(|entry| {
-            let Some(id) = entry["id"].as_str() else {
-                return false;
-            };
-            if !java::is_enabled_in(&list, id) {
-                return false;
-            }
-            if bundles
+    if mods.is_empty() {
+        return true;
+    }
+    if build["external_source"].as_bool() == Some(true) {
+        // An explicitly built folder is selected as a unit and has no instance mod toggles.
+        return native_mods::require_consent().is_ok()
+            && mods
                 .iter()
-                .any(|(name, _, digest)| name == id && digest.is_some())
-            {
-                return true;
-            }
-            projects
-                .get_or_init(|| {
-                    fs::read_dir(home.join(native_mods::INSTALLED))
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                        .filter_map(|entry| {
-                            let path = entry.path();
-                            if !path.join("Cargo.toml").is_file() {
-                                return None;
-                            }
-                            let manifest = Manifest::read_file(&path.join(MANIFEST)).ok()?;
-                            manifest.native.map(|_| manifest.id)
-                        })
-                        .collect::<std::collections::HashSet<_>>()
-                })
-                .contains(id)
-        })
+                .all(|entry| entry["id"].as_str().is_some_and(|id| !id.is_empty()));
+    }
+    let list = java::mods_list(home);
+    let (bundles, _) = read_enabled(home, &list);
+    let projects = std::cell::OnceCell::new();
+    mods.iter().all(|entry| {
+        let Some(id) = entry["id"].as_str() else {
+            return false;
+        };
+        if !java::is_enabled_in(&list, id) {
+            return false;
+        }
+        if bundles
+            .iter()
+            .any(|((name, _, digest), _)| name == id && digest.is_some())
+        {
+            return true;
+        }
+        projects
+            .get_or_init(|| {
+                fs::read_dir(home.join(native_mods::INSTALLED))
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let path = entry.path();
+                        if !path.join("Cargo.toml").is_file() {
+                            return None;
+                        }
+                        let manifest =
+                            Manifest::read_file_with(&path.join(MANIFEST), Rules::Built).ok()?;
+                        manifest.native.map(|_| manifest.id)
+                    })
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .contains(id)
+    })
 }
 
 /// The native mods turned on in game folder `home` as `(id, display_name)` pairs.
@@ -1746,7 +1752,8 @@ capabilities = ['registries']
         fs::write(
             &manifest,
             format!(
-                "id = 'tick'\nname = 'Tick'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n"
+                "id = 'tick'\nname = 'Tick'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n\
+                [[native.mixin]]\nid='autosave'\ntarget='game::Game::next_autosave'\nkind='OVERWRITE'\nhelper='src/autosave.rs'\n"
             ),
         )
         .unwrap();
@@ -1784,6 +1791,19 @@ capabilities = ['registries']
         assert!(!all_compiled_mods_enabled(home.path(), &both));
         fs::remove_file(manifest).unwrap();
         assert!(!all_compiled_mods_enabled(home.path(), &build));
+    }
+
+    #[test]
+    fn a_build_that_left_out_every_mod_can_play() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(all_compiled_mods_enabled(
+            home.path(),
+            &serde_json::json!({"mods": []}),
+        ));
+        assert!(!all_compiled_mods_enabled(
+            home.path(),
+            &serde_json::json!({}),
+        ));
     }
 
     #[test]
