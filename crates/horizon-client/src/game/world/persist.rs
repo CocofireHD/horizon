@@ -1438,10 +1438,10 @@ impl Game<'_> {
         &self,
         target: super::commands::Target,
     ) -> Option<[f64; 2]> {
-        // A rider's saved slot can outlive its availability to live entity queries.
+        // Live queries skip a killed rider that is still on its mount, but the mount saves it.
         let vehicle = self.passenger_vehicle_target(target).or_else(|| {
             let rider = super::native_entities::target_id(target)?;
-            let parent = self.slot_passenger_vehicle(rider)?;
+            let parent = self.passenger_object_vehicle(rider)?;
             self.level_entity(parent as i32)
         })?;
         let [x, _, z] = self.target_position(vehicle)?;

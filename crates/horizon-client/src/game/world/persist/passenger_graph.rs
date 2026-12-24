@@ -94,9 +94,6 @@ impl Game<'_> {
     /// `link_loaded_passenger` made, so a slot-linked boat, cart or primed
     /// TNT rides that vehicle even before residency publishes it.
     pub(in crate::game) fn slot_passenger_vehicle(&self, id: u32) -> Option<u32> {
-        if let Some(index) = self.save_index() {
-            return index.slot_vehicles(id).first().copied();
-        }
         self.persist
             .passenger_slots
             .iter()
