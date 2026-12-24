@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 import shutil
 import subprocess
 import unittest
@@ -80,7 +81,8 @@ class SelectionTests(unittest.TestCase):
 class CheckChangedTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("cargo"), "needs cargo metadata")
     def test_check_changed_finds_untracked_files_from_a_sibling_crate(self):
-        with TemporaryDirectory() as directory:
+        env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+        with TemporaryDirectory() as directory, mock.patch.dict(os.environ, env, clear=True):
             root = Path(directory)
             (root / "Cargo.toml").write_text(
                 '[workspace]\nresolver = "2"\nmembers = ["crates/changed", "crates/sibling"]\n',
