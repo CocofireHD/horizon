@@ -25,7 +25,9 @@ names is then sorted by hand (`git show <commit>`, `git grep` at the merge) into
 lost, and the lost ones are re-applied. The sync PR body carries that "lost" table (handbook, section 7).
 """
 import argparse
+import html
 import locale
+import re
 import subprocess
 import sys
 
@@ -135,11 +137,23 @@ def rows(merge: str) -> tuple[list[tuple[str, str, str, str, int, int, list[str]
     return found, {"B": b, "O": o, "T": t}
 
 
+def report_path(path: str) -> str:
+    """Keep pathname fields on one line and distinguish controls from literal escape sequences."""
+    return path.replace("\\", r"\\").replace("\t", r"\t").replace("\n", r"\n").replace("\r", r"\r")
+
+
+def markdown_path(path: str) -> str:
+    escaped = html.escape(report_path(path), quote=False)
+    return re.sub(r"([\\|`*_\[\]~])", r"\\\1", escaped)
+
+
 def markdown(found, ends) -> str:
     by_commit: dict[str, list[str]] = {}
     for kind, path, fork_path, _, lost, added, commits in found:
+        where = markdown_path(path)
+        if fork_path not in (path, "-"):
+            where += f" → {markdown_path(fork_path)}"
         for commit in commits:
-            where = path if fork_path in (path, "-") else f"{path} → {fork_path}"
             by_commit.setdefault(commit, []).append(f"{kind} {lost}/{added} {where}")
     out = [f"Upstream {ends['B'][:10]}..{ends['T'][:10]} into fork {ends['O'][:10]}: {len(found)} files, "
            f"{len(by_commit)} upstream commits to sort.", "",
@@ -163,7 +177,7 @@ def main(argv: list[str] | None = None) -> None:
         print(markdown(found, ends), end="")
     else:
         for kind, path, fork_path, changed, lost, added, commits in found:
-            print("\t".join([kind, path, fork_path, changed, f"{lost}/{added}", " ".join(commits)]))
+            print("\t".join([kind, report_path(path), report_path(fork_path), changed, f"{lost}/{added}", " ".join(commits)]))
     print(f"# {len(found)} files; B={ends['B'][:10]} O={ends['O'][:10]} T={ends['T'][:10]}", file=sys.stderr)
 
 

@@ -95,6 +95,42 @@ class DroppedUpstreamTests(unittest.TestCase):
         self.assertIn("Upstream fix", rows[0])
         self.assertIn("dropped 1/1 kept.rs", rows[0])
 
+    def test_cli_escapes_git_paths_in_tsv_and_markdown(self):
+        # Git objects can hold these names even on Windows, where they cannot be checked out.
+        def object_id(*args, data=b""):
+            return subprocess.check_output(["git", *args], input=data).strip().decode("ascii")
+
+        def tree(files):
+            entries = "".join(f"100644 blob {blob}\t{path}\0" for path, blob in files.items())
+            return object_id("mktree", "-z", data=entries.encode("utf-8"))
+
+        direct = "café\tpart\nline\r.rs"
+        renamed = "source-東京\t.rs"
+        destination = "après\\t\r|<br>.rs"
+        original = object_id("hash-object", "-w", "--stdin", data=b"fn original() {}\n")
+        updated = object_id("hash-object", "-w", "--stdin", data=b"fn original() {}\nfn upstream() {}\n")
+        base = object_id("commit-tree", tree({direct: original, renamed: original}), "-m", "Unusual paths base")
+        fork_tree = tree({direct: original, destination: original})
+        fork = object_id("commit-tree", fork_tree, "-p", base, "-m", "Unusual paths fork")
+        upstream = object_id("commit-tree", tree({direct: updated}), "-p", base, "-m", "Unusual paths upstream")
+        merge = object_id("commit-tree", fork_tree, "-p", fork, "-p", upstream, "-m", "Unusual paths sync")
+        commit = self.git("rev-parse", "--short", upstream).strip()
+
+        def report(*flags):
+            return subprocess.check_output([sys.executable, str(TOOL), merge, *flags]).decode("utf-8").splitlines()
+
+        with self.subTest(format="tsv"):
+            self.assertEqual([tuple(row.split("\t")) for row in report()], [
+                ("dropped", r"café\tpart\nline\r.rs", r"café\tpart\nline\r.rs", "fork-unchanged", "1/1", commit),
+                ("deleted-up", r"source-東京\t.rs", r"après\\t\r|<br>.rs", "fork-unchanged", "0/0", commit),
+            ])
+        with self.subTest(format="markdown"):
+            self.assertEqual([row for row in report("--markdown") if row.startswith(f"| `{commit}`")], [
+                f"| `{commit}` Unusual paths upstream | "
+                r"dropped 1/1 café\\tpart\\nline\\r.rs<br>deleted-up 0/0 source-東京\\t.rs "
+                r"→ après\\\\t\\r\|&lt;br&gt;.rs | |",
+            ])
+
     def test_cli_reports_unicode_paths_in_direct_rename_and_fallback_lookups(self):
         self.git("config", "core.quotePath", "true")
         self.git("checkout", "-q", "-b", "unicode-fork")
