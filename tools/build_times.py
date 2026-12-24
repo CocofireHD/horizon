@@ -747,7 +747,8 @@ def seconds(value):
 def table(header, rows):
     out = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
     for row in rows:
-        cells = [str(cell).replace("|", r"\|") for cell in row]
+        # A pipe already preceded by a backslash is escaped in a GFM table cell.
+        cells = [re.sub(r"(?<!\\)\|", r"\\|", str(cell)) for cell in row]
         out.append("| " + " | ".join(cells) + " |")
     return out
 
