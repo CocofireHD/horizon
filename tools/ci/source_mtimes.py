@@ -72,15 +72,20 @@ def checkout_attributes(root, paths):
     """Read the effective conversion attributes in one Git call without reading the files themselves."""
     if not paths:
         return {}
+    conversion_attributes = (b"text", b"eol", b"crlf", b"working-tree-encoding", b"ident", b"filter")
+    # --all omits unspecified attributes, so a literal value "unspecified" remains distinguishable.
     fields = subprocess.check_output(
-        ["git", "check-attr", "-z", "--stdin", "text", "eol", "crlf", "working-tree-encoding", "ident", "filter"],
+        ["git", "check-attr", "--all", "-z", "--stdin"],
         cwd=root, input=b"\0".join(paths) + b"\0",
     ).split(b"\0")[:-1]
     attrs = {}
     for path, attribute, value in zip(fields[::3], fields[1::3], fields[2::3]):
-        if value != b"unspecified":
-            attrs.setdefault(path, []).append((attribute.decode("ascii"), value.decode("utf-8", "surrogateescape")))
-    return attrs
+        if attribute in conversion_attributes:
+            attrs.setdefault(path, {})[attribute] = value.decode("utf-8", "surrogateescape")
+    return {
+        path: [(attribute.decode("ascii"), values[attribute]) for attribute in conversion_attributes if attribute in values]
+        for path, values in attrs.items()
+    }
 
 
 def restore_and_snapshot(root, snapshot, worktree=False):

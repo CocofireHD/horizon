@@ -3,12 +3,15 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from tools.ci.source_mtimes import restore_and_snapshot
+from tests.environment import patched_environment
 from tests.test_ci_concurrency import ROOT, yaml
 import re
 
@@ -22,17 +25,23 @@ class SourceMtimesTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
         self.snapshot = self.root / "target/ci-source-mtimes.json"
+        self.enterContext(patched_environment(GIT_ATTR_NOSYSTEM="1"))
         self.git("init", "--quiet")
-        (self.root / ".gitignore").write_text("target/\n")
+        global_attributes = self.root / ".git/fixture-attributes"
+        global_attributes.touch()
+        self.git("config", "core.attributesFile", str(global_attributes))
+        self.git("config", "core.autocrlf", "false")
+        self.git("config", "core.eol", "lf")
+        (self.root / ".gitignore").write_bytes(b"target/\n")
         (self.root / "src").mkdir()
-        (self.root / "src/value.txt").write_text("original\n")
+        (self.root / "src/value.txt").write_bytes(b"original\n")
         self.commit()
 
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.root), *args])
 
-    def commit(self):
-        self.git("add", "-A")
+    def commit(self, *paths):
+        self.git("add", "-A", "--", *paths)
         self.git("-c", "user.name=CI test", "-c", "user.email=ci@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture")
 
@@ -110,7 +119,7 @@ class SourceMtimesTests(unittest.TestCase):
         old_source = source.stat().st_mtime_ns
         old_unaffected = unaffected.stat().st_mtime_ns
 
-        attributes.write_bytes(b"src/value.txt text eol=crlf\n")
+        attributes.write_bytes(b"src/value.txt text eol=crlf\nunchanged.txt fixture-marker=changed\n")
         self.commit()
         source.unlink()
         self.git("checkout-index", "--force", "--", "src/value.txt")
@@ -119,6 +128,37 @@ class SourceMtimesTests(unittest.TestCase):
         restore_and_snapshot(self.root, self.snapshot)
         self.assertGreater(source.stat().st_mtime_ns, old_source)
         self.assertEqual(unaffected.stat().st_mtime_ns, old_unaffected)
+
+    def test_literal_unspecified_filter_invalidates_mtime(self):
+        source = self.root / "src/value.txt"
+        attributes = self.root / ".gitattributes"
+        for stage, conversion in (("clean", "lower"), ("smudge", "upper")):
+            command = shlex.join([
+                Path(sys.executable).as_posix(), "-c",
+                f"import sys; sys.stdout.buffer.write(sys.stdin.buffer.read().{conversion}())",
+            ])
+            self.git("config", f"filter.unspecified.{stage}", command)
+        restore_and_snapshot(self.root, self.snapshot)
+        original = source.stat().st_mtime_ns
+        blob = self.git("rev-parse", "HEAD:src/value.txt")
+        self.assertEqual(source.read_bytes(), b"original\n")
+
+        for rules, content in (
+            (b"src/*.txt filter=unspecified\n", b"ORIGINAL\n"),
+            (b"src/*.txt filter=unspecified\nsrc/value.txt !filter\n", b"original\n"),
+        ):
+            with self.subTest(rules=rules):
+                attributes.write_bytes(rules)
+                self.commit(".gitattributes")
+                self.assertEqual(self.git("rev-parse", "HEAD:src/value.txt"), blob)
+                source.unlink()
+                self.git("checkout-index", "--force", "--", "src/value.txt")
+                self.assertEqual(source.read_bytes(), content)
+                os.utime(source, ns=(1, 1))
+                restore_and_snapshot(self.root, self.snapshot)
+                changed = source.stat().st_mtime_ns
+                self.assertGreater(changed, original)
+                original = changed
 
     def test_a_legacy_snapshot_without_checkout_context_is_not_reused(self):
         source = self.root / "src/value.txt"
@@ -152,7 +192,7 @@ class SourceMtimesTests(unittest.TestCase):
         built = json.loads(self.snapshot.read_text())
         source.write_text("committed since\n")
         self.commit()
-        source.write_text("original\n")  # uncommitted, but what the disk built
+        source.write_bytes(b"original\n")  # uncommitted, but what the disk built
         # Edited under a flag that has Git's own index overlook it.
         self.git("update-index", "--assume-unchanged", "src/other.txt")
         other.write_text("uncommitted edit\n")
