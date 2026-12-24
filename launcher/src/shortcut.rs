@@ -330,7 +330,7 @@ pub type Trash<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
 
 /// Makes the shortcut for `system` in `desktop` (and, for Linux, the menu entry under
 /// `menu`, an `applications` folder). The instance's shortcut of the same name is rewritten;
-/// one under an older name goes to `trash`. Returns what it wrote.
+/// one under an older name goes to `trash` once the replacement is written. Returns what it wrote.
 pub fn make_in(
     system: System,
     desktop: &Path,
@@ -342,17 +342,14 @@ pub fn make_in(
 ) -> Result<Vec<PathBuf>, String> {
     let path = desktop.join(file_name(name, system));
     let item = menu.map(|m| m.join(format!("horizon-instance-{}.desktop", slug(id))));
-    for old in find_in(desktop, menu, id) {
-        if old != path && Some(&old) != item.as_ref() {
-            trash(&old)?;
-        }
-    }
     if path.exists() && !plays(&path, id) {
         return Err(format!(
             "{} is already on the desktop, and isn't this instance's shortcut.",
             path.file_name().unwrap().to_string_lossy()
         ));
     }
+    let mut previous = find_in(desktop, menu, id);
+    previous.retain(|old| old != &path && Some(old) != item.as_ref());
     let mut made = vec![path.clone()];
     match system {
         System::Linux => {
@@ -377,6 +374,17 @@ pub fn make_in(
             write_windows_link(&path, exe, &args, &comment)?;
             #[cfg(not(windows))]
             write(&path, &lnk(&exe.to_string_lossy(), &args, &comment), false)?;
+        }
+    }
+
+    // A case-only rename can still name the same shortcut on a case-insensitive filesystem.
+    let replacement = path.canonicalize().ok();
+    for old in previous {
+        if !replacement
+            .as_ref()
+            .is_some_and(|path| old.canonicalize().is_ok_and(|old| &old == path))
+        {
+            trash(&old)?;
         }
     }
     Ok(made)
