@@ -392,6 +392,39 @@ pub fn enabled(home: &Path) -> Vec<Mod> {
         .collect()
 }
 
+/// A mod compiled from a local project still counts when the project is present and switched on.
+pub(crate) fn enabled_source_in_build(home: &Path, version: &str) -> bool {
+    record(version).is_some_and(|build| enabled_source_project(home, &build))
+}
+
+fn enabled_source_project(home: &Path, build: &serde_json::Value) -> bool {
+    use horizon_platform::mod_package::manifest::{Manifest, MANIFEST};
+
+    let list = java::mods_list(home);
+    let enabled_ids: Vec<_> = build["mods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["id"].as_str())
+        .filter(|id| java::is_enabled_in(&list, id))
+        .collect();
+    if enabled_ids.is_empty() {
+        return false;
+    }
+
+    fs::read_dir(home.join(native_mods::INSTALLED))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            path.join("Cargo.toml").is_file()
+                && Manifest::read_file(&path.join(MANIFEST)).is_ok_and(|manifest| {
+                    manifest.native.is_some() && enabled_ids.contains(&manifest.id.as_str())
+                })
+        })
+}
+
 /// The native mods turned on in game folder `home` as `(id, display_name)` pairs.
 /// Uses each readable manifest's `name` when non-empty, falling back to its `id`.
 pub fn enabled_names(home: &Path) -> Vec<(String, String)> {
@@ -1679,6 +1712,41 @@ capabilities = ['registries']
         // No native build, or a record naming itself: the version stands.
         assert_eq!(unmodded_base("v1", None, &installed), "v1");
         assert_eq!(unmodded_base("v1", Some("v1"), &installed), "v1");
+    }
+
+    #[test]
+    fn a_built_native_source_project_counts_while_present_and_enabled() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home
+            .path()
+            .join(native_mods::INSTALLED)
+            .join("local-project");
+        fs::create_dir_all(&project).unwrap();
+        let pin = "a".repeat(40);
+        let manifest = project.join(horizon_platform::mod_package::manifest::MANIFEST);
+        fs::write(
+            &manifest,
+            format!(
+                "id = 'tick'\nname = 'Tick'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = 'tick'\nversion = '1.0.0'\n",
+        )
+        .unwrap();
+        let build = serde_json::json!({"mods": [{"id": "tick", "version": "1.0"}]});
+        let other_build = serde_json::json!({"mods": [{"id": "other", "version": "1.0"}]});
+        let list = home.path().join("horizon-mods.txt");
+        fs::write(&list, "mod.tick:true\n").unwrap();
+        assert!(enabled_source_project(home.path(), &build));
+        assert!(!enabled_source_project(home.path(), &other_build));
+        fs::write(&list, "mod.tick:false\n").unwrap();
+        assert!(!enabled_source_project(home.path(), &build));
+        fs::write(&list, "mod.tick:true\n").unwrap();
+        fs::remove_file(manifest).unwrap();
+        assert!(!enabled_source_project(home.path(), &build));
     }
 
     #[test]
