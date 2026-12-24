@@ -2,16 +2,15 @@
 """Run tests/ as `python -m unittest discover -s tests` does, with several processes.
 
 Top-level test modules run separately. Each importable package runs as one discovery so its initializer's tests
-and its `load_tests` hook are honored. Where a package
-has such a hook, its test modules also run one by one, so the hook cannot leave one out. A failing module or package's whole output is printed, and any failure
-makes the runner exit with status 1.
+and its `load_tests` hook are honored. If discovery sees a package hook, its test modules also run separately so
+it cannot leave a module out. A failing workload's whole output is printed, and any failure exits with status 1.
 
 Linux and macOS fork from this process with the common standard-library imports already loaded.
 Windows uses fresh `python -c` interpreters.
 """
 import argparse
 import atexit
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import os
 from pathlib import Path
 import re
@@ -30,7 +29,16 @@ NO_TESTS = 5
 
 
 # discover's import setup: tests/ first on sys.path, so modules import by their dotted names under it.
-LOAD = "import sys, unittest; sys.path.insert(0, 'tests'); unittest.main(module=None)"
+LOAD = """
+import sys, unittest
+loader = unittest.defaultTestLoader
+if sys.argv[1] == "discover":
+    from tools.ci.unittest_parallel import package_loader
+    loader = package_loader()
+sys.path.insert(0, "tests")
+unittest.main(module=None, testLoader=loader)
+"""
+PACKAGE_HOOK = "\n@@unittest_parallel:package-hook@@\n"
 
 # Load only the standard library before forking so test workloads do not share imported test state.
 PRELOAD = (
@@ -53,21 +61,37 @@ def modules(folder, package):
             yield from modules(path, f"{package}{path.name}.")
 
 
-def has_hook(folder):
-    """Whether this package, or one under it, names `load_tests` in its initializer."""
-    return "load_tests" in (folder / "__init__.py").read_text(encoding="utf-8") or any(
-        has_hook(path) for path in folder.iterdir() if (path / "__init__.py").is_file())
+def package_loader():
+    """Report package hooks from the isolated discovery worker."""
+    import unittest
+
+    class PackageLoader(unittest.TestLoader):
+        hook_seen = False
+
+        def loadTestsFromModule(self, module, *args, **kwargs):
+            if not self.hook_seen and hasattr(module, "__path__") and getattr(module, "load_tests", None) is not None:
+                self.hook_seen = True
+                print(PACKAGE_HOOK, end="", flush=True)
+            return super().loadTestsFromModule(module, *args, **kwargs)
+
+    return PackageLoader()
 
 
 def workloads(folder):
-    """Top-level test modules and importable packages, plus the modules a package's `load_tests` could skip."""
+    """Top-level test modules and importable packages, without importing test code."""
     for path in sorted(folder.iterdir()):
         if path.is_file() and path.name.startswith("test") and path.suffix == ".py":
             yield path.stem, path
         elif path.is_dir() and (path / "__init__.py").is_file():
             yield path.name, path
-            if has_hook(path):
-                yield from modules(path, f"{path.name}.")
+
+
+def extra_workloads(workload, output):
+    """Keep package hook markers internal and schedule the modules the hook could omit."""
+    name, path = workload
+    if path.is_dir() and PACKAGE_HOOK in output:
+        return list(modules(path, f"{name}.")), output.replace(PACKAGE_HOOK, "\n")
+    return [], output
 
 
 def test_arguments(workload):
@@ -112,10 +136,17 @@ def run_all(found, jobs):
     start = time.monotonic()
     failed, tests, times = [], 0, []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for future in as_completed([pool.submit(run, workload) for workload in found]):
-            name, status, output, ran, seconds = future.result()
-            tests += ran
-            report(name, status, output, ran, seconds, failed, times)
+        running = {pool.submit(run, workload): workload for workload in found}
+        while running:
+            done, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in done:
+                workload = running.pop(future)
+                name, status, output, ran, seconds = future.result()
+                extra, output = extra_workloads(workload, output)
+                found.extend(extra)
+                running.update((pool.submit(run, work), work) for work in extra)
+                tests += ran
+                report(name, status, output, ran, seconds, failed, times)
     return summarize(found, jobs, start, tests, times, failed)
 
 
@@ -181,15 +212,19 @@ def fork_all(found, jobs):
     try:
         while pending or running:
             while pending and len(running) < jobs:
-                handle = spawn(pending.pop(0))
-                running[handle[0]] = handle
+                workload = pending.pop(0)
+                handle = spawn(workload)
+                running[handle[0]] = handle, workload
             pid, status = os.wait()
-            handle = running.pop(pid)
+            handle, workload = running.pop(pid)
             name, code, output, ran, seconds = finish(handle, status)
+            extra, output = extra_workloads(workload, output)
+            found.extend(extra)
+            pending.extend(extra)
             tests += ran
             report(name, code, output, ran, seconds, failed, times)
     except BaseException:
-        for pid, _name, _start, output in running.values():
+        for (pid, _name, _start, output), _workload in running.values():
             output.close()
             try:
                 os.kill(pid, signal.SIGKILL)
