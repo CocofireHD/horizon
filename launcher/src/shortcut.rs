@@ -404,7 +404,8 @@ pub fn make_in(
     let path = desktop.join(file_name(name, system));
     let item = menu.map(|m| m.join(format!("horizon-instance-{}.desktop", slug(id))));
     check_shortcut_destination(&path, id)?;
-    let previous = find_in(desktop, menu, id);
+    let mut previous = find_in(desktop, menu, id);
+    previous.retain(|old| Some(old) != item.as_ref());
     let mut made = vec![path.clone()];
     match system {
         System::Linux => {
@@ -429,7 +430,7 @@ pub fn make_in(
     }
 
     for old in previous {
-        if old == path || Some(&old) == item.as_ref() {
+        if old == path {
             continue;
         }
         // An older spelling may still address the replacement on a case-insensitive desktop.
