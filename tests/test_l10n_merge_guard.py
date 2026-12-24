@@ -188,6 +188,15 @@ class GuardTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("only approved strings", result.stdout)
 
+    def test_a_committed_catalog_git_cannot_read_stops_the_check(self):
+        self.write(f"{LANG}/xx.json", '{"a": "Manzana", "b": "Nobody proofread this"}\n')
+        self.commit("unproofread")
+        blob = self.git("rev-parse", f"HEAD:{LANG}/xx.json").strip()
+        (self.root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        code, out, err = self.guard()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("git cannot read HEAD:", err)
+
     def test_a_patch_is_judged_before_anything_applies_it(self):
         self.assertEqual(run("--patch", self.patch(f"{LANG}/xx.json"), "--paths-only")[0], 0)
         code, out, _ = run("--patch", self.patch(".github/workflows/l10n-paths.yml"), "--paths-only")

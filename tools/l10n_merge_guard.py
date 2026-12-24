@@ -138,11 +138,19 @@ def entries(text: str, path: str) -> dict[str, str]:
 
 
 def at_revision(revision: str, path: str) -> dict[str, str]:
-    """The file's text in `revision`, or nothing when that revision does not have it."""
-    result = subprocess.run(["git", "show", f"{revision}:{path}"], cwd=ROOT, capture_output=True, encoding="utf-8")
-    if result.returncode != 0:
+    """The file's text in `revision`, or nothing when that revision does not have it.
+
+    Any other failure to read it stops the check: an empty catalog would have nothing to proofread.
+    """
+    def read(*command: str) -> str:
+        result = subprocess.run(["git", *command], cwd=ROOT, capture_output=True, encoding="utf-8")
+        if result.returncode != 0:
+            raise RuntimeError(f"git cannot read {revision}:{path}: {result.stderr.strip()}")
+        return result.stdout
+
+    if not read("ls-tree", "--name-only", revision, "--", path):
         return {}
-    return entries(result.stdout, f"{revision}:{path}")
+    return entries(read("show", f"{revision}:{path}"), f"{revision}:{path}")
 
 
 def rewrote(base: str, head: str, path: str) -> list[str]:
