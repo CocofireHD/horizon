@@ -151,26 +151,38 @@ class PaperParityTests(unittest.TestCase):
                 region.write_bytes(b'\x00\x00\x02\x01' + bytes(8188) + record)
             (out / 'paper.jsonl').write_text('\n'.join(map(json.dumps, sides['paper'])), encoding='utf-8')
 
+            def report(rows):
+                (out / 'horizon.jsonl').write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
+                return subprocess.run([sys.executable, parity.__file__, 'report', out], cwd=out,
+                                      capture_output=True, encoding='utf-8', timeout=20)
+
             events = [row for row in sides['horizon'] if row['name'] == 'moisture_change']
             markers = [row for row in sides['horizon'] if row['name'] != 'moisture_change']
-            for tick, index, status in (
-                (139, 1, 1),  # Before the start tick and its marker.
-                (140, 1, 1),  # Start tick, but still before the marker.
-                (140, 2, 0),  # Start tick, after the marker.
-                (539, 2, 0),  # Last tick before the end.
-                (540, 2, 1),  # End tick, even if an event precedes the marker.
-                (541, 3, 1),  # After the end marker.
+            for tick in (140, 539):
+                with self.subTest(tick=tick):
+                    result = report(markers[:2] + [dict(row, tick=tick) for row in events] + markers[2:])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('moisture_change: match', result.stdout)
+
+            for tick, index in (
+                (139, 1),   # Before the start tick and its marker.
+                (140, 1),   # Start tick, but still before the marker.
+                (540, -2),  # End tick, even if an event precedes the marker.
+                (541, -1),  # After the end marker.
             ):
                 with self.subTest(tick=tick, index=index):
-                    rows = markers[:index] + [dict(row, tick=tick) for row in events] + markers[index:]
-                    (out / 'horizon.jsonl').write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
-                    result = subprocess.run([sys.executable, parity.__file__, 'report', out], cwd=out,
-                                            capture_output=True, encoding='utf-8', timeout=20)
-                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                    if status:
-                        self.assertIn('moisture_change: mismatch: horizon:', result.stdout)
-                    else:
-                        self.assertIn('moisture_change: match', result.stdout)
+                    rows = sides['horizon'].copy()
+                    rows.insert(index, dict(events[0], tick=tick))
+                    result = report(rows)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn('moisture_change: mismatch: horizon:', result.stdout)
+                    self.assertIn(f'{events[0]["fields"]["pos"]} at tick {tick} outside the random-tick window',
+                                  result.stdout)
+
+            rows = sides['horizon'].copy()
+            rows.insert(1, dict(events[0], tick=139, fields=dict(events[0]['fields'], pos=[0, -60, 0])))
+            result = report(rows)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_saved_palette_final_states_and_missing_hotbar_row(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -127,14 +127,14 @@ def final_blocks(out, side, positions):
 
 
 def random_tick_window(rows, side, duration):
-    """Rows between the random-tick markers, and the ticks for which random ticks were enabled."""
+    """Row indices between the markers and ticks for which random ticks were enabled."""
     starts = [(i, row['tick']) for i, row in enumerate(rows) if row['name'] == '_window_start']
     ends = [(i, row['tick']) for i, row in enumerate(rows) if row['name'] == '_window_end']
     if len(starts) == len(ends) == 1:
         (start, first), (end, last) = starts[0], ends[0]
         if start < end and type(first) is int and type(last) is int and last - first == duration:
             # Marker order matters even at the start tick. At the end tick random ticks are off again.
-            return rows[start + 1:end], range(first, last)
+            return range(start + 1, end), range(first, last)
     raise ValueError(f'{side}: random-tick window: expected one ordered start/end {duration} ticks apart, '
                      f'got {starts}, {ends}')
 
@@ -144,21 +144,23 @@ def compare_contract(out, manifest, hook, events):
     sides = [observations(out / f'{side}.jsonl') for side in ('paper', 'horizon')]
     values = []
     for side, rows, names in zip(('paper', 'horizon'), sides, (events, [hook])):
-        window = None
+        window_rows = window_ticks = None
         if hook == 'moisture_change':
-            rows, window = random_tick_window(rows, side, scenario['window_ticks'])
-        selected = [r for r in rows if r['name'] in names]
-        if window is not None:
-            selected = [r for r in selected if r['fields']['pos'] in scenario['positions']]
+            window_rows, window_ticks = random_tick_window(rows, side, scenario['window_ticks'])
+        selected = [(index, r) for index, r in enumerate(rows) if r['name'] in names]
+        if window_rows is not None:
+            selected = [(index, r) for index, r in selected if r['fields']['pos'] in scenario['positions']]
         observed = []
-        for i, r in enumerate(selected):
+        for i, (index, r) in enumerate(selected):
             tick = r['tick']
             if type(tick) is not int or type(r['cancelled']) is not bool:
                 raise ValueError(f'{side}: {hook} row {i + 1}: expected integer tick and boolean cancellation, got {r}')
-            if window is None or tick in window:
-                observed.append((NORMALIZE[hook](side, r['fields']), r['cancelled'], tick))
+            if window_rows is not None and (index not in window_rows or tick not in window_ticks):
+                raise ValueError(f'{side}: {hook} row {i + 1}: {r["fields"]["pos"]} at tick {tick} outside the random-tick window '
+                                 f'({window_ticks.start} <= tick < {window_ticks.stop}, between the markers)')
+            observed.append((NORMALIZE[hook](side, r['fields']), r['cancelled'], tick))
         if not observed:
-            scope = ' in the random-tick window' if window is not None else ''
+            scope = ' in the random-tick window' if window_rows is not None else ''
             raise ValueError(f'{side}: {hook} row 1: expected an event{scope}, got <missing>')
         values.append(observed)
     if hook == 'player_switch_hotbar_slot_pre':
