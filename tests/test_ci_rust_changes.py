@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from tests.symlinks import symlink_or_skip
+from tools import release_train
 from tools.ci.rust_changes import (
     EMBEDDED, UNKNOWN_CHANGE, changed_entries, changed_paths, declared_internals, mentions_replaceable, needs_android,
     needs_extension_pair, needs_launcher, needs_mod_api, needs_rust, needs_rust_alone, needs_server_build, needs_tooling,
@@ -46,6 +47,17 @@ class RustChangesTests(unittest.TestCase):
                      ".github/workflows/ci.yml"]:
             with self.subTest(path=path):
                 self.assertTrue(needs_launcher(["README.md", path]))
+
+    def test_launcher_verification_includes_test_and_build_inputs(self):
+        for path in [
+            "launcher/tests/modpack_headline.rs",
+            "launcher/tests/fixtures/loaders/forge-promotions_slim.json",
+            ".cargo/config.toml",
+            "third_party/libmimalloc-sys/build.rs",
+        ]:
+            with self.subTest(path=path):
+                self.assertFalse(release_train.player_facing(path, "launcher"))
+                self.assertTrue(selections([("M", path)])["launcher_required"])
 
     def test_the_rust_parts_setup_script_runs_every_part_that_calls_it(self):
         # verify's launcher, lint, server build and Rust tests set up with it; a change to it alone runs them all.

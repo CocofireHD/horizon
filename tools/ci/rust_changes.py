@@ -20,6 +20,10 @@ ROOT_RUST = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", 
 # The check itself: a change to it runs it. install_rust.sh sets the job up (needs_rust already counts it: tools/ shell).
 LAUNCHER_CHECK = {".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/release_train.py",
                   "tools/ci/install_rust.sh"}
+# Cargo reads the parent configuration and the launcher's local mimalloc patch.
+LAUNCHER_CHECK_PREFIXES = (*release_train.LAUNCHER_PATHS, ".cargo/", "third_party/libmimalloc-sys/")
+# Verification builds integration tests and reads their fixtures.
+LAUNCHER_CHECK_IGNORED = ("launcher/links.json", "launcher/docs/")
 
 
 # The Python under tools/ and tests/: verify's Python steps and the parity jobs run it, and no Rust build or test reads
@@ -78,8 +82,8 @@ def needs_server_build(paths):
 
 def needs_launcher(paths):
     return any(path in ROOT_RUST or path in LAUNCHER_CHECK or (
-        path.startswith(tuple(release_train.LAUNCHER_PATHS))
-        and not path.startswith(tuple(release_train.LAUNCHER_IGNORED))
+        path.startswith(LAUNCHER_CHECK_PREFIXES)
+        and not path.startswith(LAUNCHER_CHECK_IGNORED)
         and not path.endswith(".md")
     ) for path in with_embedders(paths))
 
