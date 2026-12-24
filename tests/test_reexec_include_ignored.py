@@ -43,6 +43,19 @@ class Reruns(unittest.TestCase):
         self.assertIn('.args(["--ignored", "--exact", NAME])', text)
         self.assertEqual(reexec.fix(fixed), fixed)
 
+    def test_a_single_arg_keeps_comments_and_whitespace(self):
+        for argument in (
+            '.arg(/* Keep the child focused. */ "--exact")',
+            '.arg( "--exact" )',
+            '.arg(/* "--ignored" is intentionally absent. */ "--exact")',
+            '.arg(\n        /* Keep the child focused. */\n        "--exact",\n    )',
+        ):
+            with self.subTest(argument=argument):
+                source = f'fn child() {{ Command::new(current_exe()){argument}.arg(NAME).status(); }}'
+                fixed = "\n".join(reexec.fix(source.split("\n")))
+                self.assertEqual(fixed, source.replace(argument, '.arg("--include-ignored")' + argument, 1))
+                self.assertEqual(reexec.missing(fixed.split("\n")), [])
+
     def test_a_rerun_marked_skip_is_left_alone(self):
         source = textwrap.dedent('''\
             fn game() {
