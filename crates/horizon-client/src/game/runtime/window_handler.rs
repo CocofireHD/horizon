@@ -711,10 +711,12 @@ impl ApplicationHandler for Game<'_> {
 
     #[cfg(target_os = "android")]
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.take().is_some()
-            && let Some(renderer) = &mut self.renderer
-        {
-            renderer.suspend_android_surface();
+        if self.window.is_some() {
+            self.pause_for_android_suspend();
+            self.window = None;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.suspend_android_surface();
+            }
         }
         event_loop.set_control_flow(ControlFlow::Wait);
     }

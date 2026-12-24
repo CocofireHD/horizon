@@ -105,23 +105,35 @@ impl ApplicationHandler for Missing {
             return;
         }
         #[cfg(target_os = "android")]
-        if let Some(renderer) = &mut self.renderer {
+        let previous_window = if let Some(renderer) = &mut self.renderer {
             match renderer.resume_android_surface() {
+                Ok(window) if renderer.device_lost() => {
+                    // This screen has no recovery on redraw. Rebuild on the active window.
+                    self.renderer = None;
+                    Some(window)
+                }
                 Ok(window) => {
                     window.request_redraw();
                     self.window = Some(window);
+                    return;
                 }
                 Err(error) => {
                     self.error = Some(error);
                     event_loop.exit();
+                    return;
                 }
             }
-            return;
-        }
+        } else {
+            None
+        };
         let attributes =
             horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"))
                 .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
         let create = || -> Result<Arc<Window>> {
+            #[cfg(target_os = "android")]
+            if let Some(window) = &previous_window {
+                return Ok(window.clone());
+            }
             Ok(Arc::new(event_loop.create_window(attributes.clone())?))
         };
         let made = create().and_then(|window| {
