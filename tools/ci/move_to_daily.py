@@ -232,12 +232,13 @@ def restore(rows, root=ROOT, folder=POLICY):
                 skipped.append((row, outcomes[index]))
                 continue
             package, target, test, _location, reason = row
-            policy = folder / f"daily-{package}.txt"
-            if policy.exists():
+            # `apply` reuses a row from any file of the folder, spaced or commented however it was.
+            expected = f"{package} {test} {target} daily {reason}".split()
+            for policy in sorted(folder.glob("*.txt")):
                 policy_lines = policy.read_text(encoding="utf-8").splitlines()
-                kept = [line for line in policy_lines if line != f"{package} {test} {target} daily {reason}"]
+                kept = [line for line in policy_lines if line.split(" # ", 1)[0].split() != expected]
                 if kept != policy_lines:
-                    policy.write_text("\n".join(kept) + "\n", encoding="utf-8")
+                    policy.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
             restored.append(row)
         new = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
         if new != text:

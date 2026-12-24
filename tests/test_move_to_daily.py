@@ -114,13 +114,13 @@ class MoveToDaily(unittest.TestCase):
     def test_restore_unmarks_a_test_whose_focused_policy_row_was_reused(self):
         row = self.row("slow_one")
         focused = self.policy / "topic.txt"
-        policy_text = "pkg tests::slow_one lib daily slow\n"
-        focused.write_text(policy_text)
+        other = "# about this topic\npkg tests::other lib daily slow\n"
+        focused.write_text(other + "pkg   tests::slow_one lib daily slow # measured\n")
 
         self.assertEqual(self.apply([row]), ([row], [], []))
         self.assertEqual(move_to_daily.restore([row], root=self.root, folder=self.policy), ([row], []))
         self.assertEqual(self.source.read_text(), SOURCE)
-        self.assertEqual(focused.read_text(), policy_text)
+        self.assertEqual(focused.read_text(), other)
         self.assertFalse((self.policy / "daily-pkg.txt").exists())
 
     def test_running_again_changes_nothing(self):
