@@ -13,6 +13,8 @@ impl LootData {
             fishing,
             visiting: HashSet::new(),
             completed: HashMap::new(),
+            depth: 0,
+            visits: 0,
         }
         .table(table);
         if let Err(problem) = result {
@@ -24,9 +26,14 @@ impl LootData {
 
 type Check<T = ()> = Result<T, &'static str>;
 
-/// The longest chain of references followed. The walk recurses, so an endless chain of
-/// different resources would overflow the server thread's stack.
-const MAX_REFERENCE_DEPTH: usize = 512;
+/// The most nested steps of the walk: tables, entries, modifiers, conditions and number
+/// providers, inline or referred to. The walk recurses, and this many fit a 2 MiB stack (the
+/// server thread has 136 MiB).
+const MAX_DEPTH: u32 = 512;
+/// The most steps one walk takes. A tag is walked member by member each time it is named, so a
+/// few small files could otherwise ask for any amount of work.
+const MAX_VISITS: u32 = 1 << 18;
+const TOO_LARGE: &str = "the loot resources are too deep or too large to check";
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Registry {
@@ -40,10 +47,34 @@ struct Validation<'a> {
     fishing: bool,
     visiting: HashSet<(Registry, String)>,
     completed: HashMap<(Registry, String), Option<bool>>,
+    depth: u32,
+    visits: u32,
 }
 
 impl Validation<'_> {
+    /// Every cycle of the recursion passes through here.
+    fn step<T>(&mut self, walk: impl FnOnce(&mut Self) -> Check<T>) -> Check<T> {
+        if self.depth == MAX_DEPTH {
+            return Err(TOO_LARGE);
+        }
+        self.visit()?;
+        self.depth += 1;
+        let result = walk(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn visit(&mut self) -> Check {
+        if self.visits == MAX_VISITS {
+            return Err(TOO_LARGE);
+        }
+        self.visits += 1;
+        Ok(())
+    }
+
     fn reference(&mut self, registry: Registry, id: &str) -> Check<Option<bool>> {
+        // Counted before the memo: each member of a tag costs a visit.
+        self.visit()?;
         let id = (registry, loot_id(id));
         if let Some(&known) = self.completed.get(&id) {
             return Ok(known);
@@ -54,9 +85,6 @@ impl Validation<'_> {
             Registry::Predicate => self.data.predicates.get(&id.1),
         }
         .ok_or("a referenced loot resource is missing")?;
-        if self.visiting.len() >= MAX_REFERENCE_DEPTH {
-            return Err("loot resources refer to each other too deeply");
-        }
         if !self.visiting.insert(id.clone()) {
             return Err("a loot resource refers to itself");
         }
@@ -73,6 +101,10 @@ impl Validation<'_> {
     }
 
     fn table(&mut self, value: &Value) -> Check {
+        self.step(|walk| walk.table_step(value))
+    }
+
+    fn table_step(&mut self, value: &Value) -> Check {
         if let Some(id) = value.as_str() {
             if let Some(tag) = id.strip_prefix('#') {
                 for member in self.data.tag("loot_table", &loot_id(tag)) {
@@ -99,6 +131,10 @@ impl Validation<'_> {
     }
 
     fn entry(&mut self, value: &Value) -> Check {
+        self.step(|walk| walk.entry_step(value))
+    }
+
+    fn entry_step(&mut self, value: &Value) -> Check {
         let entry_kind = kind(value);
         let can_pass = self.condition(&value["condition"])? != Some(false);
         // UniformContainerBase validates its modifier even when its entry cannot expand.
@@ -123,6 +159,10 @@ impl Validation<'_> {
     }
 
     fn modifier(&mut self, value: &Value) -> Check {
+        self.step(|walk| walk.modifier_step(value))
+    }
+
+    fn modifier_step(&mut self, value: &Value) -> Check {
         if let Some(id) = value.as_str() {
             return self.reference(Registry::Modifier, id).map(drop);
         }
@@ -208,6 +248,10 @@ impl Validation<'_> {
     /// Only statically known conditions can hide unavailable parameters.
     /// `LootItemCondition.canPass` treats an unknown result as reachable.
     fn condition(&mut self, value: &Value) -> Check<Option<bool>> {
+        self.step(|walk| walk.condition_step(value))
+    }
+
+    fn condition_step(&mut self, value: &Value) -> Check<Option<bool>> {
         if let Some(id) = value.as_str() {
             return self.reference(Registry::Predicate, id);
         }
@@ -271,6 +315,10 @@ impl Validation<'_> {
     }
 
     fn provider(&mut self, value: &Value) -> Check {
+        self.step(|walk| walk.provider_step(value))
+    }
+
+    fn provider_step(&mut self, value: &Value) -> Check {
         let fields: &[&str] = match kind(value) {
             "enchantment_level" => return Err("enchantment_level is unavailable"),
             "score" => {
@@ -388,25 +436,63 @@ mod tests {
         assert!(loot.valid_command_loot_context(&nested("#minecraft:mixed"), true));
     }
 
-    #[test]
-    fn command_refuses_a_chain_of_tables_too_long_to_follow() {
-        let root = std::env::temp_dir().join(format!("loot-command-chain-{}", std::process::id()));
-        let tables = root.join("data/minecraft/loot_table");
-        fs::create_dir_all(&tables).unwrap();
-        for i in 0..2000 {
-            let next = format!("minecraft:{}", i + 1);
-            let entry = json!({"type": "minecraft:loot_table", "value": next});
-            let table = json!({"pools": [{"rolls": 1, "entries": [entry]}]});
-            fs::write(tables.join(format!("{i}.json")), table.to_string()).unwrap();
+    fn loot_with(name: &str, files: impl IntoIterator<Item = (String, Value)>) -> LootData {
+        let root = std::env::temp_dir().join(format!("loot-command-{name}-{}", std::process::id()));
+        for (path, contents) in files {
+            let file = root.join("data/minecraft").join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, contents.to_string()).unwrap();
         }
-        fs::write(tables.join("2000.json"), r#"{"pools":[]}"#).unwrap();
         fs::write(root.join("items.json"), "{}").unwrap();
         let defaults = crate::item_defaults::read(&root).unwrap();
         let loot = LootData::load(&root, &crate::loot::PackOverlay::NONE, &defaults).unwrap();
         fs::remove_dir_all(&root).unwrap();
+        loot
+    }
 
-        let from = |first: u32| json!(format!("minecraft:{first}"));
-        assert!(loot.valid_command_loot_context(&from(1600), false));
-        assert!(!loot.valid_command_loot_context(&from(0), false));
+    #[test]
+    fn command_refuses_nested_entries_chained_past_the_depth_limit() {
+        // Only 100 references, but each table nests 20 groups around its own.
+        let files = (0..100).map(|i| {
+            let next = format!("minecraft:{}", i + 1);
+            let mut entry = json!({"type": "minecraft:loot_table", "value": next});
+            for _ in 0..20 {
+                entry = json!({"type": "minecraft:group", "children": [entry]});
+            }
+            let table = json!({"pools": [{"rolls": 1, "entries": [entry]}]});
+            (format!("loot_table/{i}.json"), table)
+        });
+        let last = ("loot_table/100.json".to_owned(), json!({"pools": []}));
+        let loot = loot_with("deep", files.chain([last]));
+
+        // The test thread's stack is far smaller than the server thread's.
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let from = |first: u32| json!(format!("minecraft:{first}"));
+                assert!(loot.valid_command_loot_context(&from(80), false));
+                assert!(!loot.valid_command_loot_context(&from(0), false));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn command_refuses_a_tag_fanned_out_past_the_visit_limit() {
+        let members: Vec<_> = (0..1000).map(|i| format!("minecraft:{i}")).collect();
+        let tag = (
+            "tags/loot_table/wide.json".to_owned(),
+            json!({"values": members}),
+        );
+        let files = (0..1000).map(|i| (format!("loot_table/{i}.json"), json!({"pools": []})));
+        let loot = loot_with("wide", files.chain([tag]));
+
+        let naming_the_tag = |times| {
+            let entry = json!({"type": "minecraft:loot_table", "value": "#minecraft:wide"});
+            json!({"pools": [{"rolls": 1, "entries": vec![entry; times]}]})
+        };
+        assert!(loot.valid_command_loot_context(&naming_the_tag(10), false));
+        assert!(!loot.valid_command_loot_context(&naming_the_tag(1000), false));
     }
 }
