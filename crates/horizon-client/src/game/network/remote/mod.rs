@@ -2895,6 +2895,9 @@ mod respawn_cooldown_tests;
 mod unpredicted_use_tests;
 
 #[cfg(test)]
+mod server_item_use_tests;
+
+#[cfg(test)]
 mod effect_blend_tests;
 #[cfg(test)]
 mod event_sound_source_tests;

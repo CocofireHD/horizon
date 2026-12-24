@@ -1837,6 +1837,8 @@ impl Game<'_> {
         // What the region remembers of entities that died there dies with them, before it is handed back: a
         // stale record would outlive its id and be inherited by whichever entity reuses it.
         w.prune_entity_memory();
+        // Its game is recycled: what its commands still owe an answer for comes here.
+        self.take_pending_answers(w);
         // Live pearls moved here keep their ticking ticket across the merge or landing.
         self.tickets.absorb_ender_pearls(&mut w.tickets);
         self.take_portal_tickets_back(w);
@@ -2766,6 +2768,8 @@ impl Game<'_> {
         if let Some(mut w) = game {
             // The raids and the End's fight it still holds (its players left, and its ground unloaded) are the
             // server's game's again: a spare keeps nothing of the level.
+            // What its commands still owe an answer for: a player asked, then left.
+            self.take_pending_answers(&mut w);
             self.take_raids_back(&mut w);
             self.take_level_owned_back(&mut w);
             self.take_maps_back(&mut w);
@@ -3591,6 +3595,7 @@ impl Game<'_> {
         if self.region_abandoned() {
             return Ok(());
         }
+        self.kick_idle_players();
         // Where its players stand now, for the other games: a command's target, a native mod's far players (the
         // server's hub does this at its own tick's end, which a region's pass never is).
         if let Some(h) = self.lan.as_ref() {
@@ -3604,6 +3609,8 @@ impl Game<'_> {
         // of the global tick's, its withers', and the raids and the fight it holds.
         self.publish_boss_bars();
         self.lan_note_joined();
+        // What its players' commands left for a later tick, as the server's `tick_world` does.
+        self.tick_command_extras();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
         steps.lap("region_publish");
@@ -5087,6 +5094,9 @@ mod ownership_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "regions/idle_kick_tests.rs"]
+mod idle_kick_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -6826,7 +6836,7 @@ pub(super) mod tests {
 
     /// Sets up a single worker region over a 3x3 lit chunk grid around `(0, 0)` with guests resident,
     /// pausing chunk streaming so synthetic test chunks stay loaded while `tick_region_phases()` runs.
-    fn with_worker_region(
+    pub(super) fn with_worker_region(
         dim: Dim,
         test: impl FnOnce(&mut Game<'_>, Arc<Spares>) + Send + 'static,
     ) {
