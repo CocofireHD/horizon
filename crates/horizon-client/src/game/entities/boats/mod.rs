@@ -1754,10 +1754,7 @@ impl Game<'_> {
     }
     /// Whether a spectator must be refused this boat's menu.
     pub(super) fn boat_loot_pending(&self, id: u32) -> bool {
-        matches!(
-            self.persist.raw.get(&id),
-            Some(horizon_core::nbt::Tag::Compound(map)) if map.contains_key(&"LootTable".into())
-        )
+        (self.persist.raw.get(&id)).is_some_and(|tag| horizon_client::save::PendingContainerLoot::from_tag(tag).is_some())
     }
 
     /// Existing boat access routes all use the shared unpack operation.
@@ -1767,6 +1764,19 @@ impl Game<'_> {
             super::container_loot::LootTarget::Boat(self.boats[i].id),
             player,
         );
+    }
+
+    /// Edits the slots of chest boat `id` (the open menu's copy while one shows
+    /// it), as `edit_cart_slots` does a cart's: `ContainerEntity`'s slot access
+    /// unpacks the loot table first.
+    pub(super) fn edit_chest_boat_slots<R>(
+        &mut self,
+        id: u32,
+        edit: impl FnOnce(&mut [Option<ItemStack>]) -> R,
+    ) -> Option<R> {
+        let i = self.boats.iter().position(|b| b.id == id && b.chest)?;
+        self.unpack_boat_loot(i, false);
+        self.edit_entity_slots(id, |slots, _| edit(slots))
     }
 
     /// `VehicleEntity.destroy(level, dropItem)`: the boat's item, carrying

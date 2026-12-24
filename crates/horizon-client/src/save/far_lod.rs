@@ -389,8 +389,9 @@ impl SaveDir {
     }
     /// Whether chunk `x z` is known to be saved: `Some(true)` for a pending
     /// chunk/tag write or existing Anvil record, `Some(false)` for a pending
-    /// delete/proto or missing Anvil record, and `None` on native backends
-    /// where existence is checked during `lod_saved_coarsest`.
+    /// delete/proto or missing Anvil record, and `None` where only
+    /// `lod_saved_coarsest` can tell: on native backends, and while the
+    /// chunk's region is being written.
     pub(super) fn saved_chunk_present(&self, x: i32, z: i32) -> Option<bool> {
         if let Ok(pending) = self.pending.lock()
             && let Some((_, record)) = pending.get(&(Folder::Region, x, z))
@@ -400,7 +401,7 @@ impl SaveDir {
         if self.backend.is_some() {
             return None;
         }
-        Some(self.far_timestamp(x, z).is_some())
+        Some(self.far_saved_at(x, z)?.is_some())
     }
     /// Chunk `x z`'s saved columns reduced to a single `16`-wide column for
     /// coarse tiles (`stride = 32, 64`). Reads `lod_decoded` and
@@ -870,8 +871,16 @@ fn decode_chunk_lod_surfaces_with(
             }
         }
     }
-    for column in &mut *columns {
+    let sections = &chunk.sections;
+    for (cell, column) in columns.iter_mut().enumerate() {
         column.spans.reverse();
+        column.mark_snow(|y| {
+            let y = (y - chunk.min_y()) as usize;
+            sections
+                .get(y / 16)
+                .and_then(|s| registry.state(BlockStateId(s.blocks.get(y % 16 * 256 + cell))))
+                .is_some_and(|block| block.name == "minecraft:snow")
+        });
     }
     Arc::from(columns)
 }
@@ -1145,6 +1154,10 @@ mod tests {
             ));
             prop_rows.push((false, false, true, true));
         }
+        let snow = named.len() + 270;
+        defaults.push_str(&format!(",\"minecraft:snow\":{snow}"));
+        states.push_str(r#",["minecraft:snow",false,false,"snow","minecraft:snow"]"#);
+        prop_rows.push((false, false, false, true));
         defaults.push('}');
         states.push(']');
         let facts = format!("{{\"defaults\":{defaults},\"states\":{states}}}");
@@ -1165,6 +1178,39 @@ mod tests {
             horizon_assets::resource_source::ResourceRoot::directory(root.path().to_path_buf());
         let biomes = Biomes::load_for_server(&resources).unwrap();
         (registry, properties, biomes)
+    }
+
+    /// Both decoders mark the block a snow layer lies on, also with the layer
+    /// in a section of nothing else, and not one with the snow somewhere below.
+    #[test]
+    fn saved_snow_layers_mark_the_top_block() {
+        let (registry, properties, biomes) = lod_test_registry_and_props();
+        let snow = registry.default_state("minecraft:snow").unwrap().0;
+        let mut chunk = Chunk::empty(0, 0);
+        for (x, y, layer) in [(0, 70, 71), (1, 79, 80), (2, 70, 60)] {
+            chunk.set(x, y, 0, 1);
+            chunk.set(x, layer, 0, snow);
+        }
+        let shape = LevelShape::OVERWORLD;
+        let direct = decode_chunk_lod_surfaces_with(&chunk, &registry, &properties, &biomes, shape);
+        let nbt = decode_lod_surfaces_with(
+            &encode_with(&chunk, &registry, &biomes, None, shape),
+            &registry,
+            &properties,
+            &biomes,
+            shape.column(),
+            shape.sky_light,
+        )
+        .unwrap();
+        for columns in [direct, nbt] {
+            let marked = [0, 1, 2].map(|x| {
+                let [span] = columns[x].spans[..] else {
+                    panic!("column {x}: {:?}", columns[x].spans)
+                };
+                (span.max, span.light & crate::lod::SNOW_ON_TOP != 0)
+            });
+            assert_eq!(marked, [(71, true), (80, true), (71, false)]);
+        }
     }
 
     #[test]
@@ -1683,6 +1729,11 @@ mod tests {
         assert_eq!(s32[0].spans.last().unwrap().max, 180);
         assert_eq!(s32[1].spans.last().unwrap().max, 61);
         assert_ne!(s32[0].spans.last().unwrap().state, marker);
+
+        // A save at work on the region hides nothing: the tower stays, not the generator's terrain.
+        let busy = super::super::far_regions::writing(&save.regions, (0, 0));
+        assert_eq!(sampler.grid(0, 0, 32, 1)[0].spans.last().unwrap().max, 180);
+        drop(busy);
 
         // stride = 64 (4x4 chunks): tower rooted on flat ground still survives at stride = 64!
         let s64 = sampler.grid(0, 0, 64, 1);

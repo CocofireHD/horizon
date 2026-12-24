@@ -36,7 +36,7 @@ pub use ingredient::{Ingredient, IngredientData, Shape};
 use serde_json::Value;
 use shapeless_matching::matches_all;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
@@ -793,8 +793,8 @@ impl Context<'_> {
     fn dye(&self, stack: &ItemStack) -> Option<usize> {
         self.recipes.dye_color(stack).map(usize::from)
     }
-    fn max_stack(&self, item: &str) -> u32 {
-        self.recipes.items.get(item).map_or(64, |f| f.max_stack)
+    fn max_stack(&self, stack: &ItemStack) -> u32 {
+        crate::menu::stack_limit(Some(self.context), self.facts(stack), stack)
     }
 }
 impl Special {
@@ -900,7 +900,7 @@ impl Special {
                     return true;
                 }
                 let made = result.over(found, 0);
-                made.count <= ctx.max_stack(&made.item) && !made.same_item_same_components(found)
+                made.count <= ctx.max_stack(&made) && !made.same_item_same_components(found)
             }
             Self::Dye { target, dye, .. } => {
                 if stacks.len() < 2 {
@@ -1331,7 +1331,7 @@ impl Special {
         let broken = max_damage > 0
             && made.effective_damage(info) >= max_damage
             && !made.carries_component(info, "minecraft:unbreakable");
-        (made.count > 0 && made.count <= ctx.max_stack(&made.item) && !broken).then_some(made)
+        (made.count > 0 && made.count <= ctx.max_stack(&made) && !broken).then_some(made)
     }
 }
 #[derive(Clone, Debug)]
@@ -1759,7 +1759,7 @@ impl ResolvedSources {
                         );
                     }
                 }
-                let file = Arc::new(file);
+                let file = shared_file(&name, file);
                 let resolved = if changed {
                     Arc::new(resolved)
                 } else {
@@ -1778,6 +1778,46 @@ impl ResolvedSources {
             property_additions: PropertyAdditions::ask(context),
             ..Self::default()
         })
+    }
+}
+
+/// `file`, or the copy another live load already holds: an integrated game
+/// loads the recipes for its window and for its server.
+fn shared_file(name: &str, file: Value) -> Arc<Value> {
+    static FILES: std::sync::Mutex<BTreeMap<String, std::sync::Weak<Value>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(held) = files.get(name).and_then(std::sync::Weak::upgrade)
+        && same_file(&held, &file)
+    {
+        return held;
+    }
+    let file = Arc::new(file);
+    // Now and then, forget the names that nothing holds any more.
+    if files.len().is_power_of_two() {
+        files.retain(|_, held| held.strong_count() > 0);
+    }
+    files.insert(name.to_owned(), Arc::downgrade(&file));
+    file
+}
+
+/// `==`, but telling `0.0` from `-0.0`, which some components refuse.
+fn same_file(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let sign = |n: &serde_json::Number| n.as_f64().map(f64::is_sign_negative);
+            x == y && sign(x) == sign(y)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_file(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((k, x), (l, y))| k == l && same_file(x, y))
+        }
+        _ => a == b,
     }
 }
 
@@ -3907,6 +3947,55 @@ pub(crate) mod tests {
         shield.damage = 4;
         assert!(run(&recipe, &[banner, shield]).is_some());
     }
+    /// `ItemStack.validateStrict` asks the stack for its limit, not the item.
+    #[test]
+    fn copies_past_the_stack_limit_of_the_original_make_nothing() {
+        let template = |id: &str| Template::parse(&serde_json::json!(id)).unwrap();
+        let books = Special::BookCloning {
+            source: ingredient(&["minecraft:written_book"]),
+            material: ingredient(&["minecraft:writable_book"]),
+            min: 0,
+            max: 1,
+            result: template("minecraft:written_book"),
+        };
+        let maps = Special::Transmute {
+            input: ingredient(&["minecraft:filled_map"]),
+            material: ingredient(&["minecraft:map"]),
+            min: 1,
+            max: 8,
+            add_count: true,
+            result: template("minecraft:filled_map"),
+        };
+        let copies = |recipe, original: &str, blank: &str, limit, blanks| {
+            let mut original = ItemStack::new(original, 1);
+            let data = original.data_mut();
+            data.written = Some(Default::default());
+            let limit = ("minecraft:max_stack_size".to_owned(), Tag::Int(limit));
+            data.other.push(limit);
+            let mut cells = vec![ItemStack::new(blank, 1); blanks];
+            cells.push(original);
+            run(recipe, &cells).map(|made| made.count)
+        };
+        let book = |limit, blanks| {
+            let (written, blank) = ("minecraft:written_book", "minecraft:writable_book");
+            copies(&books, written, blank, limit, blanks)
+        };
+        assert_eq!(book(1, 1), Some(1));
+        assert_eq!(book(1, 2), None);
+        assert_eq!(book(2, 2), Some(2));
+        let map = |limit, blanks| {
+            copies(
+                &maps,
+                "minecraft:filled_map",
+                "minecraft:map",
+                limit,
+                blanks,
+            )
+        };
+        assert_eq!(map(1, 1), None);
+        assert_eq!(map(2, 1), Some(2));
+        assert_eq!(map(2, 2), None);
+    }
     #[test]
     fn shapeless_matching_assigns_each_stack_one_ingredient() {
         let any = ingredient(&["a", "b"]);
@@ -4084,5 +4173,23 @@ mod crafting_remainder_tests {
                 .to_string();
         assert!(err.contains("alpha/recipe/bad_one.json"), "{err}");
         assert!(err.contains("beta/recipe/bad_two.json"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod shared_file_tests {
+    use super::*;
+
+    /// A second load shares an unchanged file, and keeps its own when it differs.
+    #[test]
+    fn loads_share_unchanged_recipe_files() {
+        let first = shared_file("test:shared", serde_json::json!({"type": "a"}));
+        let same = shared_file("test:shared", serde_json::json!({"type": "a"}));
+        let other = shared_file("test:shared", serde_json::json!({"type": "b"}));
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!((&first["type"], &other["type"]), (&"a".into(), &"b".into()));
+        let zero = shared_file("test:zero", serde_json::json!({"seconds": [0.0]}));
+        let negative = shared_file("test:zero", serde_json::json!({"seconds": [-0.0]}));
+        assert!(!Arc::ptr_eq(&zero, &negative));
     }
 }

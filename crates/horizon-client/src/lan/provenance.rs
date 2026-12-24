@@ -7,6 +7,7 @@ use horizon_core::provenance::{
 };
 use std::{
     sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -176,6 +177,24 @@ impl ProvenanceHost {
             held,
         });
     }
+
+    /// [`Self::census`] of the vehicle that `player`'s file brought back, with the stacks `imported` from it.
+    pub fn census_vehicle_restore(
+        &self,
+        tick: u64,
+        place: Place,
+        held: &[Held],
+        player: u128,
+        imported: &[Held],
+    ) {
+        let census = Census {
+            tick,
+            pass: Pass::Load,
+            place,
+            held,
+        };
+        self.sink.census_vehicle_restore(&census, player, imported);
+    }
 }
 
 /// Dropped, the host makes what it gave the ledger durable but never marks it clean: a drop can be
@@ -194,6 +213,30 @@ pub enum ProvenanceRequester {
     Guest { conn: u32, uuid: u128 },
 }
 
+/// The shared host for a caller that locks it per use ([`Hub::provenance_shared`]).
+pub struct SharedLedger {
+    host: Arc<std::sync::Mutex<ProvenanceHost>>,
+    abandoned: Option<Arc<AtomicBool>>,
+}
+
+impl SharedLedger {
+    /// None once the watchdog let the region of the hub it came from go.
+    pub fn lock(&self) -> Option<std::sync::MutexGuard<'_, ProvenanceHost>> {
+        lock_for(&self.host, self.abandoned.as_deref())
+    }
+}
+
+/// `host` locked, unless `abandoned` says by then that the watchdog let the region that asks go.
+fn lock_for<'a>(
+    host: &'a std::sync::Mutex<ProvenanceHost>,
+    abandoned: Option<&AtomicBool>,
+) -> Option<std::sync::MutexGuard<'a, ProvenanceHost>> {
+    let host = host
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (!abandoned.is_some_and(|a| a.load(Ordering::Acquire))).then_some(host)
+}
+
 impl Hub {
     pub fn set_provenance(&mut self, sink: Option<Arc<dyn Sink>>) {
         self.provenance =
@@ -201,11 +244,9 @@ impl Hub {
     }
 
     /// The shared host itself, locked: the server's hub and its regions' hold the same one.
+    /// None for a region the watchdog let go: what its late tick still does is no news to the ledger.
     fn provenance_lock(&self) -> Option<std::sync::MutexGuard<'_, ProvenanceHost>> {
-        self.provenance.as_ref().map(|host| {
-            host.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        })
+        lock_for(self.provenance.as_ref()?, self.abandoned.as_deref())
     }
 
     pub fn provenance(&self) -> Option<Arc<dyn Sink>> {
@@ -227,8 +268,11 @@ impl Hub {
 
     /// The shared host itself, for a caller that locks it per use instead of holding the guard
     /// across its work (`MintHost` in the game): the server's and its regions' one host.
-    pub fn provenance_shared(&self) -> Option<Arc<std::sync::Mutex<ProvenanceHost>>> {
-        self.provenance.clone()
+    pub fn provenance_shared(&self) -> Option<SharedLedger> {
+        Some(SharedLedger {
+            host: self.provenance.clone()?,
+            abandoned: self.abandoned.clone(),
+        })
     }
 
     pub fn provenance_host_mut(&mut self) -> Option<std::sync::MutexGuard<'_, ProvenanceHost>> {
@@ -242,10 +286,8 @@ impl Hub {
         Option<std::sync::MutexGuard<'_, ProvenanceHost>>,
     ) {
         // The guard borrows `self.provenance` shared, the guests mutably: disjoint fields.
-        let host = self
-            .provenance
-            .as_ref()
-            .map(|h| h.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        let host =
+            (self.provenance.as_ref()).and_then(|host| lock_for(host, self.abandoned.as_deref()));
         (&mut self.guests, host)
     }
 
@@ -259,10 +301,8 @@ impl Hub {
         requester: ProvenanceRequester,
         query: &Query,
     ) -> Option<Report> {
-        let shared = self.provenance.clone()?;
-        let mut host = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shared = self.provenance_shared()?;
+        let mut host = shared.lock()?;
         let now = Instant::now();
         host.expire_reports(now);
         if matches!(query, Query::Trace(_)) && host.pending_reports.len() >= MAX_PENDING_REPORTS {
@@ -285,12 +325,12 @@ impl Hub {
     }
 
     pub fn drain_provenance_reports(&mut self, mut console: impl FnMut(&str)) {
-        let Some(shared) = self.provenance.clone() else {
+        let Some(shared) = self.provenance_shared() else {
             return;
         };
-        let mut host = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut host) = shared.lock() else {
+            return;
+        };
         host.expire_reports(Instant::now());
         if host.pending_reports.is_empty() {
             return;
@@ -313,16 +353,16 @@ impl Hub {
                 }
                 Some((ProvenanceRequester::Guest { conn, uuid }, _)) => {
                     use horizon_protocol::packets::play::{Clientbound, SystemChat};
-                    if let Some(guest) = self.guests.iter().find(|g| {
-                        g.conn == conn && g.placed && g.uuid == uuid && g.permission >= permission
-                    }) && self.ops.contains_key(&uuid)
-                    {
+                    if self.ops.contains_key(&uuid) {
                         for line in report.lines {
                             let text = crate::text::Text::literal(line);
-                            guest.send(&Clientbound::SystemChat(SystemChat {
+                            let packet = Clientbound::SystemChat(SystemChat {
                                 content: super::data::component_nbt(&text.component()),
                                 overlay: false,
-                            }));
+                            });
+                            self.send_to_players(&packet, |to, player, level| {
+                                to == conn && player == uuid && level >= permission
+                            });
                         }
                     }
                 }
@@ -331,33 +371,15 @@ impl Hub {
         }
     }
 
-    pub(super) fn send_operator_alert(
-        &self,
-        content: horizon_core::nbt::Tag,
-        hears: impl Fn(&Guest) -> bool,
-    ) {
-        use horizon_protocol::packets::play::{Clientbound, SystemChat};
-        let packet = Clientbound::SystemChat(SystemChat {
-            content,
-            overlay: false,
-        });
-        for guest in self
-            .guests
-            .iter()
-            .filter(|g| g.placed && g.participates_online() && hears(g))
-        {
-            guest.send(&packet);
-        }
-    }
-
     pub fn drain_provenance_alerts(&mut self) {
         use horizon_core::nbt::Tag;
-        let Some(shared) = self.provenance.clone() else {
+        use horizon_protocol::packets::play::{Clientbound, SystemChat};
+        let Some(shared) = self.provenance_shared() else {
             return;
         };
-        let mut host = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut host) = shared.lock() else {
+            return;
+        };
         host.refresh_standing();
         let sink = host.sink.as_ref();
         let mut alerts = Vec::new();
@@ -375,10 +397,13 @@ impl Hub {
                 alert.detail,
             );
             log::warn!("{line}");
-            self.send_operator_alert(
-                Tag::compound([("text", Tag::String(line.as_str().into()))]),
-                |guest| self.ops.contains_key(&guest.uuid) && guest.permission >= level,
-            );
+            let packet = Clientbound::SystemChat(SystemChat {
+                content: Tag::compound([("text", Tag::String(line.as_str().into()))]),
+                overlay: false,
+            });
+            self.send_to_players(&packet, |_, uuid, permission| {
+                self.ops.contains_key(&uuid) && permission >= level
+            });
         }
     }
 
@@ -390,10 +415,8 @@ impl Hub {
         if self.guests[index].is_virtual_operator() {
             return None;
         }
-        let shared = self.provenance.clone()?;
-        let host = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shared = self.provenance_shared()?;
+        let host = shared.lock()?;
         let mut view = host.snapshot(max_stack);
         self.guests
             .update(index, |guest| view.player(guest, true, true));
@@ -437,12 +460,12 @@ impl Hub {
         if self.guests[index].is_virtual_operator() {
             return;
         }
-        let Some(shared) = self.provenance.clone() else {
+        let Some(shared) = self.provenance_shared() else {
             return;
         };
-        let mut host = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut host) = shared.lock() else {
+            return;
+        };
         let mod_write = host.mod_writes.remove(&uuid);
         let mut view = host.hygiene_and_collect(max_stack);
         let actor = self.guests.update(index, |guest| {
@@ -501,12 +524,12 @@ impl Hub {
         if self.guests[index].is_virtual_operator() {
             return;
         }
-        let Some(shared) = self.provenance.clone() else {
+        let Some(shared) = self.provenance_shared() else {
             return;
         };
-        let mut host = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut host) = shared.lock() else {
+            return;
+        };
         let mod_write = host.mod_writes.remove(&self.guests[index].uuid);
         let (cause, by, closed) = if mod_write {
             (Cause::ModWrite, Some(Actor::Mod), false)

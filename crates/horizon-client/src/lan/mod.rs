@@ -40,6 +40,7 @@ mod flood;
 pub mod forwarding;
 #[cfg(test)]
 pub(crate) mod fuzz_rng;
+pub mod geysers;
 pub mod guest;
 pub mod guest_list;
 pub mod handoff;
@@ -1101,12 +1102,16 @@ impl RosterEntry {
 pub struct RosterPlace {
     pub dimension: horizon_core::LevelName,
     pub position: [f64; 3],
+    /// Their eyes above `position`, by their pose.
+    pub eye_height: f64,
     pub rotation: [f32; 2],
     /// Their health and game mode then, for the native mods of the other hubs (`FarPlayer`).
     pub health: f32,
     pub game_mode: i32,
     /// They watch the End credits, out of every level (`Guest::won_game`).
     pub won_game: bool,
+    /// Whether this player's pearl may leave the End from another region.
+    pub seen_credits: bool,
 }
 
 /// A player another hub holds, as the roster has them: what a native mod running in this hub reads of them
