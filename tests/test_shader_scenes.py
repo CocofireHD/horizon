@@ -1,6 +1,8 @@
 """The pure parts of the shader scene suite: scene files, the camera check, comparing."""
 import json
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -21,7 +23,7 @@ def image(width, height, color):
     return compare.Image(width, height, bytes(color) * (width * height))
 
 
-def png(width, height, color_type, rows):
+def png(width, height, color_type, rows, *, chunks=()):
     """A minimal 8-bit PNG of `color_type`, to check the decoder's paths."""
     raw = b"".join(b"\x00" + row for row in rows)
 
@@ -31,6 +33,7 @@ def png(width, height, color_type, rows):
 
     header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
     return (compare.SIGNATURE + chunk(b"IHDR", header)
+            + b"".join(chunk(kind, body) for kind, body in chunks)
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
@@ -214,6 +217,30 @@ class PngTests(unittest.TestCase):
             path.write_bytes(png(2, 1, 4, [bytes([255, 0, 255, 255])]))
             self.assertEqual(compare.read_png(path),
                              compare.Image(2, 1, bytes([0, 0, 0, 255, 255, 255])))
+
+    def test_cli_matches_indexed_transparency_to_rgba(self):
+        rgba = rgba_png(3, 1, [bytes([255, 0, 0, 0, 40, 80, 120, 128, 0, 255, 0, 255])])
+        # The third palette entry has no alpha byte, so it remains fully opaque.
+        indexed = png(3, 1, 3, [b"\x00\x01\x02"], chunks=[
+            (b"PLTE", bytes([255, 0, 0, 40, 80, 120, 0, 255, 0])),
+            (b"tRNS", b"\x00\x80"),
+        ])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            horizon, reference, out = root / "horizon", root / "reference", root / "out"
+            horizon.mkdir()
+            reference.mkdir()
+            for name in ("rgba", "indexed"):
+                (horizon / f"{name}.png").write_bytes(rgba)
+            (reference / "rgba.png").write_bytes(rgba)
+            (reference / "indexed.png").write_bytes(indexed)
+            result = subprocess.run([sys.executable, compare.__file__, horizon, reference,
+                                     "--out", out, "--size", "3x1"], cwd=root,
+                                    capture_output=True, encoding="utf-8", timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            differences = {row["scene"]: row["difference"] for row in report["scenes"]}
+            self.assertEqual(differences, {"rgba": 0.0, "indexed": 0.0})
 
     def test_refuses_what_it_cannot_read(self):
         with tempfile.TemporaryDirectory() as temp:
