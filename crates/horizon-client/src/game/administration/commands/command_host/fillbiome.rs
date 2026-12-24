@@ -156,7 +156,11 @@ fn edit_section(
 mod tests {
     use super::*;
     use horizon_client::chunk::Chunk;
-    use horizon_core::{biome::BiomeZoom, position::BlockPos};
+    use horizon_core::{
+        biome::BiomeZoom,
+        chunk_alias::{LevelAlias, RepeatX},
+        position::BlockPos,
+    };
     use std::sync::Arc;
 
     #[test]
@@ -203,14 +207,32 @@ mod tests {
             assert_eq!(noise(game), 0);
             assert_eq!(game.zoomed_biome_id(edit), Some(1));
             assert_eq!(game.zoomed_biome_id(untouched), Some(0));
+
+            let edited = game.world.chunks[&(0, 0)].clone();
+            game.world.chunks.clear();
+            game.world
+                .set_alias(LevelAlias::new(Some(Arc::new(RepeatX(1)))));
+            game.world.chunks.insert((0, 0), edited);
+            let other = world_biomes!(game).name(3).to_owned();
+            let alias = [edit[0] + 16, edit[1], edit[2]];
+            // An unordered rollback can appear to work if it happens to restore the older value last.
+            for _ in 0..16 {
+                let tx = game.transaction_open();
+                assert!(game.set_biome_at(edit, &target));
+                assert!(game.set_biome_at(alias, &other));
+                assert_eq!(game.zoomed_biome_id(edit), Some(3));
+                assert_eq!(noise(game), 3);
+                game.transaction_close(&tx, false);
+                assert_eq!(game.zoomed_biome_id(edit), Some(1));
+                assert_eq!(game.zoomed_biome_id(untouched), Some(0));
+                assert_eq!(noise(game), 0);
+            }
         });
     }
 
     #[test]
     #[ignore = "daily"]
     fn fill_merges_and_counts_edits_to_aliased_biome_sections() {
-        use horizon_core::chunk_alias::{LevelAlias, RepeatX};
-
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.world.chunks.clear();
             game.world

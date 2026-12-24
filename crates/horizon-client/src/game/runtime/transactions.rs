@@ -1285,10 +1285,11 @@ impl Game<'_> {
         }
         true
     }
-    /// Keep the original cell without publishing the tentative write.
-    pub(in crate::game) fn journal_biome(&mut self, pos: [i32; 3], old: u16) {
+    /// Keep one snapshot per stored cell without publishing the tentative write.
+    pub(in crate::game) fn journal_biome(&mut self, [x, y, z]: [i32; 3], old: u16) {
         let dim = self.dim;
-        let [qx, qy, qz] = pos.map(|v| v >> 2);
+        let (x, z) = self.world.chunks.alias().block(x, z);
+        let (qx, qy, qz) = (x >> 2, y >> 2, z >> 2);
         let key = (qx, qy, qz);
         if let Some(level) = entities::open_in(&mut self.transactions, dim)
             && let Entry::Vacant(entry) = level.biomes.entry(key)
