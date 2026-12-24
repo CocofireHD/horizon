@@ -2,10 +2,10 @@
 """Check the unit tier: a test that boots the game is a daily test.
 
 Fails naming every `#[test]` function that is not `#[ignore]`d and calls a game-boot fixture, directly or through a
-helper function of the same file that does. The fixtures are the names in tools/ci/game-boot-fixtures.txt (one
-file: add a new fixture there). `verify` runs without prepared data, so such a test either fails there or returns
-early having checked nothing; the daily run (tools/ci/ignored-tests/) runs it with the data. Move one with
-`#[ignore = "daily"]` and its row, `python3 tools/ci/move_to_daily.py apply LIST`.
+helper function of the same file. Explicit `use` aliases of fixtures in that file count too. The fixtures are the
+names in tools/ci/game-boot-fixtures.txt (one file: add a new fixture there). `verify` runs without prepared data,
+so such a test either fails there or returns early having checked nothing. The daily run (tools/ci/ignored-tests/)
+runs it with the data. Move one with `#[ignore = "daily"]` and its row, `python3 tools/ci/move_to_daily.py apply LIST`.
 
 Limits (tools/ci/rust_tests.py reads the source, it does not compile it): calls are matched by name, so a helper
 in another file, a method reached through a trait, or a call a macro writes is not followed; a same-file helper
@@ -28,6 +28,9 @@ from tools.ci import rust_tests  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = Path(__file__).with_name("game-boot-fixtures.txt")
 LAUNCHER_MODEL_NAMES = {"Game::new", "with_game"}
+USE = re.compile(r"\buse\s+([^;]+);")
+AS = re.compile(r"\bas\b")
+IMPORT_ALIAS = re.compile(r"\b([A-Za-z_]\w*)\s+as\s+((?:r#)?[A-Za-z_]\w*)\b")
 
 
 def fixtures(path=FIXTURES):
@@ -59,33 +62,49 @@ def call(name):
                       + r"\s*" + function_turbofish + r"\s*\(")
 
 
+def fixture_routes(source, names):
+    """The call spellings of fixtures in this file and the chains to report for them."""
+    aliases = {}
+    if "use" in source and AS.search(source) and any(name.partition("::")[0] in source for name in names):
+        for imports in USE.findall(rust_tests.blank(source)):
+            for original, alias in IMPORT_ALIAS.findall(imports):
+                if alias != "_":
+                    aliases.setdefault(original, []).append(alias)
+    routes = {name: name for name in names}
+    for name in names:
+        imported, separator, method = name.partition("::")
+        for alias in aliases.get(imported, ()):
+            spelling = f"{alias}{separator}{method}"
+            routes.setdefault(spelling, f"{spelling} -> {name}")
+    return routes
+
+
 def offenders(source, names):
     """(test function, what it reaches) for every unignored test in `source` that reaches a fixture in `names`."""
-    calls = {name: call(name) for name in names}
+    calls = {name: (call(name), chain) for name, chain in fixture_routes(source, names).items()}
     # Helpers are followed within the file only, so a file that calls no fixture has no offender.
-    if not any(all(part in source for part in name.split("::")) and calls[name].search(source) for name in names):
+    if not any(all(part in source for part in name.split("::")) and pattern.search(source)
+               for name, (pattern, _) in calls.items()):
         return []
     found = rust_tests.functions(source)
-    # Same-file helpers that reach a fixture, until nothing changes: name -> the chain that boots.
-    booting = {}
+    # Add same-file helpers that reach a fixture until nothing changes.
     changed = True
     while changed:
         changed = False
         for function in found:
-            if function.is_test or function.name in booting:
+            if function.is_test or function.name in calls:
                 continue
-            for name, pattern in list(calls.items()):
+            for pattern, chain in list(calls.values()):
                 if pattern.search(function.body):
-                    booting[function.name] = name if name in names else f"{name} -> {booting[name]}"
-                    calls[function.name] = call(function.name)
+                    calls[function.name] = (call(function.name), f"{function.name} -> {chain}")
                     changed = True
                     break
     result = []
     for function in found:
         if function.is_test and not function.is_ignored:
-            for name, pattern in calls.items():
+            for pattern, chain in calls.values():
                 if pattern.search(function.body):
-                    result.append((function, name if name in names else f"{name} -> {booting[name]}"))
+                    result.append((function, chain))
                     break
     return result
 
