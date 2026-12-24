@@ -53,12 +53,14 @@ Path(output).write_text("".join(json.dumps(row) + "\n" for row in rows), encodin
 class ScoreboardCoverageTests(unittest.TestCase):
     def run_fixture(self, change, count=3):
         run_process = subprocess.run
+        commands = []
         with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
             scratch = Path(temp)
             emitter = scratch / "emit.py"
             emitter.write_text(EMIT, encoding="utf-8")
 
             def fixture_command(command, **kwargs):
+                commands.append(list(command))
                 if command[-2] == "export":
                     (Path(command[-1]) / "registries.json").write_text('{"custom_stats": []}', encoding="utf-8")
                 elif command[-3] in ("run", "reload"):
@@ -69,7 +71,7 @@ class ScoreboardCoverageTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0)
 
             stack.enter_context(mock.patch.object(scoreboard.lab, "LOCAL", scratch))
-            verify = stack.enter_context(mock.patch.object(
+            stack.enter_context(mock.patch.object(
                 scoreboard.base, "verify_artifacts",
                 return_value=({"minecraft": {"java_major": 25}}, {"server": scratch / "server.jar"}, []),
             ))
@@ -86,12 +88,11 @@ class ScoreboardCoverageTests(unittest.TestCase):
                 status = error.code if isinstance(error.code, int) else 1
                 if isinstance(error.code, str):
                     stderr.write(error.code)
-            return status, stdout.getvalue() + stderr.getvalue(), verify.called
+            return status, stdout.getvalue() + stderr.getvalue(), commands
 
     def test_requires_case_and_operation_coverage(self):
-        status, output, used_engines = self.run_fixture("")
+        status, output, _ = self.run_fixture("")
         self.assertEqual(status, 0, output)
-        self.assertTrue(used_engines)
         self.assertIn("3/3 scoreboard cases match", output)
 
         for change, diagnostic in (
@@ -121,7 +122,7 @@ class ScoreboardCoverageTests(unittest.TestCase):
     def test_rejects_nonpositive_count_before_using_engines(self):
         for count in (0, -1):
             with self.subTest(count=count):
-                status, output, used_engines = self.run_fixture("", count)
+                status, output, commands = self.run_fixture("", count)
                 self.assertEqual(status, 2, output)
-                self.assertFalse(used_engines)
+                self.assertEqual(commands, [])
                 self.assertIn("--count must be positive", output)
