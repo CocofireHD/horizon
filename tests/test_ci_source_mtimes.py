@@ -100,11 +100,12 @@ class SourceMtimesTests(unittest.TestCase):
         self.git("config", "core.autocrlf", "false")
         attributes = self.root / ".gitattributes"
         attributes.write_bytes(b"src/value.txt text eol=lf\n")
+        unaffected = self.root / "unchanged.txt"
+        unaffected.write_bytes(b"unchanged\n")
         self.commit()
         source = self.root / "src/value.txt"
         source.unlink()
         self.git("checkout-index", "--force", "--", "src/value.txt")
-        unaffected = self.root / ".gitignore"
         restore_and_snapshot(self.root, self.snapshot)
         old_source = source.stat().st_mtime_ns
         old_unaffected = unaffected.stat().st_mtime_ns
