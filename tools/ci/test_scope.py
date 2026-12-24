@@ -151,6 +151,15 @@ def under(path, folder):
     return path == folder or path.startswith(folder + "/")
 
 
+def is_documentation(path):
+    return (path.startswith("docs/") or path.endswith(".md")) and not path.startswith(".github/")
+
+
+def reading_packages(path, table):
+    """The packages declared to read this path, without consulting Cargo metadata."""
+    return {name for name, paths in table.items() if any(under(path, entry) for entry in paths)}
+
+
 class Workspace:
     def __init__(self, metadata):
         root = metadata["workspace_root"]
@@ -182,7 +191,7 @@ class Workspace:
 
     def readers(self, path, table=None):
         table = READERS if table is None else table
-        return {name for name, paths in table.items() if name in self.dirs and any(under(path, p) for p in paths)}
+        return self.dirs.keys() & reading_packages(path, table)
 
     def scope(self, paths):
         """The packages to test, or None for the whole workspace."""
@@ -193,8 +202,7 @@ class Workspace:
             owners = self.owners(path)
             chosen |= owners
             # Documentation nobody builds from, unless a test reads it (READERS) or a crate owns it.
-            inert = (path.startswith("docs/") or path.endswith(".md")) and not path.startswith(".github/")
-            if not owners and not inert:
+            if not owners and not is_documentation(path):
                 return None
         todo = list(chosen)
         while todo:
