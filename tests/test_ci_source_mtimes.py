@@ -67,6 +67,66 @@ class SourceMtimesTests(unittest.TestCase):
         restore_and_snapshot(self.root, self.snapshot)
         self.assertGreater(source.parent.stat().st_mtime_ns, before)
 
+    def test_line_ending_settings_changes_invalidate_mtimes(self):
+        source = self.root / "src/value.txt"
+        (self.root / ".gitattributes").write_bytes(b"* text\n")
+        self.commit()
+        for setting, value in (("core.autocrlf", "true"), ("core.eol", "crlf")):
+            with self.subTest(setting=setting):
+                self.git("config", "core.autocrlf", "false")
+                self.git("config", "core.eol", "lf")
+                source.unlink()
+                self.git("checkout-index", "--force", "--", "src/value.txt")
+                self.assertEqual(source.read_bytes(), b"original\n")
+                restore_and_snapshot(self.root, self.snapshot)
+                original = source.stat().st_mtime_ns
+
+                self.git("config", setting, value)
+                source.unlink()
+                self.git("checkout-index", "--force", "--", "src/value.txt")
+                self.assertEqual(source.read_bytes(), b"original\r\n")
+                self.git("diff", "--exit-code", "HEAD", "--")
+                os.utime(source, ns=(1, 1))
+                restore_and_snapshot(self.root, self.snapshot)
+                changed = source.stat().st_mtime_ns
+                self.assertGreater(changed, original)
+
+                # The next checkout under the same settings can still use the rebuilt artifacts.
+                os.utime(source, ns=(1, 1))
+                restore_and_snapshot(self.root, self.snapshot)
+                self.assertEqual(source.stat().st_mtime_ns, changed)
+
+    def test_line_ending_attribute_changes_invalidate_the_affected_file(self):
+        self.git("config", "core.autocrlf", "false")
+        attributes = self.root / ".gitattributes"
+        attributes.write_bytes(b"src/value.txt text eol=lf\n")
+        self.commit()
+        source = self.root / "src/value.txt"
+        source.unlink()
+        self.git("checkout-index", "--force", "--", "src/value.txt")
+        unaffected = self.root / ".gitignore"
+        restore_and_snapshot(self.root, self.snapshot)
+        old_source = source.stat().st_mtime_ns
+        old_unaffected = unaffected.stat().st_mtime_ns
+
+        attributes.write_bytes(b"src/value.txt text eol=crlf\n")
+        self.commit()
+        source.unlink()
+        self.git("checkout-index", "--force", "--", "src/value.txt")
+        self.assertEqual(source.read_bytes(), b"original\r\n")
+        os.utime(unaffected, ns=(1, 1))
+        restore_and_snapshot(self.root, self.snapshot)
+        self.assertGreater(source.stat().st_mtime_ns, old_source)
+        self.assertEqual(unaffected.stat().st_mtime_ns, old_unaffected)
+
+    def test_a_legacy_snapshot_without_checkout_context_is_not_reused(self):
+        source = self.root / "src/value.txt"
+        mode, _, oid = self.git("ls-tree", "HEAD", "--", "src/value.txt").decode().split("\t")[0].split()
+        self.snapshot.parent.mkdir()
+        self.snapshot.write_text(json.dumps({"src/value.txt": [f"{mode} {oid}", 1]}))
+        restore_and_snapshot(self.root, self.snapshot)
+        self.assertGreater(source.stat().st_mtime_ns, 1)
+
     @unittest.skipIf(os.name == "nt", "creating a symlink needs a privilege on Windows")
     def test_modified_checkout_is_refused_and_symlinks_are_not_followed(self):
         external = self.root / "untracked.txt"
