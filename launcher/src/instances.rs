@@ -1624,7 +1624,7 @@ fn use_version_in(
 }
 
 /// Instances' pins and resolved builds that must survive cleanup. A failed read must veto removal.
-fn used_versions(
+pub(crate) fn used_versions(
     installed: &[String],
     settings: &backend::Settings,
 ) -> Result<impl Iterator<Item = (String, String)>, String> {
