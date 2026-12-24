@@ -442,6 +442,21 @@ def _find_json(text: str):
     return None
 
 
+def _json_value(candidates, key):
+    """Find the requested path in the first JSON source that contains it."""
+    for candidate in candidates:
+        if not candidate:
+            continue
+        data = _find_json(candidate)
+        if data is None:
+            continue
+        try:
+            return _walk(data, key)
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+    raise KeyError(key)
+
+
 def extract_value(run_dir: Path, stem: str, cfg: dict, what: str):
     """Extract metric (or checksum) for one run stem per cfg.
 
@@ -454,13 +469,12 @@ def extract_value(run_dir: Path, stem: str, cfg: dict, what: str):
     if jf.is_file():
         json_text = jf.read_text(errors="replace")
     if what == "metric":
-        if cfg.get("metric_json_key"):
-            for cand in (json_text, text):
-                if cand:
-                    data = _find_json(cand)
-                    if data is not None:
-                        return float(_walk(data, cfg["metric_json_key"]))
-            raise ValueError(f"{stem}: metric key {cfg['metric_json_key']!r} not found")
+        key = cfg.get("metric_json_key")
+        if key:
+            try:
+                return float(_json_value((json_text, text), key))
+            except KeyError:
+                raise ValueError(f"{stem}: metric key {key!r} not found") from None
         if cfg.get("metric_regex"):
             m = re.search(cfg["metric_regex"], text)
             if not m:
@@ -477,11 +491,10 @@ def extract_value(run_dir: Path, stem: str, cfg: dict, what: str):
         if not key and not regex:
             return None
         if key:
-            for cand in (json_text, text):
-                if cand:
-                    data = _find_json(cand)
-                    if data is not None:
-                        return str(_walk(data, key))
+            try:
+                return str(_json_value((json_text, text), key))
+            except KeyError:
+                pass
         if regex:
             m = re.search(regex, text)
             return m.group("value") if m else None
