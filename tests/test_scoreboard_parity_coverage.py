@@ -60,6 +60,17 @@ if (change, stage) in {
 }:
     rows.pop()
 
+if change.startswith("late-rust-error") or change == "many-vanilla-errors":
+    if stage == "vanilla":
+        for case in range(6 if change == "many-vanilla-errors" else 5):
+            rows[case] = {"case": case, "error": f"vanilla fixture failed at case {case}"}
+    elif stage == "rust" and change.startswith("late-rust-error"):
+        rows[5] = {"case": 5, "error": "late Rust fixture failed"}
+        if change == "late-rust-error-missing":
+            rows.pop()
+        elif change == "late-rust-error-reordered":
+            rows[5], rows[6] = rows[6], rows[5]
+
 Path(output).write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 """
 
@@ -149,6 +160,27 @@ class ScoreboardCoverageTests(unittest.TestCase):
                 self.assertNotIn("scoreboard parity ok", output)
                 for diagnostic in diagnostics:
                     self.assertIn(diagnostic, output)
+
+    def test_early_exit_reports_horizon_error_after_five_vanilla_errors(self):
+        for change, coverage in (
+            ("late-rust-error", None),
+            ("late-rust-error-missing", "rust.jsonl: expected 7 cases, got 6"),
+            ("late-rust-error-reordered", "rust.jsonl: row 6: expected case 5, got 6"),
+        ):
+            with self.subTest(change=change):
+                status, output, _ = self.run_fixture(change, count=7)
+                self.assertEqual(status, 1, output)
+                for case in range(5):
+                    self.assertIn(f"ORACLE ERROR {case} vanilla fixture failed at case {case}", output)
+                self.assertIn("ORACLE ERROR 5 horizon: late Rust fixture failed", output)
+                if coverage:
+                    self.assertIn(coverage, output)
+
+    def test_completed_comparison_limits_oracle_error_details(self):
+        status, output, _ = self.run_fixture("many-vanilla-errors", count=7)
+        self.assertEqual(status, 1, output)
+        self.assertEqual(output.count("ORACLE ERROR "), 5, output)
+        self.assertIn("6 oracle errors", output)
 
     def test_rejects_nonpositive_count_before_using_engines(self):
         for count in (0, -1):

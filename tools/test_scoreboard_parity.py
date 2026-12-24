@@ -222,8 +222,8 @@ def first_difference(a, b, path=''):
     return None if a == b else (path, a, b)
 
 
-def report_oracle_errors(errors):
-    for case, message in sorted(errors, key=lambda error: error[0])[:5]:
+def report_oracle_errors(errors, *, limit=None):
+    for case, message in sorted(errors, key=lambda error: error[0])[:limit]:
         print('ORACLE ERROR', case, message)
 
 
@@ -320,7 +320,7 @@ def main():
             if d:
                 bad.append((v['case'], what, d))
                 break
-    report_oracle_errors(errors)
+    report_oracle_errors(errors, limit=5)
     ops_of = {c['case']: c['ops'] for c in chosen}
     for case, what, (path, a, b) in bad[:args.detail]:
         print(f'MISMATCH case {case} in {what} at {path}')
