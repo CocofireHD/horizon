@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 START = re.compile(r"Command::new\(")
 END = re.compile(r"\.\s*(?:status|output|spawn)\s*\(\s*\)")
 SELECTS = re.compile(r'"--(?:include-)?ignored"')
-EXACT = '"--exact"'
+EXACT = re.compile(r'(?:\br(?P<hashes>#*)"--exact"(?P=hashes)|"--exact")')
 ARGUMENTS = frozenset({"--exact", "--ignored", "--include-ignored"})
 SINGLE_ARG = re.compile(r"\.\s*arg\s*\(\s*$")
 SKIP = re.compile(r"//\s*reexec_include_ignored:\s*skip\b")
@@ -47,7 +47,7 @@ def reruns(lines):
                 # Run where it is built, or returned built (a helper ending in `}` at or above its indentation).
                 closes = end > index and lines[end].strip() == "}" and len(lines[end]) - len(lines[end].lstrip()) < indent
                 if END.search(lines[end]) or closes:
-                    if any(EXACT in text for text in lines[index:end + 1]):
+                    if any(EXACT.search(text) for text in lines[index:end + 1]):
                         found.append((index, end))
                     break
     return found
@@ -60,7 +60,7 @@ def missing(lines):
     for start, end in reruns(lines):
         command = "\n".join(lines[start:end + 1])
         arguments = rust_tests.blank(command, keep=ARGUMENTS)
-        if EXACT in arguments and not SELECTS.search(arguments) and not SKIP.search(command):
+        if EXACT.search(arguments) and not SELECTS.search(arguments) and not SKIP.search(command):
             found.append((start, end))
     return found
 
@@ -69,18 +69,18 @@ def fix(lines):
     for start, end in missing(lines):
         command = "\n".join(lines[start:end + 1])
         arguments = rust_tests.blank(command, keep=ARGUMENTS)
-        exact = arguments.index(EXACT)
-        if arg := SINGLE_ARG.search(arguments, 0, exact):
+        exact = EXACT.search(arguments)
+        if arg := SINGLE_ARG.search(arguments, 0, exact.start()):
             # Keep the original .arg call, including any comments and line breaks around its argument.
             offset = arg.start()
             insert = '.arg("--include-ignored")'
         else:
-            offset = exact
+            offset = exact.start()
             insert = '"--include-ignored", '
         index = start + command.count("\n", 0, offset)
         column = offset - command.rfind("\n", 0, offset) - 1
         line = lines[index]
-        if offset == exact and line.strip() == f"{EXACT},":
+        if offset == exact.start() and line.strip() == f"{exact.group()},":
             insert = f'"--include-ignored",\n{line[:column]}'
         lines[index] = line[:column] + insert + line[column:]
     return lines
