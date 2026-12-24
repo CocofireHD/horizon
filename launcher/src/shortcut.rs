@@ -352,7 +352,7 @@ fn write_mac_bundle(
     let desktop = path.parent().expect("a shortcut is inside the desktop");
     fs::create_dir_all(desktop).map_err(fail)?;
     let staging = tempfile::tempdir_in(desktop).map_err(fail)?;
-    let bundle = staging.path().join("replacement.app");
+    let bundle = staging.path().join(path.file_name().unwrap());
     for (inside, bytes, program) in mac_app(exe, id, name) {
         write(&bundle.join(inside), &bytes, program)?;
     }
