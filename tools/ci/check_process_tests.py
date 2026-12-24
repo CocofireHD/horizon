@@ -24,14 +24,18 @@ nothing.
 
 Usage: check_process_tests.py [--list]   (--list: tab-separated `path line test packages how` of every offender)
 """
+import itertools
 import re
 import subprocess
 import sys
 import tomllib
+from bisect import bisect_right
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.ci import check_game_boot_tests, rust_tests  # noqa: E402
+from tools.layering.rust_text import use_leaves  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SPAWNS = Path(__file__).with_name("process-spawns.txt")
@@ -39,11 +43,20 @@ SPAWN = re.compile(r"\.\s*spawn\s*\(\s*\)")
 FINISH = re.compile(r"\.\s*(?:output|status)\s*\(\s*\)")
 BUILDS = re.compile(r"\bCommand\b|\.\s*(?:args?|env|current_dir)\s*\(")
 COMMAND = re.compile(r"\bCommand\b")
-COMMAND_IMPORT = re.compile(r"\buse\s+(?:::\s*)?std\s*::\s*process\s*::\s*(\{[^{};]*\}|[^{};]+)\s*;")
-COMMAND_ALIAS = re.compile(r"\s*(?:r#)?Command\s+as\s+((?:r#)?[^\s,{}]+)\s*")
+COMMAND_ALIAS = re.compile(r"\bCommand\s+as\b")
+COMMAND_PATH = ("std", "process", "Command")
+IDENT = r"(?:r#)?[^\W\d]\w*"
+SCOPE_EVENT = re.compile(
+    rf"\buse\s+(?P<imports>[^;]+);|(?P<module>\bmod\s+{IDENT}\s*\{{)"
+    rf"|\b(?:struct|enum|union|trait|type|mod)\s+(?P<binding>{IDENT})|(?P<brace>[{{}}])"
+)
+RUST_TOKEN = re.compile(rf"{IDENT}|::|==|=>|[^\s]")
+COMMAND_METHODS = {"arg", "args", "env", "envs", "env_remove", "env_clear", "current_dir", "stdin", "stdout", "stderr"}
 # Kept unblanked by rust_tests.functions(keep=...), so `#[cfg(target_os = "windows")]` is seen.
 WINDOWS = frozenset({"windows"})
 WINDOWS_ONLY = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:windows|target_os\s*=\s*\"windows\")\s*\)\s*\]")
+# Any attribute `Function.is_test` accepts. A file without one has no test to report, and is not parsed.
+TEST_HINT = re.compile(r"#\s*\[\s*(?:\w+\s*::\s*)*test\b")
 # The crates/horizon-client tree also builds horizon-client-lib (its [lib] path reaches into it).
 SHARED = {"crates/horizon-client": ("horizon-client", "horizon-client-lib")}
 
@@ -67,41 +80,153 @@ def local_call(name):
                       + r"\s*(?:::\s*<[^(){};]*>\s*)?\(")
 
 
-def command_alias_constructors(source):
-    """Match constructors for explicit, possibly grouped standard process Command imports."""
-    for imports in COMMAND_IMPORT.findall(source):
-        imports = imports.strip().removeprefix("{").removesuffix("}")
-        for item in imports.split(","):
-            if alias := COMMAND_ALIAS.fullmatch(item):
-                name = alias[1].removeprefix("r#")
-                if name.isidentifier() and name != "_":
-                    yield check_game_boot_tests.call(f"{name}::new")
+def command_alias_scopes(source):
+    """Resolve explicit process aliases to their lexical block or module."""
+    events = list(SCOPE_EVENT.finditer(source))
+    imports = {event.start(): use_leaves(event["imports"].replace("r#", ""))
+               for event in events if event["imports"]}
+    names = {name for leaves in imports.values() for path, name in leaves
+             if path == COMMAND_PATH and name not in ("Command", "_")}
+    if not names:
+        return names, None
+
+    frames = [({},)]
+    offsets, scopes = [0], [frames[-1]]
+    for event in events:
+        if event["imports"]:
+            frames[-1][-1].update((name, path == COMMAND_PATH) for path, name in imports[event.start()]
+                                   if name in names)
+            continue
+        if binding := event["binding"]:
+            name = binding.removeprefix("r#")
+            if name in names:
+                frames[-1][-1][name] = False
+            continue
+        if event["module"]:
+            frames.append(({},))  # A child module has its own import namespace.
+        elif event["brace"] == "{":
+            frames.append((*frames[-1], {}))
+        elif len(frames) > 1:
+            frames.pop()
+        offsets.append(event.end())
+        scopes.append(frames[-1])
+
+    def resolves(offset, name):
+        frames = scopes[bisect_right(offsets, offset) - 1]
+        return next((frame[name] for frame in reversed(frames) if name in frame), False)
+
+    return names, resolves
+
+
+def command_alias_activity(body, body_start, names, resolves):
+    """Find a finishing call and any builder calls on known command alias receivers."""
+    tokens = list(RUST_TOKEN.finditer(body))
+    values = [token[0].removeprefix("r#") for token in tokens] + ["", "", ""]
+    ends, groups = {}, []
+    for i, value in enumerate(values):
+        if value in ("(", "[", "{"):
+            groups.append(i)
+        elif value in (")", "]", "}") and groups:
+            ends[groups.pop()] = i + 1
+    bindings, builder_calls = [{}], set()
+
+    def expression(start):
+        if start >= len(tokens) or (start and values[start - 1] in (".", "::")):
+            return False, False
+        name = values[start]
+        if (name in names and values[start + 1:start + 4] == ["::", "new", "("]
+                and resolves(body_start + tokens[start].start(), name)):
+            after = ends.get(start + 3)
+        elif next((block[name] for block in reversed(bindings) if name in block), False):
+            after = start + 1
+        else:
+            return False, False
+        while after is not None and values[after] == "." and values[after + 2] == "(":
+            method = values[after + 1]
+            if method in ("status", "output"):
+                return False, True
+            if method not in COMMAND_METHODS:
+                return False, False
+            builder_calls.add(tokens[after].start())
+            after = ends.get(after + 2)
+        return after is not None, False
+
+    for i, value in enumerate(values[:len(tokens)]):
+        if value == "{":
+            bindings.append({})
+        elif value == "}" and len(bindings) > 1:
+            bindings.pop()
+        elif value == "let":
+            name_at = i + (2 if values[i + 1] == "mut" else 1)
+            name, after = values[name_at], name_at + 1
+            if name.isidentifier() and values[after] in (":", "=", ";"):
+                while values[after] not in ("=", ";", "{", "}", ""):
+                    after += 1
+                builder, ran = expression(after + 1) if values[after] == "=" else (False, False)
+                if ran:
+                    return True, builder_calls
+                bindings[-1][name] = builder
+        elif value.isidentifier():
+            if values[i + 1] == "=" and values[i - 1] not in ("let", "mut", ".", "::"):
+                scope = next((block for block in reversed(bindings) if value in block), None)
+                if scope is not None:
+                    scope[value], ran = expression(i + 2)
+                    if ran:
+                        return True, builder_calls
+            elif expression(i)[1]:
+                return True, builder_calls
+    return False, builder_calls
 
 
 def offenders_in(source, listed):
     """(test function, how it starts a process) for every un-ignored test in `source` that starts one."""
+    if not TEST_HINT.search(source):
+        return []
     # A listed helper imported under another name (`use crate::leases::isolated_test as isolated;`) is listed too.
-    names = [*listed, *(alias for name in listed
-                        for alias in re.findall(rf"\b{re.escape(name.rsplit('::', 1)[-1])}\s+as\s+(\w+)", source))]
+    names = [*listed, *(alias for name in listed if (short := name.rsplit("::", 1)[-1]) in source
+                        # `\b` written as a lookbehind after the name, so the search can jump from name to name.
+                        for alias in re.findall(rf"{re.escape(short)}(?<!\w{re.escape(short)})\s+as\s+(\w+)", source))]
     # A `Command` in a comment or a string literal is not a constructed process (the bodies checked below are
     # already blanked by rust_tests.functions), so decide this on a comment/string-free view of the source.
-    clean = rust_tests.blank(source)
-    command = bool(COMMAND.search(clean))
-    if not SPAWN.search(source) and not command and not any(
+    # Plain substrings first, as rust_tests.blank is slow and most test files have nothing to find.
+    spawns = "spawn" in source and bool(SPAWN.search(source))
+    clean = rust_tests.blank(source) if "Command" in source else ""
+    command = bool(clean and COMMAND.search(clean))
+    if not spawns and not command and not any(
             all(part in source for part in name.split("::")) for name in names):
         return []
-    constructors = tuple(command_alias_constructors(clean)) if command else ()
-    patterns = {name: check_game_boot_tests.call(name) for name in names}
-    found = rust_tests.functions(source, WINDOWS)
+    aliases, resolves = command_alias_scopes(clean) if command and COMMAND_ALIAS.search(clean) else ((), None)
+    # A regex search per function and name is most of the scan's time: a body without the name's last part can't match.
+    patterns = {name: (name.rsplit("::", 1)[-1], check_game_boot_tests.call(name)) for name in names}
+    body_starts = [] if aliases else None
+    found = rust_tests.functions(source, WINDOWS, body_starts=body_starts)
+    alias_activity = {
+        id(function): command_alias_activity(function.body, offset, aliases, resolves)
+        for function, offset in zip(found, body_starts or ())
+        if FINISH.search(function.body) and any(alias in function.body for alias in aliases)
+    }
     starting = {}
 
     def how(function):
         body = function.body
-        if SPAWN.search(body) or (command and FINISH.search(body)
-                                  and (BUILDS.search(body) or any(pattern.search(body) for pattern in constructors))):
+        ran_alias, alias_builders = alias_activity.get(id(function), (False, ()))
+        if SPAWN.search(body) or ran_alias:
             return "runs a Command"
-        return next((name for name, pattern in patterns.items() if pattern.search(function.body)), None) or next(
-            (f"{name} -> {chain}" for name, chain in starting.items() if local_call(name).search(function.body)), None)
+        if command and FINISH.search(body):
+            # Alias constructors and their builder calls need an actual finishing call on the same receiver.
+            direct_body = body
+            if aliases and "use" in body:
+                direct_body = check_game_boot_tests.USE.sub(lambda match: " " * len(match[0]), body)
+            if alias_builders:
+                builds_direct = any(match.start() not in alias_builders for match in BUILDS.finditer(direct_body))
+            else:
+                builds_direct = BUILDS.search(direct_body)
+            if builds_direct:
+                return "runs a Command"
+        return next((name for name, (short, pattern) in patterns.items()
+                     if short in body and pattern.search(body)), None) or next(
+            (f"{name} -> {chain}" for name, chain in starting.items()
+             if name in body and local_call(name).search(body)), None)
 
     changed = True
     while changed:
@@ -115,6 +240,11 @@ def offenders_in(source, listed):
             and (chain := how(function))]
 
 
+def scan(path, listed):
+    """`offenders_in` of one file, for the process pool."""
+    return offenders_in(Path(path).read_text(errors="replace"), listed)
+
+
 def offenders(root=ROOT):
     """(path, function, how, packages) for every un-ignored test of the game workspace that starts a process."""
     listed = spawn_names()
@@ -123,13 +253,16 @@ def offenders(root=ROOT):
         folders[member] = SHARED.get(member, (tomllib.loads((root / member / "Cargo.toml").read_text())["package"]["name"],))
     tracked = subprocess.run(["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True,
                              text=True, check=True).stdout.split("\0")
-    found = []
+    files = []
     for path in sorted(filter(None, tracked)):
         folder = max((member for member in folders if path.startswith(member + "/")), key=len, default=None)
         if folder is not None:
-            for function, chain in offenders_in((root / path).read_text(errors="replace"), listed):
-                found.append((path, function, chain, folders[folder]))
-    return found
+            files.append((path, folders[folder]))
+    # A file is read on its own, so the scan runs on every core.
+    with ProcessPoolExecutor() as pool:
+        results = pool.map(scan, [str(root / path) for path, _ in files], itertools.repeat(listed), chunksize=16)
+        return [(path, function, chain, packages)
+                for (path, packages), found in zip(files, results) for function, chain in found]
 
 
 def main(arguments):

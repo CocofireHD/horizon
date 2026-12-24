@@ -80,6 +80,9 @@ class ProcessTests(unittest.TestCase):
             tools.mkdir(parents=True)
             for name in ("check_process_tests.py", "check_game_boot_tests.py", "rust_tests.py", "process-spawns.txt"):
                 shutil.copyfile(ROOT / "tools/ci" / name, tools / name)
+            layering = root / "tools/layering"
+            layering.mkdir()
+            shutil.copyfile(ROOT / "tools/layering/rust_text.py", layering / "rust_text.py")
             (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/fixture"]\n', encoding="utf-8")
             package = root / "crates/fixture"
             (package / "src").mkdir(parents=True)
@@ -88,6 +91,7 @@ class ProcessTests(unittest.TestCase):
             rust.write_text(textwrap.dedent("""\
                 use std::process::Command as ChildCommand;
                 use std::process::{Stdio, Command as GroupedCommand};
+                use std::{process::{Command as NestedCommand}};
                 use crate::ui::Command as UiCommand;
 
                 mod ui {
@@ -101,7 +105,37 @@ class ProcessTests(unittest.TestCase):
                 #[test] fn direct() { std::process::Command::new("not-run").status().unwrap(); }
                 #[test] fn alias_status() { ChildCommand::new("not-run").status().unwrap(); }
                 #[test] fn alias_output() { GroupedCommand::new("not-run").output().unwrap(); }
-                #[test] fn builder_only() { let _builder = ChildCommand::new("not-run"); }
+                #[test] fn alias_nested() { NestedCommand::new("not-run").status().unwrap(); }
+                #[test] fn alias_local() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.status().unwrap();
+                }
+                #[test] fn builder_only() {
+                    let _builder = ChildCommand::new("not-run");
+                    UiCommand::new().status();
+                }
+                #[test] fn configured_builder_only() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.arg("unused");
+                    UiCommand::new().status();
+                }
+                #[test] fn shadowed_alias() {
+                    use crate::ui::Command as ChildCommand;
+                    ChildCommand::new().status();
+                }
+                #[test] fn rebound_builder() {
+                    let builder = ChildCommand::new("not-run");
+                    let builder = UiCommand::new();
+                    builder.status();
+                }
+                mod process_support {
+                    use std::process::Command as Builder;
+                    #[test] fn module_alias() { Builder::new("not-run").status().unwrap(); }
+                }
+                mod sibling {
+                    type Builder = crate::ui::Command;
+                    #[test] fn different_builder() { Builder::new().status(); }
+                }
                 #[test] fn ui_status() {
                     // use std::process::Command as UiCommand;
                     let _example = "use std::process::Command as UiCommand;";
@@ -115,8 +149,8 @@ class ProcessTests(unittest.TestCase):
             )
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("3 unignored tests start a process", result.stdout)
-        for name in ("direct", "alias_status", "alias_output"):
+        self.assertIn("6 unignored tests start a process", result.stdout)
+        for name in ("direct", "alias_status", "alias_output", "alias_nested", "alias_local", "module_alias"):
             self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):

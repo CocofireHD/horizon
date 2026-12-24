@@ -116,8 +116,8 @@ def matching_brace(text, start):
     return len(text)
 
 
-def functions(source, keep=frozenset()):
-    """Every function with a body in `source`, nested ones included (a nested one's text is also its parent's)."""
+def functions(source, keep=frozenset(), *, body_starts=None):
+    """Every function with a body, optionally recording the source offset of each body."""
     text = blank(source, keep)
     found = []
     for match in FN.finditer(text):
@@ -159,4 +159,6 @@ def functions(source, keep=frozenset()):
         attributes = tuple(re.sub(r"\s+", "", path) for path in ATTRIBUTE.findall(prefix))
         found.append(Function(match[1], text.count("\n", 0, match.start()) + 1, attributes, prefix,
                               text[brace + 1:end - 1]))
+        if body_starts is not None:
+            body_starts.append(brace + 1)
     return found
