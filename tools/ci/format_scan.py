@@ -12,6 +12,7 @@ its own check.
 """
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -33,15 +34,37 @@ def windows_command_units(command: list[str]) -> int:
     return len(quoted.encode("utf-16-le", errors="surrogatepass")) // 2 + 1
 
 
-def windows_rustfmt_commands(files):
+def windows_rustfmt_prefix_units(root: Path) -> int:
+    # Keep running the formatter selected by PATH, even when it is a wrapper around another toolchain.
     prefix_units = windows_command_units(RUSTFMT)
+    if selected := shutil.which(RUSTFMT[0]):
+        selected_command = [str(Path(selected).absolute()), *RUSTFMT[1:]]
+        prefix_units = max(prefix_units, windows_command_units(selected_command))
+    if rustup := shutil.which("rustup"):
+        try:
+            probe = subprocess.run([rustup, "which", RUSTFMT[0]], cwd=root, capture_output=True,
+                                   encoding="utf-8", errors="replace", timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return prefix_units
+        forwarded = probe.stdout.strip()
+        if probe.returncode == 0 and forwarded:
+            forwarded_units = windows_command_units([forwarded, *RUSTFMT[1:]])
+            # Rust's Windows process launcher quotes the executable even when no spaces require it.
+            if " " not in forwarded and "\t" not in forwarded:
+                forwarded_units += 2
+            prefix_units = max(prefix_units, forwarded_units)
+    return prefix_units
+
+
+def windows_rustfmt_commands(files, prefix_units, oversized):
     units = prefix_units
     chunk = []
     for path in files:
         # When appending an argument, a separating space replaces its standalone terminating NUL.
         path_units = windows_command_units([path])
         if prefix_units + path_units > WINDOWS_COMMAND_LIMIT:
-            raise ValueError(f"{path}: cannot fit in a Windows rustfmt command line")
+            oversized.append(path)
+            continue
         if len(chunk) == CHUNK or units + path_units > WINDOWS_COMMAND_LIMIT:
             yield RUSTFMT + chunk
             chunk = []
@@ -52,7 +75,7 @@ def windows_rustfmt_commands(files):
         yield RUSTFMT + chunk
 
 
-def commands(root: Path, *, windows: bool = False) -> list[list[str]]:
+def commands(root: Path, *, windows: bool = False, oversized: list[str] | None = None) -> list[list[str]]:
     workspace = [["cargo", "fmt", "--all", "--", "--check"]]
     if windows:
         # cargo fmt --all sends every target path to one rustfmt invocation per edition.
@@ -63,21 +86,21 @@ def commands(root: Path, *, windows: bool = False) -> list[list[str]]:
                      for package in json.loads(metadata)["packages"]]
     files = sorted(path.relative_to(root).as_posix() for tree in TREES for path in (root / tree).rglob("*.rs"))
     files += sorted(path.relative_to(root).as_posix() for pattern in DISCOVERED for path in root.glob(pattern))
-    if windows:
-        return workspace + list(windows_rustfmt_commands(files))
+    if windows and files:
+        prefix_units = windows_rustfmt_prefix_units(root)
+        return workspace + list(windows_rustfmt_commands(files, prefix_units, oversized if oversized is not None else []))
     return workspace + [
         RUSTFMT + files[start:start + CHUNK] for start in range(0, len(files), CHUNK)]
 
 
 def main() -> int:
-    try:
-        checks = commands(ROOT, windows=sys.platform == "win32")
-    except ValueError as error:
-        print(f"format_scan: {error}", file=sys.stderr)
-        return 1
-    failed = [command for command in checks if subprocess.run(command, cwd=ROOT).returncode != 0]
+    oversized = []
+    checks = commands(ROOT, windows=sys.platform == "win32", oversized=oversized)
+    for path in oversized:
+        print(f"format_scan: {path}: cannot fit in a Windows rustfmt command line", file=sys.stderr)
+    failed = len(oversized) + sum(subprocess.run(command, cwd=ROOT).returncode != 0 for command in checks)
     if failed:
-        print(f"format_scan: {len(failed)} formatting check(s) failed; the differences are above.", file=sys.stderr)
+        print(f"format_scan: {failed} formatting check(s) failed; the differences are above.", file=sys.stderr)
     return 1 if failed else 0
 
 
