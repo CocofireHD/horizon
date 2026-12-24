@@ -89,8 +89,13 @@ def _modules(ts, file=""):
 
 def _skip_group(ts, i, open_, close):
     """Index just past the group opened at `i`."""
+    delimiters = {'(': ')', '[': ']', '{': '}'}
     depth = 0
     while i < len(ts):
+        if open_ == '<' and ts[i] in delimiters:
+            # A const expression inside a type can contain comparison or shift operators.
+            i = _skip_group(ts, i, ts[i], delimiters[ts[i]])
+            continue
         depth += (ts[i] == open_) - (ts[i] == close)
         i += 1
         if not depth:
@@ -244,24 +249,34 @@ def defaults_and_constructors(source, file=""):
         key = (file, modules[i] + path)
         end = _skip_group(ts, j, '{', '}')
         body = ts[j + 1:end - 1]
-        for k in range(len(body) - 1):
-            if body[k] == 'pub' and (body[k + 1] == 'fn' or body[k + 1:k + 3] == ['const', 'fn']):
-                params_at = body.index('(', k)
-                params_end = _skip_group(body, params_at, '(', ')')
-                if _has_receiver(body[params_at + 1:params_end - 1]):
-                    continue
-                ret = []
-                m = params_end
-                if m < len(body) and body[m] == '->':
+        for k, token in enumerate(body):
+            if token != 'pub':
+                continue
+            fn_at = k + 1
+            if body[fn_at:fn_at + 1] == ['const']:
+                fn_at += 1
+            if body[fn_at:fn_at + 1] != ['fn']:
+                continue
+            params_at = fn_at + 2  # Skip `fn` and the function name.
+            if body[params_at:params_at + 1] == ['<']:
+                params_at = _skip_group(body, params_at, '<', '>')
+            if body[params_at:params_at + 1] != ['(']:
+                continue
+            params_end = _skip_group(body, params_at, '(', ')')
+            if _has_receiver(body[params_at + 1:params_end - 1]):
+                continue
+            ret = []
+            m = params_end
+            if m < len(body) and body[m] == '->':
+                m += 1
+                while m < len(body) and body[m] not in ('{', 'where', ';'):
+                    ret.append(body[m])
                     m += 1
-                    while m < len(body) and body[m] not in ('{', 'where', ';'):
-                        ret.append(body[m])
-                        m += 1
-                for value in (['Self'], [name]):
-                    if (ret == value or ret == ['Option', '<'] + value + ['>']
-                            or (ret[:2] == ['Result', '<'] and ret[2:3] == value
-                                and ret[3:4] == [','] and ret[-1:] == ['>'])):
-                        constructors.add(key)
+            for value in (['Self'], [name]):
+                if (ret == value or ret == ['Option', '<'] + value + ['>']
+                        or (ret[:2] == ['Result', '<'] and ret[2:3] == value
+                            and ret[3:4] == [','] and ret[-1:] == ['>'])):
+                    constructors.add(key)
     return defaults, constructors
 
 

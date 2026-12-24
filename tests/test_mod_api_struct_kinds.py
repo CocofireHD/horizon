@@ -118,6 +118,12 @@ pub struct ConstValue { pub x: u8 }
 impl ConstValue { pub const fn new(x: u8) -> Self { Self { x } } }
 pub struct OrdinaryValue { pub x: u8 }
 impl OrdinaryValue { pub fn new(x: u8) -> Self { Self { x } } }
+pub struct GenericValue { pub x: u8 }
+impl GenericValue { pub fn new<F: Fn() -> u8>(f: F) -> Self { Self { x: f() } } }
+pub struct GenericConstValue { pub x: u8 }
+impl GenericConstValue {
+    pub const fn new<F: Fn() -> [u8; { 4 >> 1 }] + Copy>(_: F) -> Self { Self { x: 0 } }
+}
 pub struct PrivateValue { pub x: u8 }
 impl PrivateValue { const fn new(x: u8) -> Self { Self { x } } }
 pub struct RestrictedValue { pub x: u8 }
@@ -147,7 +153,7 @@ impl DifferentReturn { pub const fn unrelated() -> u8 { 0 } }
         self.assertEqual({line.rsplit(': ', 1)[-1] for line in listed},
                          {'PrivateValue', 'RestrictedValue', 'ReceiverValue', 'BorrowedReceiver',
                           'MutableBorrowedReceiver', 'TypedReceiver', 'MutableReceiver', 'DifferentReturn'})
-        self.assertIn('constructor 4, neither 8', summary)
+        self.assertIn('constructor 6, neither 8', summary)
 
     def test_file_backed_module_prefixes_exclude_only_mirrors(self):
         with TemporaryDirectory() as folder:
