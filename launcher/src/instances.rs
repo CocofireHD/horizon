@@ -514,7 +514,16 @@ impl Instance {
     pub fn resolve_version(&self, requested: Option<&str>) -> Result<String, String> {
         self.horizon()?;
         if let Some(tag) = requested {
-            return backend::resolve_version(Some(tag));
+            let tag = backend::resolve_version(Some(tag))?;
+            if crate::native_mods::checked_about(&tag)?.is_some()
+                && !crate::native_status::build_still_enabled(&self.home, &tag)
+            {
+                return Err(crate::i18n::trf(
+                    "Native build {version} contains a missing or disabled mod. Rebuild it before playing.",
+                    &[("version", &tag)],
+                ));
+            }
+            return Ok(tag);
         }
         let installed = backend::installed();
         if let Some(pinned) = self.missing_pin(&installed) {
@@ -528,7 +537,7 @@ impl Instance {
             .installed_version(&installed, settings.selected.as_deref())
             .ok_or_else(backend::no_version_installed)?;
         // A missing or disabled project still has executable hooks in its old build.
-        while let Some(base) = crate::native_mods::about(&tag).map(|about| about.base) {
+        while let Some(base) = crate::native_mods::checked_about(&tag)?.map(|about| about.base) {
             if crate::native_status::build_still_enabled(&self.home, &tag) {
                 break;
             }

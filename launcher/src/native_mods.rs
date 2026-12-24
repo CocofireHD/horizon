@@ -1076,7 +1076,7 @@ pub fn about(version: &str) -> Option<About> {
     checked_about(version).ok().flatten()
 }
 
-fn checked_about(version: &str) -> Result<Option<About>, String> {
+pub(crate) fn checked_about(version: &str) -> Result<Option<About>, String> {
     if !is_native(version) {
         return Ok(None);
     }
