@@ -886,8 +886,42 @@ def _python_test_label(path, tests_root):
         return path.relative_to(parent).as_posix() if parent != tests_root else path.name
 
 
-def run_python_tests(step, verbose, environment=None, tests_dir=None, max_workers=None):
+class PythonTestProcesses:
+    """Track the test subprocesses so the check runner can abort them from the main thread."""
+
+    def __init__(self):
+        self.stopping = threading.Event()
+        self._lock = threading.Lock()
+        self._active = set()
+
+    def start(self, command, env):
+        # An abort must either prevent this launch or see its process in the active set.
+        with self._lock:
+            if self.stopping.is_set():
+                return None
+            process = process_tree.popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors="replace")
+            self._active.add(process)
+            return process
+
+    def reap(self, process):
+        process_tree.wait(process)
+        with self._lock:
+            process_tree.ended(process)
+            self._active.remove(process)
+
+    def stop(self):
+        self.stopping.set()
+        with self._lock:
+            for process in self._active:
+                process_tree.kill(process)
+
+
+def run_python_tests(step, verbose, environment=None, tests_dir=None, max_workers=None, processes=None):
     """Run each discovered Python test file in its own subprocess across a bounded worker pool."""
+    processes = processes or PythonTestProcesses()
+    if processes.stopping.is_set():
+        return
     env = (os.environ if environment is None else environment).copy()
     if os.name == "nt":
         env["PYTHONUTF8"] = "1"
@@ -913,8 +947,6 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
         return
 
     workers = max(1, min(len(files), max_workers or min(os.cpu_count() or 4, PYTHON_TEST_MAX_WORKERS)))
-    active_lock = threading.Lock()
-    active_processes = set()
     print_lock = threading.Lock()
 
     def run_one(path):
@@ -922,16 +954,11 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
         command = [sys.executable, "-m", "unittest", "discover", "-s", str(path.parent), "-t", str(tests_root),
                    "-p", path.name]
         try:
-            with process_tree.popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, errors="replace") as process:
-                with active_lock:
-                    active_processes.add(process)
-
-                def release(proc):
-                    process_tree.wait(proc)
-                    process_tree.ended(proc)
-
-                reaper = threading.Thread(target=release, args=(process,), daemon=True)
+            process = processes.start(command, env)
+            if process is None:
+                return
+            with process:
+                reaper = threading.Thread(target=processes.reap, args=(process,), daemon=True)
                 reaper.start()
                 try:
                     output = process.stdout.read()
@@ -940,8 +967,6 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
                     raise
                 finally:
                     reaper.join()
-                    with active_lock:
-                        active_processes.discard(process)
                 returncode = process.returncode
         except OSError as error:
             returncode, output = 1, f"{error}\n"
@@ -956,16 +981,19 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
         return label, returncode, output
 
     results = []
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(run_one, path) for path in files]
-            for future in concurrent.futures.as_completed(futures):
-                results.append(future.result())
+        futures = [pool.submit(run_one, path) for path in files]
+        for future in concurrent.futures.as_completed(futures):
+            if processes.stopping.is_set():
+                return
+            results.append(future.result())
     except BaseException:
-        with active_lock:
-            for proc in list(active_processes):
-                process_tree.kill(proc)
+        processes.stop()
         raise
+    finally:
+        # Stop the active trees before waiting for any worker, and drop work still in the queue.
+        pool.shutdown(cancel_futures=True)
 
     results.sort(key=lambda item: item[0])
     total_ran = 0
@@ -1013,9 +1041,9 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
     finish(step, verbose)
 
 
-def run_script(steps, host, verbose):
+def run_script(steps, host, verbose, python_processes=None):
     """Runs the steps in one shell on host (here for "local"), each between markers, reading results as they come."""
-    if not steps:
+    if not steps or (python_processes is not None and python_processes.stopping.is_set()):
         return
     # Explicit local opt-in can select datafix even with unknown dependencies.
     # Preserve the validated absolute path across the subprocess cwd change.
@@ -1024,7 +1052,7 @@ def run_script(steps, host, verbose):
         from tools.datafix_paths import VARIABLE, writable_root
         environment[VARIABLE] = str(writable_root())
     if host == "local" and os.name == "nt":
-        run_windows(steps, verbose, environment)
+        run_windows(steps, verbose, environment, python_processes)
         return
     if host == "local" and any(_is_parallel_python_tests(step) for step in steps):
         batch = []
@@ -1033,7 +1061,9 @@ def run_script(steps, host, verbose):
                 if batch:
                     run_script(batch, host, verbose)
                     batch = []
-                run_python_tests(step, verbose, environment)
+                run_python_tests(step, verbose, environment, processes=python_processes)
+                if python_processes is not None and python_processes.stopping.is_set():
+                    return
             else:
                 batch.append(step)
         if batch:
@@ -1140,11 +1170,13 @@ def run_script(steps, host, verbose):
             finish(step, verbose)
 
 
-def run_windows(steps, verbose, environment=None):
+def run_windows(steps, verbose, environment=None, python_processes=None):
     """Run local checks directly on Windows without requiring a Unix shell. Each runs in its own job
     (tools/process_tree.py): what a check starts, a harness's game say, ends with it, or with this process."""
     first_clippy = True
     for step in steps:
+        if python_processes is not None and python_processes.stopping.is_set():
+            return
         command = shlex.split(step.command)
         cwd = ROOT
         env = (os.environ if environment is None else environment).copy()
@@ -1154,7 +1186,7 @@ def run_windows(steps, verbose, environment=None):
             env.setdefault("CARGO_BUILD_JOBS", "4")
         scratch = None
         if step.name == "Python tests" and _is_parallel_python_tests(step):
-            run_python_tests(step, verbose, env)
+            run_python_tests(step, verbose, env, processes=python_processes)
             continue
         if step.name == "Public tree":
             command = [sys.executable, "tools/check_public_tree.py"]
@@ -1266,12 +1298,17 @@ def run_checks(steps, host, verbose):
         run_script(beside + after, "local", verbose)
         run_script(on_host, host, verbose)
         return
-    python = threading.Thread(target=run_script, args=(beside, "local", verbose))
+    python_processes = PythonTestProcesses()
+    python = threading.Thread(target=run_script, args=(beside, "local", verbose, python_processes))
     python.start()
     try:
         run_script(on_host, host, verbose)
-    finally:
         python.join()
+    except BaseException:
+        # Ctrl+C reaches this thread even when the Python checks run in the background.
+        python_processes.stop()
+        python.join()
+        raise
     run_script(after, "local", verbose)
 
 
