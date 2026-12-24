@@ -12,6 +12,7 @@ Windows uses fresh `python -c` interpreters.
 import argparse
 import atexit
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import json
 import os
 from pathlib import Path
 import re
@@ -39,7 +40,8 @@ if sys.argv[1] == "discover":
 sys.path.insert(0, "tests")
 unittest.main(module=None, testLoader=loader)
 """
-PACKAGE_HOOK = "\n@@unittest_parallel:package-hook@@\n"
+PACKAGE_HOOK = "@@unittest_parallel:package-hook@@"
+HOOK_LINE = re.compile(rf'^{PACKAGE_HOOK} ("[^\n]*")\n', re.M)
 
 # Load only the standard library before forking so test workloads do not share imported test state.
 PRELOAD = (
@@ -58,12 +60,9 @@ def package_loader():
     import unittest
 
     class PackageLoader(unittest.TestLoader):
-        hook_seen = False
-
         def loadTestsFromModule(self, module, *args, **kwargs):
-            if not self.hook_seen and hasattr(module, "__path__") and getattr(module, "load_tests", None) is not None:
-                self.hook_seen = True
-                print(PACKAGE_HOOK, end="", flush=True)
+            if hasattr(module, "__path__") and getattr(module, "load_tests", None) is not None:
+                print(f"\n{PACKAGE_HOOK} {json.dumps(module.__name__)}", flush=True)
             return super().loadTestsFromModule(module, *args, **kwargs)
 
     return PackageLoader()
@@ -78,12 +77,27 @@ def workloads(folder, prefix=""):
             yield prefix + path.name, path
 
 
-def extra_workloads(workload, output):
+def extra_workloads(workload, output, scheduled):
     """Schedule each child of a package whose hook may have skipped it."""
     name, path = workload
-    if path.is_dir() and PACKAGE_HOOK in output:
-        return list(workloads(path, f"{name}.")), output.replace(PACKAGE_HOOK, "\n")
-    return [], output
+    extras = []
+    if not path.is_dir():
+        return extras, output
+    prefix = f"{name}."
+    for marker in dict.fromkeys(HOOK_LINE.findall(output)):
+        package = json.loads(marker)
+        if package == name:
+            folder = path
+        elif package.startswith(prefix):
+            folder = path.joinpath(*package[len(prefix):].split("."))
+        else:
+            continue
+        if folder.is_dir():
+            for child, child_path in workloads(folder, f"{package}."):
+                if child not in scheduled:
+                    scheduled.add(child)
+                    extras.append((child, child_path))
+    return extras, HOOK_LINE.sub("", output)
 
 
 def test_arguments(workload):
@@ -127,6 +141,7 @@ def run(workload):
 def run_all(found, jobs):
     start = time.monotonic()
     failed, tests, times = [], 0, []
+    scheduled = {name for name, _ in found}
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         running = {pool.submit(run, workload): workload for workload in found}
         while running:
@@ -134,7 +149,7 @@ def run_all(found, jobs):
             for future in done:
                 workload = running.pop(future)
                 name, status, output, ran, seconds = future.result()
-                extra, output = extra_workloads(workload, output)
+                extra, output = extra_workloads(workload, output, scheduled)
                 found.extend(extra)
                 running.update((pool.submit(run, work), work) for work in extra)
                 tests += ran
@@ -200,6 +215,7 @@ def fork_all(found, jobs):
     """`run_all` with one forked child per workload: same scheduling, no interpreter or common-import startup."""
     start = time.monotonic()
     failed, tests, times = [], 0, []
+    scheduled = {name for name, _ in found}
     pending, running = list(found), {}
     try:
         while pending or running:
@@ -210,7 +226,7 @@ def fork_all(found, jobs):
             pid, status = os.wait()
             handle, workload = running.pop(pid)
             name, code, output, ran, seconds = finish(handle, status)
-            extra, output = extra_workloads(workload, output)
+            extra, output = extra_workloads(workload, output, scheduled)
             found.extend(extra)
             pending.extend(extra)
             tests += ran

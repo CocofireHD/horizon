@@ -120,6 +120,25 @@ def load_tests(loader, tests, pattern):
         self.assertIn("FAILED: package.inner.deeper", result.stdout)
         self.assertIn("AssertionError: nested initializer failed", result.stdout)
 
+    def test_cli_schedules_only_the_children_of_each_nested_hook(self):
+        initializer = PASSING_TEST + "\ndef load_tests(loader, tests, pattern):\n    return tests\n"
+        expected, result = self.run_cli({
+            "outer/__init__.py": PASSING_TEST,
+            "outer/plain/__init__.py": PASSING_TEST,
+            "outer/plain/test_regular.py": PASSING_TEST,
+            "outer/hooked/__init__.py": initializer,
+            "outer/hooked/hidden/__init__.py": PASSING_TEST,
+            "outer/second_hook/__init__.py": initializer,
+            "outer/second_hook/test_hidden.py": PASSING_TEST,
+        })
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        self.assertIn("Ran 5 tests", expected.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 7 tests in 3 groups", result.stdout)
+        self.assertRegex(result.stdout, r"outer \(5 tests,")
+        self.assertRegex(result.stdout, r"outer\.hooked\.hidden \(1 tests,")
+        self.assertRegex(result.stdout, r"outer\.second_hook\.test_hidden \(1 tests,")
+
     def test_cli_accepts_a_latin1_package_initializer(self):
         initializer = "# coding: latin-1\n# caf\xe9\n" + PASSING_TEST
         expected, result = self.run_cli({"package/__init__.py": initializer.encode("latin-1")})
