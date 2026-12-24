@@ -1,9 +1,11 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools import save_load_bench as bench
 from tools.save_load_bench import (
@@ -189,6 +191,44 @@ class DoCompareTests(unittest.TestCase):
                     verdict, code, summary = self.compare(root)
                     self.assertEqual((verdict, code), expected_result)
                     self.assertEqual(len(summary["runs"]), expected_runs)
+
+    def test_failed_rerun_cannot_compare_results_from_the_previous_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.build(Path(folder) / "r", range(4))
+            artifacts = sorted(p.relative_to(root).as_posix() for p in (root / "results").iterdir())
+            bench.write_manifest(root, {"acquired_files": artifacts + ["exit-code.txt"]})
+            with (
+                mock.patch.object(bench, "resolve_bench_spec", return_value=("save_codec_bench", "package", [])),
+                mock.patch.object(bench, "resolve_base_sha", return_value="new-base"),
+                mock.patch.object(bench, "local_git", return_value="new-head"),
+                mock.patch.object(bench.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(SystemExit, "testbox warmup failed"),
+            ):
+                bench.main(["run", "--label", "rerun", "--results-dir", str(root)])
+            verdict, code, summary = self.compare(root)
+            self.assertEqual((verdict, code), ("ERROR", EXIT_INCONCLUSIVE))
+            self.assertEqual(summary["runs"], [])
+
+    def test_callgrind_uses_exact_acquired_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.build(Path(folder) / "r", [])
+            acquired = ["exit-code.txt"]
+            for arm, ir in (("base", 200), ("branch", 190)):
+                name = f"callgrind-{arm}.json"
+                (root / "results" / name).write_text('{"output_hash": "same"}')
+                (root / "results" / f"{name}.summary").write_text(f"summary: {ir}\n")
+                (root / "results" / f"{name}.callgrind.out").write_text("summary: 100\n")
+                (root / name).write_text('{"output_hash": "same"}')
+                acquired.extend((f"results/{name}", f"results/{name}.summary"))
+            bench.write_manifest(root, {"callgrind": True, "acquired_files": acquired})
+            verdict, code, summary = self.compare(root)
+            self.assertEqual((verdict, code), ("CALLGRIND COMPLETE", 0))
+            self.assertEqual(summary["callgrind_ir"], {"base": 200, "branch": 190})
+
+            (root / "results" / "callgrind-base.json").unlink()
+            verdict, code, _summary = self.compare(root)
+            self.assertEqual((verdict, code), ("ERROR", EXIT_INCONCLUSIVE))
 
     def test_identical_binaries_cannot_win(self):
         with tempfile.TemporaryDirectory() as folder:

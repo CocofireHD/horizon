@@ -945,16 +945,13 @@ def read_job_exit_code(results_dir, only_files=None):
 def callgrind_output_hashes(results_dir, only_files=None):
     """{arm: digest-or-None} for callgrind result JSONs, honouring acquired files."""
     results_dir = Path(results_dir)
-    acquired_names = None
-    if only_files is not None:
-        acquired_names = {Path(f).name for f in only_files}
     hashes = {}
     for arm in ("base", "branch"):
         name = f"callgrind-{arm}.json"
         digest = None
         for base_dir in (results_dir / "results", results_dir):
             path = base_dir / name
-            if acquired_names is not None and name not in acquired_names:
+            if only_files is not None and path.relative_to(results_dir).as_posix() not in only_files:
                 continue
             if path.is_file():
                 data = extract_json(path.read_text(errors="replace"))
@@ -969,19 +966,18 @@ def compare_callgrind(results_dir, summary, only_files=None):
     """If callgrind outputs were downloaded, add Ir comparison. Returns lines."""
     lines = []
     results_dir = Path(results_dir)
-    acquired_names = {Path(f).name for f in only_files} if only_files is not None else None
     irs = {}
     for arm in ("base", "branch"):
         ir = None
         for base_dir in ((results_dir / "results"), results_dir):
             out_path = base_dir / f"callgrind-{arm}.json.callgrind.out"
             summary_path = base_dir / f"callgrind-{arm}.json.summary"
-            if acquired_names is not None and out_path.name not in acquired_names and summary_path.name not in acquired_names:
-                continue
-            if out_path.exists():
-                ir = parse_callgrind_ir(out_path.read_text(errors="replace"))
-            elif summary_path.exists():
-                ir = parse_callgrind_ir(summary_path.read_text(errors="replace"))
+            for path in (out_path, summary_path):
+                if only_files is not None and path.relative_to(results_dir).as_posix() not in only_files:
+                    continue
+                if path.is_file():
+                    ir = parse_callgrind_ir(path.read_text(errors="replace"))
+                    break
             if ir is not None:
                 break
         if ir is not None:
@@ -1040,7 +1036,7 @@ def do_compare(results_dir, min_pairs=4, write_summary=True):
         return finish("ERROR", EXIT_INCONCLUSIVE)
 
     cg_outs = [p for p in results_dir.rglob("callgrind-base.json.callgrind.out")
-               if acquired is None or p.name in {Path(f).name for f in acquired}]
+               if acquired is None or p.relative_to(results_dir).as_posix() in acquired]
     if not runs and (manifest.get("callgrind") or cg_outs):
         # Callgrind mode: no timed pairs by design; Ir totals are the evidence,
         # but only after both arms pass the same output-hash oracle.
@@ -1230,6 +1226,7 @@ def cmd_run(args):
     results_dir.mkdir(parents=True, exist_ok=True)
 
     manifest = read_manifest(results_dir)
+    manifest.pop("finished_utc", None)
     manifest.update(
         {
             "label": label,
@@ -1247,6 +1244,7 @@ def cmd_run(args):
             "profile": args.profile,
             "bench_home": bench_home,
             "callgrind": bool(args.callgrind),
+            "acquired_files": [],
             "started_utc": manifest.get("started_utc") or datetime.now(timezone.utc).isoformat(),
             "commands": manifest.get("commands", []),
         }
