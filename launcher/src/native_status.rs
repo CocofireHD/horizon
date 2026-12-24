@@ -392,36 +392,55 @@ pub fn enabled(home: &Path) -> Vec<Mod> {
         .collect()
 }
 
-/// A mod compiled from a local project still counts when the project is present and switched on.
-pub(crate) fn enabled_source_in_build(home: &Path, version: &str) -> bool {
-    record(version).is_some_and(|build| enabled_source_project(home, &build))
+/// A build loads every compiled library. One remaining mod cannot authorize the others.
+pub(crate) fn build_still_enabled(home: &Path, version: &str) -> bool {
+    record(version).is_some_and(|build| all_compiled_mods_enabled(home, &build))
 }
 
-fn enabled_source_project(home: &Path, build: &serde_json::Value) -> bool {
+fn all_compiled_mods_enabled(home: &Path, build: &serde_json::Value) -> bool {
     use horizon_platform::mod_package::manifest::{Manifest, MANIFEST};
 
-    let list = java::mods_list(home);
-    let enabled_ids: Vec<_> = build["mods"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry["id"].as_str())
-        .filter(|id| java::is_enabled_in(&list, id))
-        .collect();
-    if enabled_ids.is_empty() {
+    let Some(mods) = build["mods"].as_array() else {
         return false;
-    }
-
-    fs::read_dir(home.join(native_mods::INSTALLED))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            let path = entry.path();
-            path.join("Cargo.toml").is_file()
-                && Manifest::read_file(&path.join(MANIFEST)).is_ok_and(|manifest| {
-                    manifest.native.is_some() && enabled_ids.contains(&manifest.id.as_str())
+    };
+    let list = java::mods_list(home);
+    let bundles = if draws() {
+        enabled(home)
+    } else {
+        enabled_now(home)
+    };
+    let projects = std::cell::OnceCell::new();
+    !mods.is_empty()
+        && mods.iter().all(|entry| {
+            let Some(id) = entry["id"].as_str() else {
+                return false;
+            };
+            if !java::is_enabled_in(&list, id) {
+                return false;
+            }
+            if bundles
+                .iter()
+                .any(|(name, _, digest)| name == id && digest.is_some())
+            {
+                return true;
+            }
+            projects
+                .get_or_init(|| {
+                    fs::read_dir(home.join(native_mods::INSTALLED))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|entry| {
+                            let path = entry.path();
+                            if !path.join("Cargo.toml").is_file() {
+                                return None;
+                            }
+                            let manifest = Manifest::read_file(&path.join(MANIFEST)).ok()?;
+                            manifest.native.map(|_| manifest.id)
+                        })
+                        .collect::<std::collections::HashSet<_>>()
                 })
+                .contains(id)
         })
 }
 
@@ -1740,13 +1759,31 @@ capabilities = ['registries']
         let other_build = serde_json::json!({"mods": [{"id": "other", "version": "1.0"}]});
         let list = home.path().join("horizon-mods.txt");
         fs::write(&list, "mod.tick:true\n").unwrap();
-        assert!(enabled_source_project(home.path(), &build));
-        assert!(!enabled_source_project(home.path(), &other_build));
+        assert!(all_compiled_mods_enabled(home.path(), &build));
+        assert!(!all_compiled_mods_enabled(home.path(), &other_build));
         fs::write(&list, "mod.tick:false\n").unwrap();
-        assert!(!enabled_source_project(home.path(), &build));
+        assert!(!all_compiled_mods_enabled(home.path(), &build));
         fs::write(&list, "mod.tick:true\n").unwrap();
+        let both = serde_json::json!({"mods": [{"id": "tick"}, {"id": "other"}]});
+        let other = project.with_file_name("second-project");
+        fs::create_dir(&other).unwrap();
+        fs::copy(project.join("Cargo.toml"), other.join("Cargo.toml")).unwrap();
+        fs::write(
+            other.join(horizon_platform::mod_package::manifest::MANIFEST),
+            fs::read_to_string(&manifest)
+                .unwrap()
+                .replace("tick", "other"),
+        )
+        .unwrap();
+        fs::write(&list, "mod.tick:true\nmod.other:true\n").unwrap();
+        assert!(all_compiled_mods_enabled(home.path(), &both));
+        fs::write(&list, "mod.tick:true\nmod.other:false\n").unwrap();
+        assert!(!all_compiled_mods_enabled(home.path(), &both));
+        fs::write(&list, "mod.tick:true\nmod.other:true\n").unwrap();
+        fs::remove_dir_all(&other).unwrap();
+        assert!(!all_compiled_mods_enabled(home.path(), &both));
         fs::remove_file(manifest).unwrap();
-        assert!(!enabled_source_project(home.path(), &build));
+        assert!(!all_compiled_mods_enabled(home.path(), &build));
     }
 
     #[test]

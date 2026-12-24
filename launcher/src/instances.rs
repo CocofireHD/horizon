@@ -527,18 +527,17 @@ impl Instance {
         let mut tag = self
             .installed_version(&installed, settings.selected.as_deref())
             .ok_or_else(backend::no_version_installed)?;
-        // No native mod turned on any more: the resolved native build still contains the
-        // mods deleted or turned off since it was made, and there is no build to make of
-        // nothing, so play the base it was built from instead.
+        // A missing or disabled project still has executable hooks in its old build.
         while let Some(base) = crate::native_mods::about(&tag).map(|about| about.base) {
-            if !crate::native_status::enabled(&self.home).is_empty()
-                || crate::native_status::enabled_source_in_build(&self.home, &tag)
-            {
+            if crate::native_status::build_still_enabled(&self.home, &tag) {
                 break;
             }
             let next = crate::native_status::unmodded_base(&tag, Some(&base), &installed);
             if next == tag {
-                break;
+                return Err(crate::i18n::trf(
+                    "{version} is not installed",
+                    &[("version", &base)],
+                ));
             }
             tag = next.to_owned();
         }
