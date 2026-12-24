@@ -124,6 +124,19 @@ pub struct RestrictedValue { pub x: u8 }
 impl RestrictedValue { pub(crate) const fn new(x: u8) -> Self { Self { x } } }
 pub struct ReceiverValue { pub x: u8 }
 impl ReceiverValue { pub const fn replacement(&self) -> Self { Self { x: self.x } } }
+pub struct BorrowedReceiver { pub x: u8 }
+impl BorrowedReceiver { pub fn replacement<'a>(&'a self) -> Self { Self { x: self.x } } }
+pub struct MutableBorrowedReceiver { pub x: u8 }
+impl MutableBorrowedReceiver { pub const fn replacement<'a>(&'a mut self) -> Self { Self { x: self.x } } }
+pub struct TypedReceiver { pub x: u8 }
+impl TypedReceiver { pub const fn replacement(#[allow(unused)] self: &Self) -> Self { Self { x: self.x } } }
+pub struct MutableReceiver { pub x: u8 }
+impl MutableReceiver { pub const fn replacement(mut self) -> Self { self.x = 2; self } }
+struct Marker(u8);
+pub struct QualifiedArgument { pub x: u8 }
+impl QualifiedArgument { pub fn new(mark: self::Marker, _: (u8, fn(u8, u8))) -> Self { Self { x: mark.0 } } }
+pub struct QualifiedPattern { pub x: u8 }
+impl QualifiedPattern { pub const fn new(self::Marker(x): Marker, _: Option<self::Marker>) -> Self { Self { x } } }
 pub struct DifferentReturn { pub x: u8 }
 impl DifferentReturn { pub const fn unrelated() -> u8 { 0 } }
 ''', encoding='utf-8')
@@ -132,8 +145,9 @@ impl DifferentReturn { pub const fn unrelated() -> u8 { 0 } }
         self.assertEqual(result.returncode, 0, result.stderr)
         *listed, summary = result.stdout.splitlines()
         self.assertEqual({line.rsplit(': ', 1)[-1] for line in listed},
-                         {'PrivateValue', 'RestrictedValue', 'ReceiverValue', 'DifferentReturn'})
-        self.assertIn('constructor 2, neither 4', summary)
+                         {'PrivateValue', 'RestrictedValue', 'ReceiverValue', 'BorrowedReceiver',
+                          'MutableBorrowedReceiver', 'TypedReceiver', 'MutableReceiver', 'DifferentReturn'})
+        self.assertIn('constructor 4, neither 8', summary)
 
     def test_file_backed_module_prefixes_exclude_only_mirrors(self):
         with TemporaryDirectory() as folder:

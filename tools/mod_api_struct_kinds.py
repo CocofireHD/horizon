@@ -196,6 +196,24 @@ def structs(source, file=""):
     return out
 
 
+def _has_receiver(params):
+    """Recognize the first parameter's receiver binding, before its type or the next parameter."""
+    i = 0
+    while params[i:i + 2] == ['#', '[']:
+        i = _skip_group(params, i + 1, '[', ']')
+    if params[i:i + 1] == ['&']:
+        i += 1
+        if params[i:i + 1] == ["'"]:
+            i += 2  # Lifetimes are tokenized as an apostrophe and a name.
+    if params[i:i + 1] == ['mut']:
+        i += 1
+    if params[i:i + 1] != ['self']:
+        return False
+    following = params[i + 1:i + 3]
+    # A single colon introduces a receiver type; a double colon starts a path in a pattern.
+    return not following or following[0] == ',' or (following[0] == ':' and following != [':', ':'])
+
+
 def defaults_and_constructors(source, file=""):
     """Names with a hand-written `Default` impl, and names with a constructor
     (a public function without a `self` receiver that returns `Self` or the type)."""
@@ -230,8 +248,7 @@ def defaults_and_constructors(source, file=""):
             if body[k] == 'pub' and (body[k + 1] == 'fn' or body[k + 1:k + 3] == ['const', 'fn']):
                 params_at = body.index('(', k)
                 params_end = _skip_group(body, params_at, '(', ')')
-                params = body[params_at:params_end]
-                if 'self' in params[:4]:
+                if _has_receiver(body[params_at + 1:params_end - 1]):
                     continue
                 ret = []
                 m = params_end
