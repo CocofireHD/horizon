@@ -193,6 +193,7 @@ public final class VanillaSceneMotionOracle {
         @Override public boolean isChangingDimension(){return false;}
         @Override public boolean isPermanentlyInvulnerable(){return false;}
         @Override public boolean isTemporarilyInvulnerable(){return false;}
+        @Override public boolean isSilent(){return false;}
         @Override public boolean fireImmune(){return false;}
         @Override public boolean is(net.minecraft.tags.TagKey<EntityType<?>> tag){return false;} // player: neither fall immune nor freeze-extra
         @Override public boolean isSleeping(){return false;}
