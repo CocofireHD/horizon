@@ -175,6 +175,21 @@ class DoCompareTests(unittest.TestCase):
             verdict, code, _summary = self.compare(root)
             self.assertEqual((verdict, code), ("ERROR", EXIT_INCONCLUSIVE))
 
+    def test_comparison_uses_only_files_acquired_for_the_run(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.build(Path(folder) / "r", range(4))
+            artifacts = sorted(p.relative_to(root).as_posix() for p in (root / "results").iterdir())
+            for files, expected_runs, expected_result in (
+                ([], 0, ("ERROR", EXIT_INCONCLUSIVE)),
+                (artifacts, 8, ("ERROR", EXIT_INCONCLUSIVE)),
+                (artifacts + ["exit-code.txt"], 8, ("WIN", 0)),
+            ):
+                with self.subTest(files=files):
+                    (root / "manifest.json").write_text(json.dumps({"acquired_files": files}))
+                    verdict, code, summary = self.compare(root)
+                    self.assertEqual((verdict, code), expected_result)
+                    self.assertEqual(len(summary["runs"]), expected_runs)
+
     def test_identical_binaries_cannot_win(self):
         with tempfile.TemporaryDirectory() as folder:
             manifest = {"binary_sha256": {"base": "same", "branch": "same"}}

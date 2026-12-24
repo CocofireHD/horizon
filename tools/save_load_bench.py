@@ -825,7 +825,7 @@ def output_hash(data):
 def acquired_files(manifest):
     """Verified per-invocation artifacts from the manifest, or None for a legacy scan."""
     files = manifest.get("acquired_files")
-    if isinstance(files, list) and files and all(isinstance(f, str) for f in files):
+    if isinstance(files, list) and all(isinstance(f, str) for f in files):
         return files
     return None
 
@@ -929,9 +929,11 @@ def parse_binary_sha256(out):
     return parsed
 
 
-def read_job_exit_code(results_dir):
+def read_job_exit_code(results_dir, only_files=None):
     """Detached job status from exit-code.txt: int, or None if missing/unparseable."""
     path = Path(results_dir) / "exit-code.txt"
+    if only_files is not None and path.name not in only_files:
+        return None
     if not path.is_file():
         return None
     try:
@@ -1012,7 +1014,7 @@ def do_compare(results_dir, min_pairs=4, write_summary=True):
         "runs": [{"pair": r["pair"], "arm": r["arm"], "file": r["file"], "output_hash": r.get("output_hash"), "output_hash_how": r.get("output_hash_how"), **({"error": r["error"]} if "error" in r else {})} for r in runs],
         "min_pairs": min_pairs,
         "acquired_files": acquired,
-        "job_exit_code": read_job_exit_code(results_dir),
+        "job_exit_code": read_job_exit_code(results_dir, acquired),
     }
 
     def finish(verdict, code):
@@ -1461,7 +1463,7 @@ def cmd_run(args):
         manifest["finished_utc"] = datetime.now(timezone.utc).isoformat()
         write_manifest(results_dir, manifest)
 
-        job_code = read_job_exit_code(results_dir)
+        job_code = read_job_exit_code(results_dir, acquired)
         if job_code is None or job_code != 0:
             log(f"FAIL: detached job exit-code.txt is {job_code!r} (missing, unparseable, or nonzero); results are diagnostics only, not a measurement")
             return 1
