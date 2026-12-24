@@ -41,10 +41,24 @@ elif change == "reload-duplicate" and stage == "reload":
     rows.append(rows[0])
 elif change == "short-operations" and stage != "reload":
     rows[0]["out"].pop()
-elif change == "oracle-error" and stage == "vanilla":
-    rows[0] = {"case": 0, "error": "oracle fixture failed"}
-elif change == "reload-error" and stage == "reload":
-    rows[0] = {"case": 0, "error": "reload fixture failed"}
+
+errors = {
+    ("oracle-error", "vanilla"): "oracle fixture failed",
+    ("reload-error", "reload"): "reload fixture failed",
+    ("oracle-error-with-missing-vanilla", "vanilla"): "oracle fixture failed",
+    ("both-errors-with-missing-rust", "vanilla"): "oracle fixture failed",
+    ("both-errors-with-missing-rust", "rust"): "Rust fixture failed",
+    ("reload-error-with-missing-reload", "reload"): "reload fixture failed",
+    ("rust-error", "rust"): "Rust fixture failed",
+}
+if error := errors.get((change, stage)):
+    rows[0] = {"case": 0, "error": error}
+if (change, stage) in {
+    ("oracle-error-with-missing-vanilla", "vanilla"),
+    ("both-errors-with-missing-rust", "rust"),
+    ("reload-error-with-missing-reload", "reload"),
+}:
+    rows.pop()
 
 Path(output).write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 """
@@ -112,12 +126,29 @@ class ScoreboardCoverageTests(unittest.TestCase):
     def test_oracle_errors_are_reported(self):
         for change, diagnostic in (
             ("oracle-error", "ORACLE ERROR 0 oracle fixture failed"),
+            ("rust-error", "ORACLE ERROR 0 horizon: Rust fixture failed"),
             ("reload-error", "ORACLE ERROR 0 vanilla reload: reload fixture failed"),
         ):
             with self.subTest(change=change):
                 status, output, _ = self.run_fixture(change)
                 self.assertEqual(status, 1, output)
                 self.assertIn(diagnostic, output)
+
+    def test_coverage_failure_keeps_available_oracle_errors(self):
+        for change, filename, diagnostics in (
+            ("oracle-error-with-missing-vanilla", "vanilla.jsonl", ("ORACLE ERROR 0 oracle fixture failed",)),
+            ("both-errors-with-missing-rust", "rust.jsonl",
+             ("ORACLE ERROR 0 oracle fixture failed", "ORACLE ERROR 0 horizon: Rust fixture failed")),
+            ("reload-error-with-missing-reload", "vanilla-reload.jsonl",
+             ("ORACLE ERROR 0 vanilla reload: reload fixture failed",)),
+        ):
+            with self.subTest(change=change):
+                status, output, _ = self.run_fixture(change)
+                self.assertEqual(status, 1, output)
+                self.assertIn(f"{filename}: expected 3 cases, got 2", output)
+                self.assertNotIn("scoreboard parity ok", output)
+                for diagnostic in diagnostics:
+                    self.assertIn(diagnostic, output)
 
     def test_rejects_nonpositive_count_before_using_engines(self):
         for count in (0, -1):
