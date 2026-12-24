@@ -24,6 +24,10 @@ impl LootData {
 
 type Check<T = ()> = Result<T, &'static str>;
 
+/// The longest chain of references followed. The walk recurses, so an endless chain of
+/// different resources would overflow the server thread's stack.
+const MAX_REFERENCE_DEPTH: usize = 512;
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Registry {
     Table,
@@ -50,6 +54,9 @@ impl Validation<'_> {
             Registry::Predicate => self.data.predicates.get(&id.1),
         }
         .ok_or("a referenced loot resource is missing")?;
+        if self.visiting.len() >= MAX_REFERENCE_DEPTH {
+            return Err("loot resources refer to each other too deeply");
+        }
         if !self.visiting.insert(id.clone()) {
             return Err("a loot resource refers to itself");
         }
@@ -379,5 +386,27 @@ mod tests {
         assert!(loot.valid_command_loot_context(&nested("#minecraft:empty_only"), false));
         assert!(!loot.valid_command_loot_context(&nested("#minecraft:mixed"), false));
         assert!(loot.valid_command_loot_context(&nested("#minecraft:mixed"), true));
+    }
+
+    #[test]
+    fn command_refuses_a_chain_of_tables_too_long_to_follow() {
+        let root = std::env::temp_dir().join(format!("loot-command-chain-{}", std::process::id()));
+        let tables = root.join("data/minecraft/loot_table");
+        fs::create_dir_all(&tables).unwrap();
+        for i in 0..2000 {
+            let next = format!("minecraft:{}", i + 1);
+            let entry = json!({"type": "minecraft:loot_table", "value": next});
+            let table = json!({"pools": [{"rolls": 1, "entries": [entry]}]});
+            fs::write(tables.join(format!("{i}.json")), table.to_string()).unwrap();
+        }
+        fs::write(tables.join("2000.json"), r#"{"pools":[]}"#).unwrap();
+        fs::write(root.join("items.json"), "{}").unwrap();
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let loot = LootData::load(&root, &crate::loot::PackOverlay::NONE, &defaults).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+
+        let from = |first: u32| json!(format!("minecraft:{first}"));
+        assert!(loot.valid_command_loot_context(&from(1600), false));
+        assert!(!loot.valid_command_loot_context(&from(0), false));
     }
 }
