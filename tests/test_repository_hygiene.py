@@ -116,6 +116,24 @@ class RepositoryHygieneTests(unittest.TestCase):
                 self.assertIn(f"{path}:11:", result.stderr)
                 self.assertIn("duplicate mapping key 'verify'", result.stderr)
 
+    def test_plain_and_quoted_on_are_the_same_workflow_key(self):
+        path = ".github/workflows/verify.yml"
+        for first, second in (("on", '"on"'), ('"on"', "on")):
+            with self.subTest(first=first):
+                self.write(path, f"{first}: push\n{second}: pull_request\njobs: {{}}\n")
+                result = self.run_check()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{path}:2:", result.stderr)
+                self.assertIn("duplicate mapping key 'on'", result.stderr)
+
+    def test_a_duplicate_alias_key_points_to_the_alias_occurrence(self):
+        path = ".github/workflows/verify.yml"
+        self.write(path, "on: push\njobs:\n  &job verify: {}\n  *job: {}\n")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{path}:4:", result.stderr)
+        self.assertIn("duplicate mapping key 'verify'", result.stderr)
+
     def test_pre_push_checks_each_committed_tip_not_clean_worktree(self):
         self.git("commit", "-qm", "clean")
         clean = self.git("rev-parse", "HEAD")
