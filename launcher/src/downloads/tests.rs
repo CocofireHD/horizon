@@ -1036,6 +1036,23 @@ async fn single_stream_verifies_from_streaming_digest_without_readback() {
     assert_eq!(engine.metrics.counters.readbacks.load(Relaxed), 1);
 }
 
+async fn cancel_after_partial_progress(engine: &Downloader, artifact: &Artifact) {
+    let cancel = AtomicBool::new(false);
+    let stop = async {
+        // The writer can buffer the whole prefix until cancellation flushes it.
+        while engine.metrics.counters.bytes.load(Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        cancel.store(true, Relaxed);
+    };
+    let (first, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(engine.download(artifact, &cancel), stop)
+    })
+    .await
+    .expect("the download should receive partial bytes and cancel");
+    assert_eq!(first.unwrap_err(), CANCELLED);
+}
+
 #[tokio::test]
 async fn cancelled_single_stream_keeps_partial_and_resumes_without_refetching() {
     let body = data(16 << 10);
@@ -1053,20 +1070,7 @@ async fn cancelled_single_stream_keeps_partial_and_resumes_without_refetching() 
     );
     let partial = PartialPaths::for_artifact(dir.path(), &artifact);
 
-    let cancel = AtomicBool::new(false);
-    let stop = async {
-        // The writer can buffer the whole prefix until cancellation flushes it.
-        while engine.metrics.counters.bytes.load(Relaxed) == 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        cancel.store(true, Relaxed);
-    };
-    let (first, _) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(engine.download(&artifact, &cancel), stop)
-    })
-    .await
-    .expect("the download should receive partial bytes and cancel");
-    assert_eq!(first.unwrap_err(), CANCELLED);
+    cancel_after_partial_progress(&engine, &artifact).await;
     assert!(!artifact.path.exists());
     assert!(partial.data.exists(), "partial data file should be kept");
     assert!(partial.meta.exists(), "partial metadata should be kept");
@@ -1170,23 +1174,23 @@ async fn poisoned_partial_fails_checksum_cleanly_and_is_discarded() {
     let body = data(16 << 10);
     let server = Server::new(body.clone(), Duration::ZERO).await;
     let dir = tempfile::tempdir().unwrap();
-    let engine = Downloader::new(config()).unwrap();
-    let artifact = server.artifact(&dir.path().join("poisoned"), "/slow", &body);
+    let engine = Downloader::new(Config {
+        read_timeout: Duration::from_secs(10),
+        ..config()
+    })
+    .unwrap();
+    let mut artifact = server.artifact(&dir.path().join("poisoned"), "/pause-after-prefix", &body);
     let partial = PartialPaths::for_artifact(dir.path(), &artifact);
 
-    let cancel = AtomicBool::new(false);
-    let stop = async {
-        tokio::time::sleep(Duration::from_millis(55)).await;
-        cancel.store(true, Relaxed);
-    };
-    let (first, _) = tokio::join!(engine.download(&artifact, &cancel), stop);
-    assert_eq!(first.unwrap_err(), CANCELLED);
+    cancel_after_partial_progress(&engine, &artifact).await;
     let mut bytes = fs::read(&partial.data).await.unwrap();
     assert!(!bytes.is_empty());
+    let saved_len = bytes.len() as u64;
     bytes[0] ^= 0xff;
     fs::write(&partial.data, &bytes).await.unwrap();
 
     // Resuming from the poisoned partial must fail checksum cleanly and discard both files.
+    let requests_before = server.state.requests.lock().unwrap().len();
     let err = engine
         .download(&artifact, &AtomicBool::new(false))
         .await
@@ -1196,12 +1200,24 @@ async fn poisoned_partial_fails_checksum_cleanly_and_is_discarded() {
     assert!(!partial.data.exists(), "poisoned partial must be discarded");
     assert!(!partial.meta.exists(), "poisoned meta must be discarded");
 
-    // Subsequent download starts fresh and succeeds.
+    // Let the subsequent full response finish without pausing after the prefix.
+    artifact.url = format!("{}/file", server.url);
     engine
         .download(&artifact, &AtomicBool::new(false))
         .await
         .unwrap();
     assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
+    let requests = server.state.requests.lock().unwrap();
+    assert_eq!(
+        &requests[requests_before..],
+        [
+            (
+                "/pause-after-prefix".to_owned(),
+                Some((saved_len, body.len() as u64 - 1)),
+            ),
+            ("/file".to_owned(), None),
+        ]
+    );
 }
 
 #[test]
