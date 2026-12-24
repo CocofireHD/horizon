@@ -253,8 +253,9 @@ def compare_dirs(horizon_dir, reference_dir, scenes=None, size=(64, 36), thresho
         if second is not None:
             entry["reference_flags"] = flags(second)
         if first is not None and second is not None:
-            entry["difference"] = round(mean_difference(first, second), 2)
-            entry["over_threshold"] = entry["difference"] > threshold
+            difference = mean_difference(first, second)
+            entry["difference"] = round(difference, 2)
+            entry["over_threshold"] = difference > threshold
         entries.append(entry)
     ranked = sorted((entry for entry in entries if entry["difference"] is not None),
                     key=lambda entry: -entry["difference"])

@@ -1,6 +1,8 @@
 """The pure parts of the shader scene suite: scene files, the camera check, comparing."""
 import json
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -224,6 +226,32 @@ class PngTests(unittest.TestCase):
 
 
 class CompareTests(unittest.TestCase):
+    def test_cli_threshold_uses_the_unrounded_difference(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            horizon, reference, out = root / "horizon", root / "reference", root / "out"
+            horizon.mkdir()
+            reference.mkdir()
+            row = bytes([10]) * 30
+            black = png(10, 10, 2, [bytes(30)] * 10)
+            for name in ("equal", "above"):
+                (reference / f"{name}.png").write_bytes(black)
+            (horizon / "equal.png").write_bytes(png(10, 10, 2, [row] * 10))
+            # One extra intensity step across 300 channels raises the score by 1/300.
+            (horizon / "above.png").write_bytes(png(10, 10, 2, [row] * 9 + [row[:-1] + bytes([11])]))
+
+            run = subprocess.run(
+                [sys.executable, str(lab.ROOT / "tools/shader_scenes/compare.py"), str(horizon),
+                 str(reference), "--out", str(out), "--size", "10x10", "--threshold", "10"],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            results = {entry["scene"]: (entry["difference"], entry["over_threshold"]) for entry in report["scenes"]}
+            self.assertEqual(results, {"equal": (10.0, False), "above": (10.0, True)})
+            self.assertIn("| equal | 10.00 |", run.stdout)
+            self.assertIn("| above | 10.00 (over) |", run.stdout)
+
     def test_uniform_downscale_and_identical_difference(self):
         picture = compare.downscale(image(8, 8, (10, 20, 30)))
         self.assertEqual((picture.width, picture.height), (64, 36))
