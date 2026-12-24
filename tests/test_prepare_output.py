@@ -114,6 +114,19 @@ class PrepareOutputTests(unittest.TestCase):
                     self.assertEqual(prepare_output.main(), expected)
                     self.assertIn(message, out.getvalue() + err.getvalue())
 
+            # The base has the ledger, but git cannot read it: not the same as not having it.
+            blob = subprocess.run([*git, 'rev-parse', f'HEAD:{prepare_output.VERSIONS}'],
+                                  cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+            (root / '.git' / 'objects' / blob[:2] / blob[2:]).unlink()
+            with (
+                patch.object(prepare_output, 'ROOT', root),
+                patch.object(sys, 'argv', ['prepare_output.py', 'check', str(resources), '--base', 'HEAD']),
+                contextlib.redirect_stdout(io.StringIO()) as out,
+                contextlib.redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertEqual(prepare_output.main(), 1)
+                self.assertIn('cannot read', out.getvalue() + err.getvalue())
+
     def test_a_corrupt_manifest_fails_with_a_clear_error(self):
         with self.assertRaises(SystemExit) as caught:
             prepare_output.canonical(prepare_output.MANIFEST, b'{"schema": 7, trunc')

@@ -174,13 +174,20 @@ def main() -> int:
         if base.returncode:
             found.append(f'cannot resolve base commit {args.base!r} for the output-version history check')
         else:
-            shown = subprocess.run(['git', 'show', f'{base.stdout.strip()}:{VERSIONS}'],
+            commit = base.stdout.strip()
+            # A base from before the ledger lists nothing; any other failure to read it is a problem.
+            shown = subprocess.run(['git', 'ls-tree', '--name-only', commit, '--', VERSIONS],
                                    cwd=ROOT, capture_output=True, text=True)
-            if shown.returncode == 0:
-                before = parse_versions(shown.stdout)
-                if versions[:len(before)] != before:
-                    found.append(f'{VERSIONS} changed lines it already had (since {args.base[:12]}): '
-                                 'a new output gets a new version, appended')
+            if shown.returncode == 0 and shown.stdout:
+                shown = subprocess.run(['git', 'show', f'{commit}:{VERSIONS}'],
+                                       cwd=ROOT, capture_output=True, text=True)
+                if shown.returncode == 0:
+                    before = parse_versions(shown.stdout)
+                    if versions[:len(before)] != before:
+                        found.append(f'{VERSIONS} changed lines it already had (since {args.base[:12]}): '
+                                     'a new output gets a new version, appended')
+            if shown.returncode:
+                found.append(f'cannot read {VERSIONS} at {args.base[:12]}: {shown.stderr.strip()}')
     current = versions[-1] if versions else (0, '')
     if value != current[1]:
         known = [n for n, d in versions if d == value]
