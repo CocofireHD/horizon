@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOL = Path(__file__).resolve().parents[1] / "tools/sync/dropped_upstream.py"
 spec = importlib.util.spec_from_file_location("dropped_upstream", TOOL)
@@ -104,7 +105,7 @@ class DroppedUpstreamTests(unittest.TestCase):
             entries = "".join(f"100644 blob {blob}\t{path}\0" for path, blob in files.items())
             return object_id("mktree", "-z", data=entries.encode("utf-8"))
 
-        direct = "café\tpart\nline\r.rs"
+        direct = "café\tpart\nline\r\x01.rs"
         renamed = "source-東京\t.rs"
         destination = "après\\t\r|<br>.rs"
         original = object_id("hash-object", "-w", "--stdin", data=b"fn original() {}\n")
@@ -121,15 +122,51 @@ class DroppedUpstreamTests(unittest.TestCase):
 
         with self.subTest(format="tsv"):
             self.assertEqual([tuple(row.split("\t")) for row in report()], [
-                ("dropped", r"café\tpart\nline\r.rs", r"café\tpart\nline\r.rs", "fork-unchanged", "1/1", commit),
+                ("dropped", r"café\tpart\nline\r\x01.rs", r"café\tpart\nline\r\x01.rs", "fork-unchanged", "1/1", commit),
                 ("deleted-up", r"source-東京\t.rs", r"après\\t\r|<br>.rs", "fork-unchanged", "0/0", commit),
             ])
         with self.subTest(format="markdown"):
             self.assertEqual([row for row in report("--markdown") if row.startswith(f"| `{commit}`")], [
                 f"| `{commit}` Unusual paths upstream | "
-                r"dropped 1/1 café\\tpart\\nline\\r.rs<br>deleted-up 0/0 source-東京\\t.rs "
+                r"dropped 1/1 café\\tpart\\nline\\r\\x01.rs<br>deleted-up 0/0 source-東京\\t.rs "
                 r"→ après\\\\t\\r\|&lt;br&gt;.rs | |",
             ])
+
+    def test_history_names_only_commits_to_the_literal_path(self):
+        names = ("café[1].rs", "merge[2].rs")
+        siblings = ("café1.rs", "merge2.rs")
+        for path in (*names, *siblings):
+            self.write(path, "fn original() {}\n")
+        self.commit("Pathspec base")
+        self.git("branch", "pathspec-fork")
+        self.git("checkout", "-q", "-b", "pathspec-siblings")
+        for path in siblings:
+            self.write(path, "fn changed() {}\n")
+        self.commit("Matching siblings only")
+        self.git("checkout", "-q", "-b", "pathspec-upstream", "pathspec-fork")
+        self.write(names[0], "fn changed() {}\n")
+        self.commit("Literal file")
+        literal = self.git("rev-parse", "--short", "HEAD").strip()
+        self.git("merge", "-q", "--no-ff", "--no-commit", "pathspec-siblings")
+        self.write(names[1], "fn changed_in_merge() {}\n")
+        self.commit("Literal merge edit")
+        upstream = self.git("rev-parse", "--short", "HEAD").strip()
+        self.git("checkout", "-q", "pathspec-fork")
+        self.git("merge", "-q", "--no-ff", "-s", "ours", "-m", "Sync exact paths", "pathspec-upstream")
+
+        found, _ = dropped.rows("HEAD")
+        histories = {path: commits for _, path, _, _, _, _, commits in found}
+        self.assertEqual([histories[path] for path in names], [[literal], [upstream]])
+
+    def test_report_escapes_raw_path_bytes_as_utf8_text(self):
+        path = b"caf\xc3\xa9-\x85".decode("utf-8", "surrogateescape") + "\u0085.rs"
+        rows = [("dropped", path, path, "fork-unchanged", 1, 1, ["(no commit)"])]
+        for flags, escaped in (([], r"café-\x85\u0085.rs"), (["--markdown"], r"café-\\x85\\u0085.rs")):
+            with self.subTest(flags=flags), mock.patch.object(dropped, "rows", return_value=(rows, dict.fromkeys("BOT", ""))):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                    dropped.main(["HEAD", *flags])
+                self.assertIn(escaped.encode("utf-8"), out.getvalue().encode("utf-8"))
 
     def test_cli_reports_unicode_paths_in_direct_rename_and_fallback_lookups(self):
         self.git("config", "core.quotePath", "true")

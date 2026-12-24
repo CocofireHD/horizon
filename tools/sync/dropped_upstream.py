@@ -131,15 +131,33 @@ def rows(merge: str) -> tuple[list[tuple[str, str, str, str, int, int, list[str]
                 kind = "guessed" if guessed else "dropped" if blob(merge, fork_path) == blob(o, fork_path) else "partial"
         changed = "fork-changed" if blob(o, fork_path or path) != blob(b, path) else "fork-unchanged"
         # A change made only in an upstream merge's resolution has no non-merge commit: name the merge then.
-        commits = (git("log", "--no-merges", "--format=%h", f"{b}..{t}", "--", path).split()
-                   or git("log", "--format=%h", f"{b}..{t}", "--", path).split() or ["(no commit)"])
+        history = ("--literal-pathspecs", "log")
+        commits = (git(*history, "--no-merges", "--format=%h", f"{b}..{t}", "--", path).split()
+                   or git(*history, "--format=%h", f"{b}..{t}", "--", path).split() or ["(no commit)"])
         found.append((kind, path, fork_path or "-", changed, len(lost), len(added), commits))
     return found, {"B": b, "O": o, "T": t}
 
 
 def report_path(path: str) -> str:
-    """Keep pathname fields on one line and distinguish controls from literal escape sequences."""
-    return path.replace("\\", r"\\").replace("\t", r"\t").replace("\n", r"\n").replace("\r", r"\r")
+    """Render a Git filename as printable UTF-8, with raw bytes distinct from Unicode."""
+    escapes = {"\\": r"\\", "\t": r"\t", "\n": r"\n", "\r": r"\r"}
+    text = []
+    for char in path:
+        if char in escapes:
+            text.append(escapes[char])
+        elif char.isprintable():
+            text.append(char)
+        else:
+            code = ord(char)
+            if 0xdc80 <= code <= 0xdcff:
+                text.append(f"\\x{code - 0xdc00:02x}")
+            elif code <= 0x7f:
+                text.append(f"\\x{code:02x}")
+            elif code <= 0xffff:
+                text.append(f"\\u{code:04x}")
+            else:
+                text.append(f"\\U{code:08x}")
+    return "".join(text)
 
 
 def markdown_path(path: str) -> str:
@@ -182,5 +200,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
+    sys.stdout.reconfigure(encoding="utf-8", errors="strict")
     main()
