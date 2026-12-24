@@ -781,10 +781,15 @@ pub(super) struct Remote {
     /// mid-session (`studio::entity_mirror`).
     pub(super) entity_mirror: horizon_client::studio::entity_mirror::EntityMirror,
     pub(super) health: (f32, i32, f32),
+    /// The exhaustion `horizon:exhaustion_sync` last delivered. `None` until a
+    /// Horizon server sends it, and on a vanilla server.
+    pub(in crate::game) exhaustion: Option<f32>,
     pub(in crate::game) own_synced: OwnSynced,
     /// `LocalPlayer.flashOnSetHealth`: set by the first health the server
     /// sends; from then on a drop starts the hurt animation.
     flash_on_set_health: bool,
+    /// Own damage already felt with the hurt sound, before SetHealth.
+    hurt_feedback_tick: Option<i32>,
     game_mode: i32,
     pub chat: Vec<(String, Instant)>,
     /// Lines received since joining, for the control socket's events.
@@ -1862,7 +1867,7 @@ impl Game<'_> {
     pub(super) fn remote_player_uuid(&self, id: u32) -> Option<u128> {
         self.remote_player_uuid_body(id)
     }
-    pub(super) fn remote_player_names(&self) -> Vec<(u32, String)> {
+    pub(super) fn remote_player_names(&self) -> Vec<(u32, &str)> {
         self.remote_player_names_body()
     }
     fn remote_clock_tick(&mut self) {

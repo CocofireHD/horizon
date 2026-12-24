@@ -231,16 +231,11 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(sink) = host.hub.provenance() else {
-            return;
-        };
         for (place, held) in census {
-            sink.census(&horizon_core::provenance::Census {
-                tick: host.hub.ticks,
-                pass,
-                place: *place,
-                held,
-            });
+            let Some(ledger) = host.hub.provenance_host() else {
+                return;
+            };
+            ledger.census(host.hub.ticks, pass, *place, held);
         }
     }
 }
@@ -502,6 +497,11 @@ impl Game<'_> {
                         self.save_raids();
                         self.save.save_attachments(&self.world.attachments)?;
                         let tickets = self.save_chunk_tickets();
+                        // Nothing ticks during this save. It writes the level in place alone.
+                        if self.levels.parked.is_empty() {
+                            let save = self.regions.tasks.arrivals.begin_save();
+                            self.arrivals_saved_here(save, 0);
+                        }
                         self.save_game_metadata(false)?;
                         tickets?;
                         save.stage = Stage::Writes;
@@ -518,6 +518,11 @@ impl Game<'_> {
                     self.restore_failed_chunks();
                     self.save.ensure_durable()?;
                     self.check_player_saves()?;
+                    if self.finish_arrivals_save() {
+                        self.save_portal_arrivals(false);
+                        return Ok(false);
+                    }
+                    self.check_portal_arrivals_saved()?;
                     self.message = Some(("Saved the game".into(), Instant::now()));
                     Ok(true)
                 }

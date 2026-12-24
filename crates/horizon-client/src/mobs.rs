@@ -90,6 +90,7 @@ pub mod phantom;
 pub mod piglin;
 pub mod player_selection;
 pub use level_players::PlayerKey;
+pub mod held;
 pub mod polar_bear;
 pub mod rabbit;
 pub mod raider;
@@ -101,6 +102,7 @@ pub mod seen_grid;
 pub mod sheep_dye;
 pub mod shulker;
 pub mod skin;
+pub mod skin_batch;
 pub mod skin_layers;
 pub mod sniffer;
 pub mod spawn_rules;
@@ -2723,6 +2725,10 @@ pub enum MobEvent {
     CrackTurtleEgg {
         pos: [i32; 3],
     },
+    /// `BrittleIceBlock.stepOn` by a mob that may crack the ice.
+    StepBrittleIce {
+        pos: [i32; 3],
+    },
     /// `LivingEntity.startSleeping` / `stopSleeping`: the bed head at `pos`
     /// gets `occupied` (`setBlockAndUpdate`; the foot follows it).
     BedOccupied {
@@ -4052,6 +4058,9 @@ pub struct MobWorld<'a> {
     /// The slots of `others` that may stop a moving mob
     /// ([`Seen::may_block_mobs`]), when the caller keeps them; None: any.
     pub others_solid: Option<&'a [u32]>,
+    /// Extra non-mob solid entities (`Entity.canBeCollidedWith`), such as
+    /// collidable mod-declared general entities, as `(id, mount, bounds)`.
+    pub solid_entities: &'a [(u32, Option<u32>, Aabb)],
     pub daylight: bool,
     /// The `gameplay/monsters_burn` attribute: the overworld day timeline's
     /// step track, false in every other dimension.

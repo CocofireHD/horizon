@@ -400,20 +400,6 @@ fn translucent_batchable(info: &wgpu::AdapterInfo, multi_draw: bool) -> bool {
     multi_draw && info.backend != wgpu::Backend::Gl
 }
 
-/// Whether the per-section translucent draws read their vertices from the arena page
-/// (`vs_section`), as the solid ones do: on OpenGL without indirect multi-draws, where the
-/// device has flat page groups. There each section is a draw of its own with its
-/// `first_instance`, which wgpu emulates by binding the origins again at an offset, and AMD's
-/// last driver for the Radeon HD 5000 series (15.200) drew water and glass with the vertex
-/// buffer's attributes other than the position read from the wrong place, in every section
-/// but the nearest, instance 0 (#18478; the driver's defect itself is not confirmed). The
-/// solid draws, which read the page, were right. Translucent Batching is never offered there
-/// (`translucent_batchable`), so the quads are in the section arena, whose pages the groups
-/// bind.
-fn translucent_pulled(info: &wgpu::AdapterInfo, multi_draw: bool, flat_page_groups: bool) -> bool {
-    info.backend == wgpu::Backend::Gl && !multi_draw && flat_page_groups
-}
-
 /// The parts of a mesh's solid quads that its draws hold, each with its group: group 0's draws
 /// come first (`[..opaque_end]`), then group 1's (`[cutout_start..]`). Without `split`, one
 /// group of every quad. Metal's two solid passes (`tiled_solid_gpu`) put a fading mesh's quads
@@ -482,6 +468,44 @@ const UNSORTED_TRANSLUCENT_INDEX: u32 = u32::MAX;
 #[inline]
 fn needs_sorted_indices(translucent: u32, sort: &translucency::SortState) -> bool {
     translucent > 0 && !sort.is_coplanar()
+}
+
+/// Quads of `Renderer::shared_quads`: a flat water plane is 256 faces, seen from both sides.
+const SHARED_QUADS: u32 = 1024;
+
+/// Puts a copy of the first `SHARED_QUADS` quads' indices in `arena`, the sorted indices,
+/// unless `shared` already names one: coplanar sections draw them from the page sorted
+/// sections bind, so that the two kinds share a multi-draw instead of each ending the
+/// other's. Without room they draw through `indices`, as longer ones do.
+fn share_quads(
+    shared: &mut Option<(u32, u64)>,
+    arena: &mut arena::Arena,
+    uploads: &mut upload::Uploads,
+    device: &wgpu::Device,
+    encoder: &mut wgpu::CommandEncoder,
+) {
+    if shared.is_some() {
+        return;
+    }
+    *shared = arena.alloc(device, encoder, u64::from(SHARED_QUADS) * 6);
+    if let Some((page, start)) = *shared {
+        let indices = rt::query::quad_index_data(SHARED_QUADS);
+        uploads.buffer(
+            encoder,
+            arena.buffer(page),
+            start * 4,
+            bytemuck::cast_slice(&indices),
+        );
+    }
+}
+
+/// The index page and first index a section of `quads` translucent quads with no sorted
+/// indices of its own (or, under OIT, any) draws through: `shared`'s where it holds them.
+fn unsorted_indices(quads: u32, shared: Option<(u32, u64)>) -> (u32, u32) {
+    match shared {
+        Some((page, start)) if quads <= SHARED_QUADS => (page, start as u32),
+        _ => (UNSORTED_TRANSLUCENT_INDEX, 0),
+    }
 }
 
 /// The world's section lists and the arena pages they draw from, borrowed apart from the rest
@@ -557,12 +581,13 @@ impl<'a> SectionLists<'a> {
                 let translucent = self.translucent_arena.is_some() && index_page.is_some();
                 pass.set_bind_group(looks::GROUP, looks.page(page, translucent), &[]);
             }
-            // The page's group, for draws whose quads are in the section arena: the solid
-            // ones, and the translucent ones without an arena of their own.
-            if pulled
-                && (index_page.is_none() || self.translucent_arena.is_none())
-                && let Some(group) = self.flat.and_then(|f| f.page_group(page))
-            {
+            // The page's group, of the arena the draw's quads are in.
+            let key = if index_page.is_some() && self.translucent_arena.is_some() {
+                page + flat::TRANSLUCENT_KEYS
+            } else {
+                page
+            };
+            if pulled && let Some(group) = self.flat.and_then(|f| f.page_group(key)) {
                 pass.set_bind_group(1, group, &[]);
             }
             paged(pass, page);
@@ -773,6 +798,7 @@ pub use frame_export::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT};
 pub(crate) mod frame_targets;
 mod frustum;
 mod gpu_culling;
+mod gpu_wait;
 mod hdr;
 mod hdr_icc;
 mod hdr_start;
@@ -782,6 +808,7 @@ mod in_flight;
 mod material_animate;
 #[cfg(test)]
 mod material_animation_tests;
+mod quad_cull;
 pub mod safe_start;
 pub use hdr::{Calibration as HdrCalibration, Output as HdrOutput};
 pub use output::{DisplayReading, EffectiveOutput, FrameConfiguration, FrameRequest};
@@ -809,6 +836,7 @@ mod native_material;
 mod native_pack;
 mod native_pack_async;
 pub use native_pack_async::{NativePackData, NativePackOutcome};
+mod motion_field;
 mod motion_guide;
 mod native_post;
 use crate::render_slots as native_render;
@@ -828,6 +856,7 @@ mod pack_entities;
 mod pack_hand;
 mod pack_images;
 mod pack_lines;
+mod pack_loading;
 mod pack_post;
 mod pack_primitives;
 mod pack_shadow;
@@ -838,6 +867,7 @@ pub mod pack_uniforms;
 mod pack_visibility;
 mod pack_weather;
 mod pass_timing_api;
+mod prepass_tune;
 use pass_timing_api::{after_culling_pass, pixel_count, world_pass_after_culling};
 mod not_drawn;
 pub use not_drawn::NotDrawn;
@@ -845,7 +875,7 @@ mod page_runs;
 pub mod panorama;
 mod readback;
 mod resident;
-mod reuse;
+pub(crate) mod reuse;
 use reuse::together;
 mod rt;
 mod screenshot;
@@ -1088,6 +1118,7 @@ struct GpuStaticEntitySection {
     capacity: u64,
     revision: u64,
     vertices: u32,
+    blended: bool,
 }
 const STATIC_ENTITY_POOL_MAX_BYTES: u64 = 16 << 20;
 const STATIC_ENTITY_POOL_MAX_ORIGINS: usize = 256;
@@ -1200,6 +1231,10 @@ struct SectionGpu {
     /// Where the solid quads' buckets by facing side end (`mesher::Sides`).
     sides: Sides,
     translucent: u32,
+    /// Arena slots of its translucent range: its vertices, or their records
+    /// (`translucent_packed`).
+    translucent_slots: u64,
+    translucent_packed: bool,
     /// Whether any translucent quad in this section uses a sprite with alpha > 252
     /// (`> 0.99`, OIT's `OIT_FULLY_OPAQUE_ALPHA` threshold).
     has_opaque_translucent: bool,
@@ -1264,14 +1299,25 @@ impl SectionGpu {
     /// is one): (page, first vertex, vertices) of each.
     fn vertex_ranges(&self, split: bool) -> (Option<(u32, u64, u64)>, Option<(u32, u64, u64)>) {
         if !split {
-            let vertices = self.solid_slots + u64::from(self.translucent) * 4;
+            let vertices = self.solid_slots + self.translucent_slots;
             return (Some((self.page, self.start, vertices)), None);
         }
         let (page, start) = self.translucent_at;
         (
             (self.solid > 0).then_some((self.page, self.start, self.solid_slots)),
-            (self.translucent > 0).then(|| (page, start, u64::from(self.translucent) * 4)),
+            (self.translucent > 0).then_some((page, start, self.translucent_slots)),
         )
+    }
+    /// The base vertex of its translucent draws: index `4 * q + corner` on from it is a
+    /// corner of quad `q` (the quad indices, sorted or not), in vertices or in records
+    /// (`fluid_records::RECORD_BASE`, three a slot).
+    fn translucent_base(&self) -> u32 {
+        let start = self.translucent_at.1 as u32;
+        if self.translucent_packed {
+            crate::mesher::fluid_records::RECORD_BASE + 12 * start
+        } else {
+            start
+        }
     }
     /// Whether GPU culling keeps a record of it at `key` while it is on (`gpu_id`):
     /// it has solid quads, in one of the level's `sections`, which the pass's
@@ -1394,18 +1440,22 @@ impl Part {
 /// a new page of the size they get (`Arena::open_page`): the page closes and
 /// `move_off_page` empties it. None: no page to shrink. False, and nothing changes: no video memory for
 /// the new page, or a range there without its mesh in `meshes`, which would keep
-/// the page from ever emptying.
+/// the page from ever emptying. `loose`: (page, length) of a range no mesh holds that
+/// the caller moves itself (`Renderer::shared_quads`).
 fn begin_shrink<'a>(
     arena: &mut arena::Arena,
     device: &wgpu::Device,
     meshes: impl Iterator<Item = &'a mut SectionGpu>,
     part: Part,
+    loose: Option<(u32, u64)>,
     pick: fn(&arena::Arena) -> Option<(u32, u64)>,
 ) -> Option<bool> {
     let (page, capacity) = pick(arena)?;
     let held: u64 = meshes
-        .filter_map(|s| part.of(s).filter(|r| r.0 == page))
-        .map(|(.., n)| arena::Arena::span(n))
+        .filter_map(|s| part.of(s).map(|(page, _, n)| (page, n)))
+        .chain(loose)
+        .filter(|r| r.0 == page)
+        .map(|(_, n)| arena::Arena::span(n))
         .sum();
     debug_assert_eq!(held, arena.used(page), "a range in use without its mesh");
     if held != arena.used(page) || !arena.open_page(device, capacity) {
@@ -2086,6 +2136,8 @@ pub struct Renderer {
     /// Their records are the 12-byte ones (`mesher::narrow`): nothing reads per-slot side
     /// data of them.
     narrow_quads: bool,
+    /// Translucent quads upload as records (`mesher::fluid_records`).
+    water_records: bool,
     /// Far tiles' records are the 12-byte ones (`lod::packed::narrow`): no looks and no
     /// visibility buffer (safe with flat shader packs, which decode `FAR_NARROW_BASE` and
     /// never populate far `solid_sources`).
@@ -2128,6 +2180,9 @@ pub struct Renderer {
     cull_non_hiz_override: bool,
     /// Solid quads facing away from the eye are left out (`mesher::Sides`).
     sides_on: bool,
+    /// Per-quad culling of the solid draws (`quad_cull`), where it is wanted and the device
+    /// makes it.
+    quad_cull: Option<quad_cull::QuadCull>,
     /// The near solid sections culled and drawn on the GPU (`gpu_culling`): its pass,
     /// records and fades while it is on, where it is offered (`gpu_culling_offer`, mirrored
     /// for the settings in `graphics::gpu_culling_offer`), and whether the last frame drew
@@ -2135,6 +2190,8 @@ pub struct Renderer {
     gpu_culling: Option<gpu_culling::GpuCulling>,
     gpu_culling_offer: crate::graphics::GpuCullingOffer,
     gpu_frame: bool,
+    /// Whether the last frame drew its terrain flat (`flat_frame`).
+    drew_flat: bool,
     /// GPU frames since GPU culling was switched on: the first and every 64th after it
     /// check its records (`check_gpu_records`).
     #[cfg(debug_assertions)]
@@ -2205,6 +2262,8 @@ pub struct Renderer {
     cube: cube_capture::Job,
     entity_pipeline: wgpu::RenderPipeline,
     static_entity_pipeline: wgpu::RenderPipeline,
+    /// The same, blending: for the sections holding sign text.
+    static_text_pipeline: wgpu::RenderPipeline,
     static_entity_group: wgpu::BindGroup,
     static_entity_transform: wgpu::Buffer,
     static_entity_camera: Option<DVec3>,
@@ -2222,6 +2281,7 @@ pub struct Renderer {
     cloud_capacity: u64,
     cloud_index_buffer: wgpu::Buffer,
     cloud_index_capacity: u64,
+    cloud_rebuild: crate::clouds::Rebuild,
     cloud_uniform: wgpu::Buffer,
     cloud_group: wgpu::BindGroup,
     additive_pipeline: wgpu::RenderPipeline,
@@ -2464,6 +2524,8 @@ pub struct Renderer {
     /// with sorted indices (a translucent draw), a page of `translucent_arena`
     /// when there is one.
     draw_pages: Vec<(u32, Option<u32>)>,
+    /// `share_quads`' range in `sorted_indices`: (page, first index).
+    shared_quads: Option<(u32, u64)>,
     /// Solid draws left to occlusion culling's phase 2, while the list is
     /// built, and their pages.
     phase2_draws: Vec<[u32; 5]>,
@@ -3407,6 +3469,8 @@ impl Renderer {
                 .await?
             }
         };
+        // An error below drops `surface`, on which this device may have work.
+        let mut on_error = gpu_wait::FinishOnDrop(surface.is_some().then(|| device.clone()));
         let window = target.current;
         // A device that is already lost, one `previous` handed over included, makes every
         // resource built below invalid, so building them is work nobody can use (#15464).
@@ -3544,9 +3608,7 @@ impl Renderer {
             linear_light,
             settings.msaa4x,
         );
-        // GL compiles on the one context wgpu locks, and panics after a second of waiting
-        // for it: its pipelines are built in turn. Threads can't be spawned on the web.
-        let parallel = info.backend != wgpu::Backend::Gl && !cfg!(target_arch = "wasm32");
+        let parallel = reuse::side_by_side(&device);
         let pipelines_step = crate::spans::startup::step("renderer.pipelines_textures");
         let terrain_step = crate::spans::startup::step("renderer.terrain_pipelines");
         let gpu_timer = timing::GpuTimer::new(&device, &queue);
@@ -3583,20 +3645,6 @@ impl Renderer {
             bind_group_layouts: &[Some(&bindings)],
             ..Default::default()
         });
-        let fluid_pipeline = fluid::pipeline(
-            &device,
-            Some(&layout),
-            &shader,
-            (frame_format, linear_light),
-            &sprite_constants,
-        );
-        let terrain_model_pipelines = terrain_model::pipelines(
-            &device,
-            Some(&layout),
-            &shader,
-            (frame_format, linear_light),
-            &sprite_constants,
-        );
         let instance_attributes = wgpu::vertex_attr_array![5=>Float32x4];
         let terrain_buffers = [
             Some(wgpu::VertexBufferLayout {
@@ -3877,43 +3925,86 @@ impl Renderer {
                 operation: wgpu::BlendOperation::Add,
             },
         };
+        // The debug crosshair with the HUD: with its coverage on the layered frame, and in the
+        // overlays' format where that isn't the frame's.
+        let crosshair = |coverage| {
+            pipeline_with(
+                &sprite_constants,
+                &layout,
+                "3d crosshair",
+                "vs_debug_line",
+                "fs_debug_line",
+                &debug_line_buffers,
+                wgpu::PrimitiveTopology::TriangleStrip,
+                None,
+                false,
+                false,
+                Some(alpha_blend),
+                Some(coverage),
+                1,
+            )
+        };
+        // Flat draws bring per-section pipelines of their own (below): these are for
+        // the backends without them, or when the flat ones can't be made.
+        let buffered_solids = || {
+            together! { parallel;
+            let solid = solid_in(
+                &layout,
+                "Terrain solid",
+                "vs_terrain",
+                "fs_solid",
+                &terrain_buffers,
+                wgpu::Face::Back,
+            );
+            // `solid` in two passes (terrain.wgsl's `opaque_quad`, `mesher::Part`), for the
+            // world pass without a shader pack: no cutout first, through a shader that never
+            // discards, then the rest.
+            let solid_opaque = solid_in(
+                &layout,
+                "Terrain solid opaque",
+                "vs_terrain_opaque",
+                "fs_opaque",
+                &terrain_buffers,
+                wgpu::Face::Back,
+            );
+            let solid_cutout = solid_in(
+                &layout,
+                "Terrain solid cutout",
+                "vs_terrain_cutout",
+                "fs_solid",
+                &terrain_buffers,
+                wgpu::Face::Back,
+            );
+            let solid_mirror = front("Terrain solid (mirrored)", "fs_solid_mirror", None);
+            let flipped = solid_in(
+                &layout,
+                "Terrain solid (flipped)",
+                "vs_terrain",
+                "fs_solid",
+                &terrain_buffers,
+                wgpu::Face::Front,
+            );
+            }
+            (solid, solid_opaque, solid_cutout, solid_mirror, flipped)
+        };
+        let flat_wanted = flat::wanted(&adapter, &device);
+        let compute = animate::SpriteAnimator::compute(&adapter, &device);
         together! { parallel;
-        let solid = solid_in(
-            &layout,
-            "Terrain solid",
-            "vs_terrain",
-            "fs_solid",
-            &terrain_buffers,
-            wgpu::Face::Back,
+        let fluid_pipeline = fluid::pipeline(
+            &device,
+            Some(&layout),
+            &shader,
+            (frame_format, linear_light),
+            &sprite_constants,
         );
-        // `solid` in two passes (terrain.wgsl's `opaque_quad`, `mesher::Part`), for the
-        // world pass without a shader pack: no cutout first, through a shader that never
-        // discards, then the rest.
-        let solid_opaque = solid_in(
-            &layout,
-            "Terrain solid opaque",
-            "vs_terrain_opaque",
-            "fs_opaque",
-            &terrain_buffers,
-            wgpu::Face::Back,
+        let terrain_model_pipelines = terrain_model::pipelines(
+            &device,
+            Some(&layout),
+            &shader,
+            (frame_format, linear_light),
+            &sprite_constants,
         );
-        let solid_cutout = solid_in(
-            &layout,
-            "Terrain solid cutout",
-            "vs_terrain_cutout",
-            "fs_solid",
-            &terrain_buffers,
-            wgpu::Face::Back,
-        );
-        let solid_mirror = front("Terrain solid (mirrored)", "fs_solid_mirror", None);
-        let flipped = solid_in(
-            &layout,
-            "Terrain solid (flipped)",
-            "vs_terrain",
-            "fs_solid",
-            &terrain_buffers,
-            wgpu::Face::Front,
-        );
+        let buffered = (!flat_wanted).then(&buffered_solids);
         let translucent_flipped = front("Terrain translucent (flipped)", "fs_translucent", alpha);
         let translucent = pipeline(
             "Terrain translucent",
@@ -4080,29 +4171,19 @@ impl Renderer {
             false,
             Some(alpha_blend),
         );
-        }
-        // The debug crosshair with the HUD: with its coverage on the layered frame, and in the
-        // overlays' format where that isn't the frame's.
-        let crosshair = |coverage| {
-            pipeline_with(
-                &sprite_constants,
-                &layout,
-                "3d crosshair",
-                "vs_debug_line",
-                "fs_debug_line",
-                &debug_line_buffers,
-                wgpu::PrimitiveTopology::TriangleStrip,
-                None,
-                false,
-                false,
-                Some(alpha_blend),
-                Some(coverage),
-                1,
-            )
-        };
         let debug_crosshair = hud_coverage.then(|| crosshair(true));
         let overlay_crosshair =
             (overlay_format != frame_format || linear_light).then(|| crosshair(false));
+        let emission_stats = hdr_stats::EmissionStats::new(&device, split, sprite_arrays);
+        let entity_skin = entity_skin::EntitySkin::new(&device, compute);
+        let particle_expand = particle_expand::ParticleExpand::new(&device, compute);
+        let world_post = world_post::Post::new(&device, frame_format);
+        let stars = stars::Stars::new(&device, (frame_format, linear_light));
+        let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light));
+        let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces.clone());
+        let world_primitives =
+            world_primitives::WorldPrimitives::new(&device, (frame_format, linear_light));
+        }
         drop(terrain_step);
         let make_globals = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -4228,7 +4309,7 @@ impl Renderer {
             sprite_mips,
             &sprite_textures,
             split,
-            animate::SpriteAnimator::compute(&adapter, &device),
+            compute,
         );
         // Animated layers upload their own mip chains (whose alpha can
         // exceed the raw frames' above); fold in what those chains hold.
@@ -4286,8 +4367,6 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let emission_stats =
-            hdr_stats::EmissionStats::new(&device, split, sprite_textures.len() as u32);
         let group = terrain_group(
             &device,
             "Horizon terrain resources",
@@ -4476,16 +4555,6 @@ impl Renderer {
             glint_armor_pixels,
         );
         let glint_armor_view = glint_armor_texture.create_view(&Default::default());
-        let mut hud = HudRenderer::new(
-            &device,
-            overlay_format,
-            &atlas_view,
-            &glint_view,
-            &glint_armor_view,
-            &glint_sampler,
-            hud_coverage,
-        )?;
-        hud.atlas_texture = Some(atlas.clone());
         let entity_step = crate::spans::startup::step("renderer.entity_pipelines");
         let entity_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Horizon entities"),
@@ -4512,12 +4581,6 @@ impl Renderer {
                     },
                 )],
             });
-        let weather = weather::Weather::new(
-            &device,
-            (frame_format, linear_light),
-            &entity_bindings,
-            &entity_shader,
-        );
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Atlas"),
             ..Default::default()
@@ -4762,7 +4825,124 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        let static_entities = |blend, fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Static block entities"),
+                layout: Some(&static_entity_layout),
+                vertex: wgpu::VertexState {
+                    module: &static_entity_shader,
+                    entry_point: Some("vs_static_entity"),
+                    compilation_options: Default::default(),
+                    buffers: &static_entity_vertex,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &static_entity_shader,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &linear_blend::frame_constants(frame_format, linear_light),
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: frame_format,
+                        // fs_entity's discard handles binary cutout alpha. Any
+                        // sprite with fractional alpha stays on the blended
+                        // dynamic entity path; a section with sign text blends,
+                        // as a pack's font may have partly clear pixels.
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Attribute 7: 6 is the entity vertex buffer's glint UV.
+        let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
+        let lightning_vertex = [
+            entity_vertex[0].clone(),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &lightning_attributes,
+            }),
+        ];
+        // BlendFunction.LIGHTNING: src alpha, one; no depth writes.
+        let additive_descriptor = wgpu::RenderPipelineDescriptor {
+            label: Some("Additive entities"),
+            layout: Some(&entity_layout),
+            vertex: wgpu::VertexState {
+                module: &entity_shader,
+                entry_point: Some("vs_entity"),
+                compilation_options: Default::default(),
+                buffers: &entity_vertex,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                // The entities' bias: the dragon's eyes lie on its head, which `entity_bias`
+                // lifts, and lost every tie to it.
+                bias: entity_bias,
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &entity_shader,
+                entry_point: Some("fs_celestial"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &linear_blend::frame_constants(frame_format, linear_light),
+                    ..Default::default()
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: frame_format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        };
         together! { parallel;
+        let hud = HudRenderer::new(
+            &device,
+            overlay_format,
+            &atlas_view,
+            &glint_view,
+            &glint_armor_view,
+            &glint_sampler,
+            hud_coverage,
+        )
+        .map_err(|error| error.to_string());
+        let weather = weather::Weather::new(
+            &device,
+            (frame_format, linear_light),
+            &entity_bindings,
+            &entity_shader,
+        );
         // RenderPipelines.WATER_MASK: the boat's water patch writes depth only.
         let water_mask_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Water mask",
@@ -4926,44 +5106,8 @@ impl Renderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         });
-        let static_entity_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Static block entities"),
-                layout: Some(&static_entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &static_entity_shader,
-                    entry_point: Some("vs_static_entity"),
-                    compilation_options: Default::default(),
-                    buffers: &static_entity_vertex,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &static_entity_shader,
-                    entry_point: Some("fs_entity_unmarked"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &linear_blend::frame_constants(frame_format, linear_light),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        // fs_entity's discard handles binary cutout alpha. Any
-                        // sprite with fractional alpha stays on the blended
-                        // dynamic entity path.
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+        let static_entity_pipeline = static_entities(None, "fs_entity_unmarked");
+        let static_text_pipeline = static_entities(Some(alpha_blend), "fs_entity");
         let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Energy swirls",
             cull_mode: None,
@@ -4979,68 +5123,6 @@ impl Renderer {
             fragment: "fs_energy_swirl",
             write_mask: wgpu::ColorWrites::ALL,
         });
-        }
-        // Attribute 7: 6 is the entity vertex buffer's glint UV.
-        let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
-        let lightning_vertex = [
-            entity_vertex[0].clone(),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &lightning_attributes,
-            }),
-        ];
-        // BlendFunction.LIGHTNING: src alpha, one; no depth writes.
-        let additive_descriptor = wgpu::RenderPipelineDescriptor {
-            label: Some("Additive entities"),
-            layout: Some(&entity_layout),
-            vertex: wgpu::VertexState {
-                module: &entity_shader,
-                entry_point: Some("vs_entity"),
-                compilation_options: Default::default(),
-                buffers: &entity_vertex,
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                stencil: Default::default(),
-                // The entities' bias: the dragon's eyes lie on its head, which `entity_bias`
-                // lifts, and lost every tie to it.
-                bias: entity_bias,
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &entity_shader,
-                entry_point: Some("fs_celestial"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &linear_blend::frame_constants(frame_format, linear_light),
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: frame_format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        };
         let additive_pipeline = kept.create_render_pipeline(&additive_descriptor);
         // `RenderPipelines.DRAGON_RAYS` uses DepthStencilState.DEFAULT:
         // unlike eyes, a ray hides the faces and rays behind it.
@@ -5063,7 +5145,7 @@ impl Renderer {
                 buffers: &lightning_vertex,
                 ..additive_descriptor.vertex.clone()
             },
-            ..additive_descriptor
+            ..additive_descriptor.clone()
         });
         let celestial = celestial::Celestial::new(
             &kept,
@@ -5081,6 +5163,14 @@ impl Renderer {
             (frame_format, linear_light),
             wgpu::CompareFunction::Equal,
         );
+        let entity_outline = entity_outline::EntityOutline::new(
+            &device,
+            (&entity_shader, &entity_layout, &entity_vertex),
+            overlay_format,
+        );
+        }
+        let mut hud = hud?;
+        hud.atlas_texture = Some(atlas.clone());
         let mod_celestial =
             mod_celestial::Layer::listened(&entity_layout, (frame_format, linear_light));
         drop(entity_step);
@@ -5202,6 +5292,88 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(border_shader().into()),
         });
         let border_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2];
+        let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Horizon screen effects"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("screen.wgsl").into()),
+        });
+        let screen_attributes =
+            wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32x4];
+        let screen_vertex = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &screen_attributes,
+        })];
+        let vignette_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrc,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let screen_capacity = 64;
+        let screen_buffer = vertex_buffer(
+            "Screen effect vertices",
+            screen_capacity * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
+        );
+        let celestial_buffer = vertex_buffer(
+            "Celestial vertices",
+            2048 * 4 * std::mem::size_of::<Vertex>() as u64,
+        );
+        let sunrise_buffer = vertex_buffer(
+            "Sunrise fan vertices",
+            (sunrise_fan::VERTICES * 5 * std::mem::size_of::<f32>()) as u64,
+        );
+        let entity_capacity = 1 << 14;
+        let entity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Entity vertices"),
+            size: entity_capacity * std::mem::size_of::<Vertex>() as u64,
+            usage: entity_skin::EntitySkin::usage(
+                entity_skin.is_some() || particle_expand.is_some(),
+            ),
+            mapped_at_creation: false,
+        });
+        let static_entity_index_quads = 1 << 14;
+        let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
+            .ok_or("the graphics device did not take the block entities' index buffer")?;
+        let indirect_execution = adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
+        // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
+        // meshes put all their opaque quads first, so each pass draws its part
+        // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
+        crate::mesher::group_parts(tiled_solid_gpu(&adapter.get_info()));
+        // Section draws can read the same page even without flat-list compute support.
+        let mut arena = arena::Arena::new(
+            &device,
+            std::mem::size_of::<TerrainVertex>() as u64,
+            1 << 20,
+            flat_wanted || TerrainInput::can_pull(&adapter, &device),
+        );
+        {
+            let info = adapter.get_info();
+            if info.device_type == wgpu::DeviceType::IntegratedGpu
+                || info.device_type == wgpu::DeviceType::Cpu
+                || info.backend == wgpu::Backend::Gl
+            {
+                arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
+            }
+        }
+        // Sections as one index list per frame where multi-draw is emulated.
+        // HORIZON_GPU_CULL=0 turns occlusion culling off, `all` culls every
+        // frame however few its draws and little it hides, `shader` tests in
+        // the fragment shader (`InShader`), `early` forces early-depth box
+        // rasterization (`Early`), `compute` forces Hi-Z compute (`Compute`).
+        let cull_env = std::env::var("HORIZON_GPU_CULL");
+        let cull_non_hiz_override = matches!(cull_env.as_deref(), Ok("shader" | "early"));
+        let adapter_info = adapter.get_info();
+        let page_vertices = arena.page_vertices();
+        together! { parallel;
         // RenderPipelines.WORLD_BORDER: BlendFunction.OVERLAY, no culling,
         // depth writes with a polygon offset of 3 towards the camera.
         let border_pipeline = kept.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -5260,32 +5432,9 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let screen_shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Horizon screen effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("screen.wgsl").into()),
-        });
-        let screen_attributes =
-            wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32x4];
-        let screen_vertex = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &screen_attributes,
-        })];
-        let vignette_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
         // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
         // the shader is specialised, so a pixel pays for none of the others.
-        let screen_pipelines: [wgpu::RenderPipeline; 8] = std::array::from_fn(|i| {
+        let screen_pipelines = reuse::each(parallel, [0_usize, 1, 2, 3, 4, 5, 6, 7], |i| {
             let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
             let (entry, blend) = match (i & 4 == 0, blur) {
                 (true, false) => ("fs_screen", alpha_blend),
@@ -5328,61 +5477,7 @@ impl Renderer {
                 cache: None,
             })
         });
-        let screen_capacity = 64;
-        let screen_buffer = vertex_buffer(
-            "Screen effect vertices",
-            screen_capacity * std::mem::size_of::<crate::screen_effects::ScreenVertex>() as u64,
-        );
-        let celestial_buffer = vertex_buffer(
-            "Celestial vertices",
-            2048 * 4 * std::mem::size_of::<Vertex>() as u64,
-        );
-        let sunrise_buffer = vertex_buffer(
-            "Sunrise fan vertices",
-            (sunrise_fan::VERTICES * 5 * std::mem::size_of::<f32>()) as u64,
-        );
-        let entity_capacity = 1 << 14;
-        let compute = animate::SpriteAnimator::compute(&adapter, &device);
-        let entity_skin = entity_skin::EntitySkin::new(&device, compute);
-        let particle_expand = particle_expand::ParticleExpand::new(&device, compute);
-        let entity_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Entity vertices"),
-            size: entity_capacity * std::mem::size_of::<Vertex>() as u64,
-            usage: entity_skin::EntitySkin::usage(
-                entity_skin.is_some() || particle_expand.is_some(),
-            ),
-            mapped_at_creation: false,
-        });
-        let static_entity_index_quads = 1 << 14;
-        let static_entity_indices = Self::quad_indices(&device, static_entity_index_quads)
-            .ok_or("the graphics device did not take the block entities' index buffer")?;
-        let indirect_execution = adapter
-            .get_downlevel_capabilities()
-            .flags
-            .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION);
-        let flat_wanted = flat::wanted(&adapter, &device);
-        // Apple's tiled GPUs draw solid terrain in two passes (`split_solid`):
-        // meshes put all their opaque quads first, so each pass draws its part
-        // in a run or two. Other Metal devices (Intel, AMD) draw one pass.
-        crate::mesher::group_parts(tiled_solid_gpu(&adapter.get_info()));
-        // Section draws can read the same page even without flat-list compute support.
-        let mut arena = arena::Arena::new(
-            &device,
-            std::mem::size_of::<TerrainVertex>() as u64,
-            1 << 20,
-            flat_wanted || TerrainInput::can_pull(&adapter, &device),
-        );
-        {
-            let info = adapter.get_info();
-            if info.device_type == wgpu::DeviceType::IntegratedGpu
-                || info.device_type == wgpu::DeviceType::Cpu
-                || info.backend == wgpu::Backend::Gl
-            {
-                arena.set_compact_min_free(arena::COMPACT_MIN_FREE_LOW_VRAM);
-            }
-        }
-        // Sections as one index list per frame where multi-draw is emulated.
-        let mut flat = if flat_wanted {
+        let flat = if flat_wanted {
             let buffers = [Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<TerrainVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
@@ -5407,7 +5502,7 @@ impl Renderer {
             flat::Flat::new(
                 &device,
                 &bindings,
-                arena.page_vertices(),
+                page_vertices,
                 min_sections,
                 indirect_execution,
                 |layout, label, vertex, fragment, blend, cull, pulled| {
@@ -5424,10 +5519,42 @@ impl Renderer {
         } else {
             None
         };
+        let cull = cull::Cull::supported(&adapter, &device)
+            .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))
+            .map(|depth_test| match cull_env.as_deref() {
+                Ok("shader") => cull::DepthTest::InShader,
+                Ok("compute") if cull::compute_hiz_supported(&adapter, &device) => {
+                    cull::DepthTest::Compute
+                }
+                Ok("early")
+                    if device
+                        .features()
+                        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST) =>
+                {
+                    cull::DepthTest::Early
+                }
+                _ => depth_test,
+            })
+            .and_then(|depth_test| {
+                let mut cull = cull::Cull::pick(&adapter, &device, frame_format, depth_test)?;
+                cull.always = cull_env.as_deref() == Ok("all");
+                if !cull.always && tiled_solid_gpu(&adapter_info) {
+                    cull.min_sections = cull::TILED_MIN_SECTIONS;
+                }
+                Some(cull)
+            });
+        }
+        let (mut flat, mut cull) = (flat, cull);
         // With flat draws' page groups the per-section solid draws read their vertices from
         // the page too (`Flat::page_group`), in either layout of the solid quads
         // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
-        let (solid, solid_opaque, solid_cutout, solid_mirror, flipped) = match &flat {
+        // Quad culling's passes are made with the renderer, not by the first frame that culls:
+        // compiling them then would be a hitch.
+        let quad_hiz = cull
+            .as_ref()
+            .and_then(cull::Cull::hiz_read_layout)
+            .filter(|_| quad_cull::wanted(&adapter.get_info(), &device));
+        let (solid, solid_opaque, solid_cutout, solid_mirror, flipped, quad_cull) = match &flat {
             Some(f) => {
                 let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Horizon terrain layout (pulled)"),
@@ -5435,25 +5562,25 @@ impl Renderer {
                     ..Default::default()
                 });
                 let origins = [None, terrain_buffers[1].clone()];
-                let solid = |label: &str, vertex: &str, fragment: &str, cull| {
+                let section = |label: &str, vertex: &str, fragment: &str, cull| {
                     solid_in(&pulled_layout, label, vertex, fragment, &origins, cull)
                 };
                 let (back, front) = (wgpu::Face::Back, wgpu::Face::Front);
-                (
-                    solid("Terrain solid", "vs_section", "fs_solid", back),
-                    solid(
+                together! { parallel;
+                    let solid = section("Terrain solid", "vs_section", "fs_solid", back);
+                    let solid_opaque = section(
                         "Terrain solid opaque",
                         "vs_section_opaque",
                         "fs_opaque",
                         back,
-                    ),
-                    solid(
+                    );
+                    let solid_cutout = section(
                         "Terrain solid cutout",
                         "vs_section_cutout",
                         "fs_solid",
                         back,
-                    ),
-                    pipeline_in(
+                    );
+                    let solid_mirror = pipeline_in(
                         &pulled_layout,
                         "Terrain solid (mirrored)",
                         "vs_section",
@@ -5464,11 +5591,34 @@ impl Renderer {
                         true,
                         true,
                         None,
-                    ),
-                    solid("Terrain solid (flipped)", "vs_section", "fs_solid", front),
+                    );
+                    let flipped =
+                        section("Terrain solid (flipped)", "vs_section", "fs_solid", front);
+                    let quad_cull = quad_hiz.and_then(|hiz| {
+                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz)
+                    });
+                }
+                (
+                    solid,
+                    solid_opaque,
+                    solid_cutout,
+                    solid_mirror,
+                    flipped,
+                    quad_cull,
                 )
             }
-            None => (solid, solid_opaque, solid_cutout, solid_mirror, flipped),
+            None => {
+                let (solid, solid_opaque, solid_cutout, solid_mirror, flipped) =
+                    buffered.unwrap_or_else(buffered_solids);
+                (
+                    solid,
+                    solid_opaque,
+                    solid_cutout,
+                    solid_mirror,
+                    flipped,
+                    None,
+                )
+            }
         };
         // The solid quads in the compact layout where every pass reads it; the first world
         // frames settle it for the picked pack (`follow_packed_layout`).
@@ -5499,27 +5649,36 @@ impl Renderer {
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
             && indirect_execution;
         let multi_draw_limit = native_multi_draw_limit(&adapter, multi_draw);
-        let translucent = match &flat {
-            Some(f) if translucent_pulled(&adapter.get_info(), multi_draw, true) => {
+        // Where flat page groups exist, translucent draws read their vertices or records
+        // from the arena page, as the solid ones do (`vs_section`; also #18478, a GL driver
+        // that read their vertex buffers wrong).
+        let (translucent, translucent_flipped) = match &flat {
+            Some(f) => {
                 let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Horizon terrain layout (pulled)"),
                     bind_group_layouts: &[Some(&bindings), Some(&f.draw_layout)],
                     ..Default::default()
                 });
-                pipeline_in(
-                    &layout,
-                    "Terrain translucent (pulled)",
-                    "vs_section",
-                    "fs_translucent",
-                    &[None, terrain_buffers[1].clone()],
-                    tri,
-                    Some(wgpu::Face::Back),
-                    true,
-                    true,
-                    Some(alpha_blend),
+                let pulled = |label, cull| {
+                    pipeline_in(
+                        &layout,
+                        label,
+                        "vs_section",
+                        "fs_translucent",
+                        &[None, terrain_buffers[1].clone()],
+                        tri,
+                        Some(cull),
+                        true,
+                        true,
+                        Some(alpha_blend),
+                    )
+                };
+                (
+                    pulled("Terrain translucent (pulled)", wgpu::Face::Back),
+                    pulled("Terrain translucent flipped (pulled)", wgpu::Face::Front),
                 )
             }
-            _ => translucent,
+            None => (translucent, translucent_flipped),
         };
         let batchable = translucent_batchable(&adapter.get_info(), multi_draw);
         crate::graphics::offer_translucent_batching(batchable);
@@ -5556,37 +5715,6 @@ impl Renderer {
             },
             mapped_at_creation: false,
         });
-        // HORIZON_GPU_CULL=0 turns occlusion culling off, `all` culls every
-        // frame however few its draws and little it hides, `shader` tests in
-        // the fragment shader (`InShader`), `early` forces early-depth box
-        // rasterization (`Early`), `compute` forces Hi-Z compute (`Compute`).
-        let cull_env = std::env::var("HORIZON_GPU_CULL");
-        let cull_non_hiz_override = matches!(cull_env.as_deref(), Ok("shader" | "early"));
-        let adapter_info = adapter.get_info();
-        let mut cull = cull::Cull::supported(&adapter, &device)
-            .filter(|_| occlusion_culling_requested(&adapter_info, cull_env.as_deref().ok()))
-            .map(|depth_test| match cull_env.as_deref() {
-                Ok("shader") => cull::DepthTest::InShader,
-                Ok("compute") if cull::compute_hiz_supported(&adapter, &device) => {
-                    cull::DepthTest::Compute
-                }
-                Ok("early")
-                    if device
-                        .features()
-                        .contains(wgpu::Features::SHADER_EARLY_DEPTH_TEST) =>
-                {
-                    cull::DepthTest::Early
-                }
-                _ => depth_test,
-            })
-            .and_then(|depth_test| {
-                let mut cull = cull::Cull::pick(&adapter, &device, frame_format, depth_test)?;
-                cull.always = cull_env.as_deref() == Ok("all");
-                if !cull.always && tiled_solid_gpu(&adapter_info) {
-                    cull.min_sections = cull::TILED_MIN_SECTIONS;
-                }
-                Some(cull)
-            });
         let mesh_mode = surface_setup::mesh_shader::switch_with(settings.terrain_pipeline);
         let (mesh_terrain, auto_backend) = match flat.as_ref() {
             Some(f) => surface_setup::mesh_shader::MeshTerrain::new_autotuned(
@@ -5649,17 +5777,8 @@ impl Renderer {
         crate::graphics::offer_gpu_culling(gpu_culling_offer);
         crate::mesher::meshlet::pack_meshlets(mesh_terrain.is_some());
         let depth = Self::depth(&device, &config);
-        let world_post = world_post::Post::new(&device, frame_format);
         let uploads = upload::Uploads::new(&device);
         let section_uploads = upload::Uploads::with_chunk(&device, SECTION_UPLOAD_CHUNK);
-        let stars = stars::Stars::new(&device, (frame_format, linear_light));
-        let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light));
-        let entity_outline = entity_outline::EntityOutline::new(
-            &device,
-            (&entity_shader, &entity_layout, &entity_vertex),
-            overlay_format,
-        );
-        let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces);
         drop(pipelines_step);
         reuse.finish(generation);
         if previous.is_some() {
@@ -5681,8 +5800,7 @@ impl Renderer {
                 on_off(gpu_timer.is_some()),
             ));
         }
-        let mut world_primitives =
-            world_primitives::WorldPrimitives::new(&device, (frame_format, linear_light));
+        let mut world_primitives = world_primitives;
         world_primitives.reserve(
             &device,
             &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
@@ -5692,6 +5810,7 @@ impl Renderer {
         let views = world_views::Kept::new(flipped, translucent_flipped, entity_pipeline_with);
         bound.kept = true;
         let submit_thread = submit::wanted_for(adapter.get_info().backend);
+        on_error.0 = None;
         Ok(Self {
             world_warp: None,
             msaa,
@@ -5733,6 +5852,7 @@ impl Renderer {
             flat_on: flat.is_some(),
             packed_quads,
             narrow_quads,
+            water_records: false,
             far_narrow_quads,
             terrain_looks: false,
             ray_looks: false,
@@ -5742,8 +5862,10 @@ impl Renderer {
             cull_on: cull.is_some(),
             sides_on: true,
             gpu_culling: None,
+            quad_cull,
             gpu_culling_offer,
             gpu_frame: false,
+            drew_flat: false,
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
@@ -5791,6 +5913,7 @@ impl Renderer {
             cube: Default::default(),
             entity_pipeline,
             static_entity_pipeline,
+            static_text_pipeline,
             weather,
             crumbling_pipeline,
             shadow_blob_pipeline,
@@ -5802,6 +5925,7 @@ impl Renderer {
             cloud_capacity: 4,
             cloud_index_buffer,
             cloud_index_capacity: 6,
+            cloud_rebuild: Default::default(),
             cloud_uniform,
             cloud_group,
             additive_pipeline,
@@ -5954,6 +6078,7 @@ impl Renderer {
             origins: Vec::new(),
             draws: Vec::new(),
             draw_pages: Vec::new(),
+            shared_quads: None,
             phase2_draws: Vec::new(),
             phase2_pages: Vec::new(),
             water_tops_scratch: Vec::new(),
@@ -6341,6 +6466,7 @@ impl Renderer {
         self.static_entity_pool.clear();
         // Its last frame may be this one, never shown, and its target one that failed to be made.
         self.motion_guide = None;
+        self.world_post.drop_motion();
         self.given_up += 1;
         if self.given_up >= GIVEN_UP_LIMIT {
             panic!(
@@ -6369,7 +6495,7 @@ impl Renderer {
         }
         // The camera's transform was written by commands that never ran.
         self.static_entity_camera = None;
-        self.cloud_mesh.forget();
+        self.cloud_rebuild.forget();
         self.border_stale = true;
         self.animations.forget();
         self.material_animations.forget();
@@ -6474,6 +6600,7 @@ impl Renderer {
             .take();
         self.frame_gen.stop_to_configure();
         self.stop_display_reader();
+        gpu_wait::before_surface_change(&self.device);
         self.surface = None;
         let surface = match spare {
             Some(surface) => surface,
@@ -7037,11 +7164,17 @@ impl Renderer {
         } else {
             mesh.solid.len() as u64
         };
+        let translucent_packed = self.water_records && !mesh.translucent_packed.is_empty();
+        let translucent_slots = if translucent_packed {
+            mesh.translucent_packed.len() as u64
+        } else {
+            mesh.translucent.len() as u64
+        };
         let split = self.translucent_arena.is_some();
         let main = if split {
             solid_slots
         } else {
-            solid_slots + mesh.translucent.len() as u64
+            solid_slots + translucent_slots
         };
         let (page, start) = if main > 0 {
             self.arena.alloc(&self.device, encoder, main)?
@@ -7053,10 +7186,9 @@ impl Renderer {
                 arena.release(page, start, main);
             }
         };
-        let translucent_vertices = mesh.translucent.len() as u64;
         let translucent_at = match &mut self.translucent_arena {
             Some(arena) if translucent > 0 => {
-                match arena.alloc(&self.device, encoder, translucent_vertices) {
+                match arena.alloc(&self.device, encoder, translucent_slots) {
                     Some(at) => at,
                     None => {
                         release_main(&mut self.arena);
@@ -7075,12 +7207,21 @@ impl Renderer {
             if indices.is_none() {
                 release_main(&mut self.arena);
                 if let Some(arena) = &mut self.translucent_arena {
-                    arena.release(translucent_at.0, translucent_at.1, translucent_vertices);
+                    arena.release(translucent_at.0, translucent_at.1, translucent_slots);
                 }
                 return None;
             }
             indices
         } else {
+            if translucent > 0 {
+                share_quads(
+                    &mut self.shared_quads,
+                    &mut self.sorted_indices,
+                    &mut self.section_uploads,
+                    &self.device,
+                    encoder,
+                );
+            }
             None
         };
         // Flat draws name the blocks of its ranges by its id: its range in `arena` and,
@@ -7090,7 +7231,7 @@ impl Renderer {
         let flat_id = self.flat.as_mut().and_then(|f| {
             let ranges = [(main > 0).then_some((page, start, main))]
                 .into_iter()
-                .chain([translucent_key.map(|(key, first)| (key, first, translucent_vertices))]);
+                .chain([translucent_key.map(|(key, first)| (key, first, translucent_slots))]);
             let mut id = None;
             for (key, first, vertices) in ranges.flatten() {
                 let uploads = &mut self.section_uploads;
@@ -7154,7 +7295,13 @@ impl Renderer {
                 solid_sources,
             );
         }
-        if attributes.is_none() && translucent_vertices > 0 {
+        if attributes.is_none() && translucent_slots > 0 {
+            // Nothing reads records' sources or looks, as narrow ones'.
+            let sources: &[_] = if translucent_packed {
+                &[]
+            } else {
+                &mesh.translucent_sources
+            };
             self.translucent_arena
                 .as_mut()
                 .unwrap_or(&mut self.arena)
@@ -7164,8 +7311,8 @@ impl Renderer {
                     &mut self.section_uploads,
                     translucent_at.0,
                     translucent_at.1,
-                    translucent_vertices,
-                    &mesh.translucent_sources,
+                    translucent_slots,
+                    sources,
                 );
         }
         if self.terrain_looks {
@@ -7173,14 +7320,14 @@ impl Renderer {
             let uploads = &mut self.section_uploads;
             let looks = slots(&mesh.solid_looks, packed, solid_slots);
             (self.arena).write_looks(encoder, uploads, page, start, solid_slots, &looks);
-            let looks = slots(&mesh.translucent_looks, false, translucent_vertices);
+            let looks = slots(&mesh.translucent_looks, false, translucent_slots);
             let (at_page, at) = translucent_at;
             (self.translucent_arena.as_ref().unwrap_or(&self.arena)).write_looks(
                 encoder,
                 uploads,
                 at_page,
                 at,
-                translucent_vertices,
+                translucent_slots,
                 &looks,
             );
         }
@@ -7190,13 +7337,14 @@ impl Renderer {
         } else {
             bytemuck::cast_slice(&mesh.solid)
         };
+        let translucent_bytes: &[u8] = if translucent_packed {
+            bytemuck::cast_slice(&mesh.translucent_packed)
+        } else {
+            bytemuck::cast_slice(&mesh.translucent)
+        };
         for (bytes, arena, (part_page, first)) in [
             (solid_bytes, &self.arena, (page, start)),
-            (
-                bytemuck::cast_slice(&mesh.translucent),
-                translucent_arena,
-                translucent_at,
-            ),
+            (translucent_bytes, translucent_arena, translucent_at),
         ] {
             if !bytes.is_empty() {
                 self.uploaded_bytes += bytes.len() as u64;
@@ -7227,6 +7375,8 @@ impl Renderer {
             page,
             start,
             translucent_at,
+            translucent_slots,
+            translucent_packed,
             solid,
             solid_slots,
             packed,
@@ -7258,24 +7408,11 @@ impl Renderer {
         self.section_uploads.finish(&encoder);
         Some(encoder.finish())
     }
-    /// Draws `count` section draws from `first` with the arenas and section
-    /// origins bound: one indirect multi-draw, or a loop without it.
-    /// Consecutive draws in one arena page share a vertex buffer binding,
-    /// keeping the list's order (translucent sections go back to front).
-    /// `indirect` holds the list's draws from `base`. Leaves the quad
-    /// indices bound, as the draws after it expect.
-    fn draw_sections(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        indirect: &wgpu::Buffer,
-        base: u32,
-        first: u32,
-        count: u32,
-    ) {
-        self.draw_sections_from(pass, indirect, base, first, count, false);
-    }
-    /// `draw_sections` through the solid pipelines that read the arena page themselves
-    /// (`vs_section`): each page's group is bound as their group 1.
+    /// Draws `count` section draws from `first` with the arenas and section origins bound
+    /// (`draw_sections_from`), through the solid pipelines that read the arena page
+    /// themselves (`vs_section`): each page's group is bound as their group 1. `indirect`
+    /// holds the list's draws from `base`. Leaves the quad indices bound, as the draws
+    /// after it expect.
     fn draw_solid_sections(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -7286,10 +7423,10 @@ impl Renderer {
     ) {
         self.draw_sections_from(pass, indirect, base, first, count, self.flat.is_some());
     }
-    /// Whether `translucent` reads the arena page itself (`translucent_pulled`): its draws
-    /// then bind each page's group, as `draw_solid_sections` does.
+    /// Whether `translucent` reads the arena page itself (`vs_section`): its draws then
+    /// bind each page's group, as `draw_solid_sections` does.
     fn translucent_pulled(&self) -> bool {
-        translucent_pulled(&self.info, self.multi_draw, self.flat.is_some())
+        self.flat.is_some()
     }
     fn draw_sections_from(
         &self,
@@ -7374,7 +7511,8 @@ impl Renderer {
                 let split = self.translucent_arena.is_some();
                 let part = Part::Section { split };
                 let pick = arena::Arena::settled_oversized;
-                if begin_shrink(&mut self.arena, &self.device, meshes, part, pick) == Some(false) {
+                let shrink = begin_shrink(&mut self.arena, &self.device, meshes, part, None, pick);
+                if shrink == Some(false) {
                     // No video memory for the new page: try again later, not every frame.
                     self.shrink_gate.wait(now, SHRINK_RETRY);
                 }
@@ -7447,7 +7585,14 @@ impl Renderer {
                     .sections
                     .values_mut()
                     .chain(self.lods.values_mut().flat_map(|tile| tile.meshes_mut()));
-                match begin_shrink(arena, &self.device, meshes, *part, arena::Arena::oversized) {
+                let loose = match part {
+                    Part::Indices => self
+                        .shared_quads
+                        .map(|(page, _)| (page, u64::from(SHARED_QUADS) * 6)),
+                    _ => None,
+                };
+                let pick = arena::Arena::oversized;
+                match begin_shrink(arena, &self.device, meshes, *part, loose, pick) {
                     Some(true) => break,
                     Some(false) => wait = SHRINK_RETRY, // the other arena may still go
                     None => {}
@@ -7471,6 +7616,20 @@ impl Renderer {
             .sections
             .values_mut()
             .chain(self.lods.values_mut().flat_map(|tile| tile.meshes_mut()));
+        // The shared quad indices are no mesh's to move: a page being emptied gives them
+        // up, and they go to another.
+        if let Part::Indices = part
+            && let Some((_, start)) = self.shared_quads.take_if(|&mut (p, _)| p == page)
+        {
+            arena.release(page, start, u64::from(SHARED_QUADS) * 6);
+            share_quads(
+                &mut self.shared_quads,
+                arena,
+                &mut self.section_uploads,
+                &self.device,
+                encoder,
+            );
+        }
         // As many quads a frame either way: a quad's indices are a quarter of its bytes.
         let cap = match part {
             Part::Indices => COMPACT_BUDGET / 4,
@@ -7744,6 +7903,7 @@ impl Renderer {
             mesh_terrain.store.clear();
         }
         self.graveyard.add(self.sorted_indices.clear());
+        self.shared_quads = None;
         self.translucency_cursor = 0;
         if layout == self.layout {
             self.occlusion.clear();
@@ -7766,6 +7926,7 @@ impl Renderer {
         // The clouds grew to the tallest layer drawn; a new renderer makes four vertices
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
         self.cloud_mesh = Default::default();
+        self.cloud_rebuild.release();
         let cloud_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
         let cloud_size = 4 * std::mem::size_of::<Vertex>() as u64;
         if let Some(buffer) =
@@ -7779,6 +7940,10 @@ impl Renderer {
         // grew, and the bind group that held its origins, go with it (#19332).
         if let Some(cull) = &mut self.cull {
             cull.release(&self.device);
+        }
+        // Quad culling binds the world's arena pages: they go with it.
+        if let Some(quads) = &mut self.quad_cull {
+            quads.release();
         }
         // The visibility buffer's IDs and block tables were sized by a world's pages.
         if let Some(vis) = &mut self.visbuf {
@@ -8002,6 +8167,23 @@ impl Renderer {
             self.clear_sections(self.layout);
         }
     }
+    /// Uploads translucent quads as records (`mesher::fluid_records`) while solid ones go
+    /// narrow and nothing else reads their vertices: the ray scene and a material's
+    /// pipelines do. Leaving it drops the sections that hold records.
+    fn follow_water_records(&mut self) {
+        if self.world_held {
+            return;
+        }
+        let material = self.external.as_deref().and_then(|e| e.terrain_layers());
+        let want = self.narrow_quads && self.ray_scene.is_none() && material.is_none();
+        if want != self.water_records {
+            self.water_records = want;
+            if !want && self.sections.values().any(|s| s.translucent_packed) {
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
+        }
+    }
     /// Meshes compact far records in their 12-byte form (`lod::packed::narrow`) while no
     /// looks or visibility buffer read per-slot side data. Flat shader packs stay enabled
     /// because far tiles carry no `solid_sources` and `PULL_FLAT` decodes `FAR_NARROW_BASE`.
@@ -8023,6 +8205,7 @@ impl Renderer {
         if on != self.packed_on {
             self.packed_on = on;
             self.follow_packed_layout();
+            self.follow_water_records();
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }
@@ -8315,6 +8498,10 @@ impl Renderer {
             ),
             ..config.clone()
         };
+        // A lost device never configures it (wgpu errs before its own wait).
+        if !device_lost.load(std::sync::atomic::Ordering::Relaxed) {
+            gpu_wait::before_surface_change(device);
+        }
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         {
@@ -8496,7 +8683,7 @@ impl Renderer {
             // The ray scene's entity BLAS is built from the CPU-posed vertices.
             && !self.traces_entities()
             // So is the motion guide's entities' motion (#16011, until it matches posed ones).
-            && !self.executor.is_some_and(|c| c.motion)
+            && !self.draws_motion_guide()
             && entity_skin::poses(
                 self.frame_gen.on,
                 (self.pack_post.as_ref())
@@ -8528,6 +8715,12 @@ impl Renderer {
     pub fn stage_particle_quads(&mut self, quads: &mut ParticleQuads) {
         std::mem::swap(&mut self.particle_quads, quads);
         quads.clear();
+    }
+
+    /// Whether the motion guide is drawn: for a `[motion]` pack's post passes, or for an
+    /// upscaler that reads per-pixel motion (`Post::upscaler_wants_motion`).
+    fn draws_motion_guide(&self) -> bool {
+        self.executor.is_some_and(|c| c.motion) || self.world_post.upscaler_wants_motion()
     }
 
     /// Whether the layers tagged `OIT_ENTITY` (the eyes render type's, horse
@@ -8565,968 +8758,6 @@ impl Renderer {
         self.world_post.antialias = antialias && !taa;
         self.world_post.taa = taa;
         self.world_post.upscale = if taa { upscale.clamp(1.0, 4.0) } else { 1.0 };
-    }
-    /// Runs `post` over the world from now on (`None`: no pack), for the dimension `dimension`;
-    /// `block_ids` gives each source state its model and fluid material ids (two values
-    /// per state); emission and ownership come from the mesher's quad records.
-    /// Returns the programs that run and the notes of loading them, or why the pack can't run:
-    /// the dimension then runs without a pack.
-    pub fn set_shader_pack(
-        &mut self,
-        dimension: i32,
-        pack: Option<horizon_shaders::Post>,
-        block_ids: &[i32],
-    ) -> std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused> {
-        if pack.is_none() {
-            self.pack_atlases.release();
-        }
-        let input = self.pack_terrain_input();
-        let sprite_rects = self
-            .pack_atlases
-            .colour
-            .as_ref()
-            .filter(|_| input != TerrainInput::Attributes)
-            .map_or_else(Vec::new, |a| a.rects_table());
-        let post = pack.map(|post| {
-            let world = pack_post::World {
-                atlas: self
-                    .pack_atlases
-                    .colour
-                    .as_ref()
-                    .map(|a| (a.view.clone(), a.size())),
-                sprite_rects: &sprite_rects,
-                material_maps: self
-                    .pack_atlases
-                    .materials
-                    .as_ref()
-                    .map(|a| [a[0].view.clone(), a[1].view.clone()]),
-                lightmap: self.lightmap_view.clone(),
-                gui_size: self
-                    .hud
-                    .atlas_texture
-                    .as_ref()
-                    .map_or([1, 1], |t| [t.width(), t.height()]),
-                terrain: self
-                    .pack_atlases
-                    .colour
-                    .as_ref()
-                    .map(|_| pack_post::Geometry {
-                        buffers: input.buffers(),
-                        table: self
-                            .flat
-                            .as_ref()
-                            .filter(|_| input == TerrainInput::Flat)
-                            .map(|f| &f.draw_layout),
-                        depth_write: true,
-                        atlas: None,
-                        material_maps: true,
-                        ids: None,
-                        cull: true,
-                    }),
-                block_ids,
-                celestial: self
-                    .hud
-                    .atlas_texture
-                    .as_ref()
-                    .map(|t| t.create_view(&Default::default())),
-                clouds: Some(&self.cloud_bindings),
-                weather: true,
-                hand: true,
-            };
-            pack_post::PackPost::new(
-                &self.device,
-                &self.queue,
-                &self.adapter,
-                post,
-                self.output.frame.format,
-                world,
-                &std::sync::atomic::AtomicBool::new(false),
-            )
-            .map(|p| p.with_attribute_ids(|| block_ids.to_vec()))
-        });
-        self.retire_pack_loading();
-        self.install_shader_pack(dimension, post.transpose())
-    }
-    /// Runs the pack `set_shader_pack` or `load_shader_pack` built (`None`: no pack), or none when
-    /// it can't run, for the dimension `dimension`; the programs that run and their notes.
-    fn install_shader_pack(
-        &mut self,
-        dimension: i32,
-        post: std::result::Result<Option<pack_post::PackPost>, pack_post::Refused>,
-    ) -> std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused> {
-        let mut post = match post {
-            Ok(post) => post,
-            Err(e) => {
-                self.replace_pack_post(Some((dimension, None)));
-                self.pack_atlases.release();
-                return Err(e);
-            }
-        };
-        if let Some(post) = post.as_mut() {
-            post.set_paged_maps(
-                (self.shared_material_maps.each_ref())
-                    .map(|t| t.as_ref().map(|t| t.create_view(&Default::default()))),
-            );
-            // A pack built on its own thread, or before the option changed, starts with the
-            // atlas sampler the player's anisotropic filtering asks for (#23294).
-            post.set_texture_filtering(&self.device, self.texture_filtering, self.max_anisotropy);
-        }
-        let report = post.as_ref().map(|p| {
-            let programs = p.programs().into_iter().map(str::to_owned).collect();
-            (programs, p.notes.clone())
-        });
-        self.replace_pack_post(Some((dimension, post)));
-        if self.pack_post.as_ref().is_some_and(|p| p.1.is_some()) {
-            self.replace_executor(None);
-        }
-        Ok(report)
-    }
-
-    /// The attribute stream replaces the source records and its resolved ids belong to
-    /// one pack. Rebuild on entry, replacement and exit, before any more tile uploads.
-    fn replace_pack_post(&mut self, post: Option<(i32, Option<pack_post::PackPost>)>) {
-        self.pack_post = post;
-        let attributes = self
-            .pack_post
-            .as_ref()
-            .is_some_and(|(_, p)| p.as_ref().is_some_and(|p| p.attribute_ids.is_some()));
-        if !attributes && !self.arena.attributes() {
-            return;
-        }
-        self.sections_dropped |=
-            !self.sections.is_empty() || !self.lods.is_empty() || self.lod_pending.is_some();
-        self.clear_sections(self.layout);
-        if attributes {
-            self.packed_quads = false;
-            packed::pack_quads(false);
-            self.narrow_quads = false;
-            narrow::narrow_quads(false);
-            self.far_narrow_quads = false;
-            crate::lod::packed::far_narrow_quads(false);
-        }
-        self.arena.set_attributes(attributes);
-        if let Some(arena) = &mut self.translucent_arena {
-            arena.set_attributes(attributes);
-        }
-    }
-
-    /// Sets the external shader pipeline world frames call (`external`), or none. Why it was
-    /// refused, if it was (`ExternalPipeline::take_over`): then the one that ran keeps running,
-    /// unless it can't.
-    pub fn set_external_pipeline(
-        &mut self,
-        pipeline: Option<Box<dyn external::ExternalPipeline>>,
-    ) -> Option<String> {
-        self.replace_executor(pipeline)
-    }
-    /// Makes the running shader pack, of either kind, forget what it kept from earlier frames:
-    /// the next frame draws as a freshly loaded pack's first. Nothing to do without a pack.
-    pub fn reset_shader_pack_history(&mut self) {
-        // A frame still on the submit thread uses the targets and readbacks replaced
-        // here.
-        self.land_frame();
-        if let Some(pipeline) = &mut self.external {
-            pipeline.reset_history();
-        }
-        if let Some((_, Some(post))) = &mut self.pack_post {
-            post.reset_history(&self.device);
-        }
-        // `[frame] jitter` advances TAA's Halton phase: a restarted pack starts it again.
-        self.world_post.reset_temporal_sequence();
-    }
-    /// Whether the running Horizon pack moves the world by TAA's offset under its own post
-    /// chain (`[frame] jitter`), the player's TAA on or off.
-    pub fn pack_jitters(&self) -> bool {
-        self.executor.is_some_and(|c| c.jitter)
-    }
-    /// The running shader pack's kind: `iris` (a `shaders/` pack) or `native` (one of
-    /// Horizon's own).
-    pub fn shader_pack_kind(&self) -> Option<&'static str> {
-        match (&self.pack_post, self.executor) {
-            (Some((_, Some(_))), _) => Some("iris"),
-            (_, Some(_)) => Some("native"),
-            _ => None,
-        }
-    }
-    /// Mod pipeline slots handled by a compiled shader-pack program in the active pack.
-    pub fn pack_bound_mod_slots(&self) -> &[usize] {
-        self.pack_post
-            .as_ref()
-            .and_then(|(_, post)| post.as_ref())
-            .map_or(&[], pack_post::PackPost::bound_mod_slots)
-    }
-    /// Whether the running Horizon pack's terrain takes the quads' looks (`looks::wanted`).
-    fn native_looks(&self) -> bool {
-        self.executor.is_some_and(|c| c.looks)
-    }
-    /// Whether sections carry their quads' looks: the game meshes the world again when it
-    /// changes. Their buffers are made empty or dropped only then; a renderer that takes the
-    /// world (`take_world`) takes them with it, and one that doesn't starts without looks, with
-    /// every section meshed again.
-    pub fn terrain_looks(&self) -> bool {
-        self.terrain_looks
-    }
-    /// Before a world frame, the arenas' looks follow the pack that runs: a pack replaced by
-    /// another that takes them too (the picker drops one and loads the other in a frame) leaves
-    /// them as they are.
-    fn follow_terrain_looks(&mut self) {
-        if self.world_held {
-            return;
-        }
-        let want = self.native_looks();
-        if want != self.terrain_looks {
-            self.set_terrain_looks(want);
-        }
-        let rays = self.ray_scene.is_some() && self.executor.is_some_and(|c| c.ray_looks);
-        if rays != self.ray_looks {
-            // Off: the sections' copies go now, not each with its next mesh.
-            let mut dropped = 0;
-            for (_, s, _) in self.sections.iter_mut().filter(|_| !rays) {
-                dropped += s.ray_looks.iter().map(|l| size_of_val(&**l)).sum::<usize>();
-                s.ray_looks = Default::default();
-            }
-            log::info!(
-                "Horizon renderer: ray scene looks {}",
-                if rays {
-                    "on".to_owned()
-                } else {
-                    format!("off, {dropped} bytes of section copies dropped")
-                }
-            );
-            self.ray_looks = rays;
-        }
-    }
-    /// Whether the ray scene keeps the terrain's looks (`ray_looks`): the game meshes the world
-    /// again when it changes, as for `terrain_looks`.
-    pub fn ray_looks(&self) -> bool {
-        self.ray_looks
-    }
-    /// Sections uploaded from now on carry their quads' looks (`on`), or none; the arenas'
-    /// pages get or lose their buffers of looks. The game meshes the world again. Where an
-    /// arena's pages no longer hold (`Arena::set_looks`: their most changes, as a translucent
-    /// page's does with looks, or a page got no looks), every section goes now, as on a change
-    /// of layout, and new pages keep to the limit. So do they when looks turn on: a resident
-    /// section's looks are the new buffers' zeros (face 0, down), and this frame draws before the
-    /// game meshes the world again.
-    fn set_terrain_looks(&mut self, on: bool) {
-        log::info!(
-            "Horizon renderer: terrain quad looks {}",
-            if on { "on" } else { "off" }
-        );
-        self.terrain_looks = on;
-        self.look_groups = (self.looks_layout.clone())
-            .filter(|_| on)
-            .map(|layout| looks::LookGroups::new(&self.device, layout));
-        let mut holds = self.arena.set_looks(&self.device, on);
-        if let Some(arena) = &mut self.translucent_arena {
-            holds &= arena.set_looks(&self.device, on);
-        }
-        if !holds || on {
-            self.sections_dropped |=
-                !self.sections.is_empty() || !self.lods.is_empty() || self.lod_pending.is_some();
-            self.clear_sections(self.layout);
-            // Flat draws size a translucent page's table by it when they make the table: it
-            // changes with `clear_sections`, which drops the tables.
-            if let (Some(flat), Some(arena)) = (&mut self.flat, &self.translucent_arena) {
-                flat.set_translucent_page_vertices(arena.page_vertices());
-            }
-        }
-    }
-    /// The running Horizon pack's name, from its manifest.
-    pub fn native_pack_name(&self) -> Option<&str> {
-        self.pack_metadata.as_ref().map(|pack| pack.name.as_str())
-    }
-    /// The running Horizon pack's `[[entity_materials]]` id for `name` as what `kind` draws (an
-    /// entity type, a block entity's block, an item); 0 without one.
-    pub fn native_entity_material(&self, name: &str, kind: native_entity::EntityKind) -> u32 {
-        self.pack_metadata.as_ref().map_or(0, |pack| {
-            let materials = &pack.entity_materials;
-            horizon_shader_api::manifest::entity_material(materials, name, kind as u32)
-        })
-    }
-    /// The running Horizon pack names block entities in `[[entity_materials]]`: they are drawn
-    /// one by one each frame then, for their ids, rather than kept on the GPU.
-    pub fn native_block_entity_materials(&self) -> bool {
-        (self.pack_metadata.as_ref()).is_some_and(|pack| {
-            pack.entity_materials
-                .iter()
-                .any(|m| !m.block_entities.is_empty())
-        })
-    }
-    /// `screenshot-sequence`: waits (30 seconds at most) for the frame just drawn to finish on
-    /// the GPU, and takes the centre depth a `shaders/` pack copied in it, which its next frame
-    /// reads: that frame's, or an error, never an older one. The last frame's PNG has already
-    /// waited for it, without a limit, as `screenshot` does.
-    pub fn finish_sequence_frame(&mut self) -> Result<()> {
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(30)),
-            })
-            .map_err(|e| format!("the frame didn't finish on the GPU: {e}"))?;
-        if self.device_lost() {
-            return Err("the graphics device was lost".into());
-        }
-        if let Some((_, Some(post))) = &mut self.pack_post {
-            post.take_center_depth(&self.device)?;
-        }
-        Ok(())
-    }
-    /// As `set_shader_pack` with a pack, but its pipelines build on a thread of their own while
-    /// the game keeps drawing without one: the driver compiles a big pack's programs for seconds.
-    /// `poll_shader_pack` runs it once they are built. `label` and `started` come back with it.
-    pub fn load_shader_pack(
-        &mut self,
-        dimension: i32,
-        pack: horizon_shaders::Post,
-        block_ids: Vec<i32>,
-        label: String,
-        started: std::time::Instant,
-    ) {
-        let device = self.device.clone();
-        let queue = self.queue.clone();
-        let adapter = self.adapter.clone();
-        let format = self.output.frame.format;
-        let atlas = self
-            .pack_atlases
-            .colour
-            .as_ref()
-            .map(|a| (a.view.clone(), a.size()));
-        let input = self.pack_terrain_input();
-        let sprite_rects = self
-            .pack_atlases
-            .colour
-            .as_ref()
-            .filter(|_| input != TerrainInput::Attributes)
-            .map_or_else(Vec::new, |a| a.rects_table());
-        let material_maps = self
-            .pack_atlases
-            .materials
-            .as_ref()
-            .map(|a| [a[0].view.clone(), a[1].view.clone()]);
-        let lightmap = self.lightmap_view.clone();
-        let gui_size = self
-            .hud
-            .atlas_texture
-            .as_ref()
-            .map_or([1, 1], |t| [t.width(), t.height()]);
-        let celestial = self
-            .hud
-            .atlas_texture
-            .as_ref()
-            .map(|t| t.create_view(&Default::default()));
-        let table = (self.flat.as_ref())
-            .filter(|_| input == TerrainInput::Flat)
-            .map(|f| f.draw_layout.clone());
-        let terrain = self.pack_atlases.colour.is_some();
-        let clouds = self.cloud_bindings.clone();
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancelled = cancel.clone();
-        let build = move || {
-            let world = pack_post::World {
-                atlas,
-                sprite_rects: &sprite_rects,
-                material_maps,
-                lightmap,
-                gui_size,
-                terrain: terrain.then(|| pack_post::Geometry {
-                    buffers: input.buffers(),
-                    table: table.as_ref(),
-                    depth_write: true,
-                    atlas: None,
-                    material_maps: true,
-                    ids: None,
-                    cull: true,
-                }),
-                block_ids: &block_ids,
-                celestial,
-                clouds: Some(&clouds),
-                weather: true,
-                hand: true,
-            };
-            pack_post::PackPost::new(&device, &queue, &adapter, pack, format, world, &cancelled)
-                .map(|p| p.with_attribute_ids(|| block_ids))
-        };
-        // A pack is not the game's code: a panic building it turns the pack off (#3525).
-        // Video memory running out under it is neither's fault, whatever else failed after it:
-        // nothing it built is kept (error scopes are each thread's own).
-        let scoped = self.device.clone();
-        let build = move || {
-            let memory = scoped.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let built = crate::crash::contain(build);
-            match pollster::block_on(memory.pop()) {
-                Some(_) => Ok(Err(pack_post::Refused::no_room())),
-                None => built,
-            }
-        };
-        self.retire_pack_loading();
-        // wgpu validates each of the pack's modules again, and runs its backend, on this thread.
-        #[cfg(feature = "test-support")]
-        let fail = FAIL_CLASSIC_PACK_THREAD.with(|flag| flag.replace(false));
-        #[cfg(not(feature = "test-support"))]
-        let fail = false;
-        let thread = if fail {
-            Err(std::io::Error::other("injected shader pack thread failure"))
-        } else {
-            horizon_shaders::spawn_on_glsl_stack("Shader pack", build)
-        };
-        match thread {
-            Ok(thread) => {
-                // The last pack doesn't draw this dimension meanwhile.
-                self.replace_pack_post(None);
-                self.pack_loading = Some(PackLoading {
-                    dimension,
-                    thread,
-                    label,
-                    started,
-                    _cancel: CancelOnDrop(cancel),
-                });
-            }
-            Err(e) => {
-                log::error!("shader pack {label}: no thread to build it on: {e}");
-                // Off for this dimension, as a pack that fails, not tried again every frame.
-                self.replace_pack_post(Some((dimension, None)));
-            }
-        }
-    }
-    /// The pack `load_shader_pack` builds, once its thread is done: it runs from now on, as
-    /// `set_shader_pack` would run it. Its dimension, label, start and what `set_shader_pack`
-    /// returns.
-    pub fn poll_shader_pack(
-        &mut self,
-    ) -> Option<(
-        i32,
-        String,
-        std::time::Instant,
-        std::result::Result<Option<(Vec<String>, Vec<String>)>, pack_post::Refused>,
-    )> {
-        self.retired_pack_builds.reap_finished();
-        if !self.pack_loading.as_ref()?.thread.is_finished() {
-            return None;
-        }
-        let loading = self.pack_loading.take()?;
-        let built = match loading.thread.join() {
-            Ok(Ok(built)) => built,
-            Ok(Err(panic)) => Err(pack_post::Refused {
-                reason: format!("building it panicked: {panic}"),
-                notes: Vec::new(),
-            }),
-            Err(_) => Err(pack_post::Refused {
-                reason: "its thread panicked".into(),
-                notes: Vec::new(),
-            }),
-        };
-        let report = self.install_shader_pack(loading.dimension, built.map(Some));
-        Some((loading.dimension, loading.label, loading.started, report))
-    }
-    /// Whether a shader pack (either `shaders/` or Horizon native) is still building in the
-    /// background.
-    pub fn shader_pack_loading(&self) -> bool {
-        self.pack_loading.is_some() || self.native_pack_loader.is_loading()
-    }
-    /// Whether the classic shader pack has a running build.
-    pub fn classic_shader_pack_loading(&self) -> bool {
-        self.pack_loading.is_some()
-    }
-    /// Whether a Horizon native shader pack is still building in the background
-    /// (`load_native_shader_pack`).
-    pub fn native_pack_loading(&self) -> bool {
-        self.native_pack_loader.is_loading()
-    }
-    /// Cancels any queued or in-flight background build of a Horizon native shader pack.
-    pub fn cancel_native_shader_pack(&mut self) {
-        self.native_pack_loader.cancel();
-    }
-    /// The finalized classic pack's material-map demand, even while no maps are loaded.
-    pub fn shader_pack_material_maps(&self) -> bool {
-        self.pack_post
-            .as_ref()
-            .and_then(|(_, post)| post.as_ref())
-            .is_some_and(pack_post::PackPost::needs_material_maps)
-    }
-    /// The game won't give this renderer the pack whose world it holds (`world_held`): its
-    /// load failed. Unless a pack of Horizon's runs, the world follows no pack again.
-    pub fn release_world(&mut self) {
-        if self.external.is_none() {
-            self.world_held = false;
-        }
-    }
-    /// Drops the running shader pack, of either kind.
-    pub fn drop_shader_packs(&mut self) {
-        self.unload_shader_pack();
-        self.pack_atlases.release();
-    }
-    /// Moves any active classic pack build into `retired_pack_builds`, cancelling it without
-    /// detaching its thread.
-    fn retire_pack_loading(&mut self) {
-        if let Some(loading) = self.pack_loading.take() {
-            self.retired_pack_builds.retire(loading);
-        }
-    }
-    /// Cancels and joins all active or retired shader pack build threads (classic and native)
-    /// before tearing down the renderer's GPU queue, surface, and device.
-    pub(super) fn join_pack_builds(&mut self) {
-        self.retire_pack_loading();
-        self.retired_pack_builds.join_all();
-        self.native_pack_loader.shutdown();
-    }
-    /// Drops the running shader pack for its `shaders/` pack to be loaded again (its options or
-    /// the tags its ids read changed). The block atlases stay: they are made from the game's
-    /// sprites, not from the pack, and `pack_inputs` makes them again only where those changed.
-    pub fn unload_shader_pack(&mut self) {
-        self.world_held = false;
-        self.retire_pack_loading();
-        self.native_pack_loader.cancel();
-        self.replace_pack_post(None);
-        self.replace_executor(None);
-        self.separate_ao = false;
-    }
-    /// Drops the running `shaders/` pack for the next frame to load it again with atlases made
-    /// for the current options, without cancelling a Horizon pack's background build or its
-    /// running pipeline (#23294).
-    fn unload_classic_shader_pack(&mut self) {
-        self.world_held = false;
-        self.retire_pack_loading();
-        self.pack_post = None;
-        self.separate_ao = false;
-    }
-    /// Sets whether shader pack terrain inputs pass vertex alpha to `hz_Color.a` (`separateAo=true`).
-    pub fn set_separate_ao(&mut self, separate_ao: bool) {
-        if self.separate_ao != separate_ao {
-            self.separate_ao = separate_ao;
-            if let Some(atlas) = &mut self.pack_atlases.colour {
-                atlas.separate_ao = separate_ao;
-            }
-        }
-    }
-    /// Lava's sprite layers (still and flowing), whose faces a pack's solid terrain draws.
-    pub fn set_pack_lava_layers(&mut self, layers: Vec<u16>) {
-        self.pack_lava_layers = layers;
-    }
-    /// Builds one of Horizon's own shader packs on a background worker thread while the
-    /// currently running pack (if any) keeps drawing. A newer call supersedes and cancels any
-    /// earlier in-flight build (latest-wins).
-    ///
-    /// `prepare` runs on the worker thread and produces the checked pack data plus caller metadata
-    /// `M`, or `Err(problems)`. Poll with [`Self::poll_native_shader_pack`] or block
-    /// deterministically with [`Self::wait_native_shader_pack`].
-    pub fn load_native_shader_pack<C, M, F>(
-        &mut self,
-        context: C,
-        prepare: F,
-    ) -> std::result::Result<(), (C, String)>
-    where
-        C: Send + 'static,
-        M: Send + 'static,
-        F: FnOnce(
-                &std::sync::atomic::AtomicBool,
-            ) -> std::result::Result<(NativePackData, M), Vec<String>>
-            + Send
-            + 'static,
-    {
-        let device = self.device.clone();
-        let queue = self.queue.clone();
-        let adapter = self.adapter.clone();
-        let native_pbr = self.native_pbr_maps();
-        let owned = native_pack_async::OwnedTerrainShape {
-            globals: self.terrain_layout.clone(),
-            flat: self.flat.as_ref().map(|f| f.draw_layout.clone()),
-            sprites: self.terrain_sprites,
-            sprite_views: self.sprite_views.clone(),
-            format: self.output.frame.format,
-            linear: self.output.frame.linear_light,
-            overlay: self.output.frame.overlay_format,
-            msaa: self.msaa.built(),
-            entities: self.entity_bindings.clone(),
-            retained_entities: self.static_entity_pipeline.get_bind_group_layout(1),
-            weather_groups: [
-                self.weather.entity_layout.clone(),
-                self.weather.time_layout.clone(),
-            ],
-            pbr: native_pbr,
-            entity_maps: self.shared_material_maps.clone(),
-            looks_layout: self.looks_layout.clone(),
-            mesh: self
-                .mesh_terrain
-                .as_ref()
-                .map(|m| m.mesh_shape(&self.device)),
-            indirect: self
-                .adapter
-                .get_downlevel_capabilities()
-                .flags
-                .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
-        };
-        let snapshot = self.native_build_snapshot();
-        self.native_pack_loader
-            .submit(context, move |cancel| {
-                use std::sync::atomic::Ordering;
-                if cancel.load(Ordering::Relaxed) {
-                    return native_pack_async::WorkerOutcome::Cancelled;
-                }
-                let (
-                    (report, constants, sprite_tags, sprite_materials, sprite_textures, lights),
-                    meta,
-                ) = match prepare(cancel) {
-                    Ok(prepared) => prepared,
-                    Err(_) if cancel.load(Ordering::Relaxed) => {
-                        return native_pack_async::WorkerOutcome::Cancelled;
-                    }
-                    Err(problems) => {
-                        return native_pack_async::WorkerOutcome::Refused(problems);
-                    }
-                };
-                if cancel.load(Ordering::Relaxed) {
-                    return native_pack_async::WorkerOutcome::Cancelled;
-                }
-                let terrain_looks = match looks::wanted(&adapter, report.looks()) {
-                    Ok(wanted) => wanted,
-                    Err(why) => return native_pack_async::WorkerOutcome::Refused(vec![why]),
-                };
-                let looks_layout = terrain_looks.then(|| {
-                    owned
-                        .looks_layout
-                        .clone()
-                        .unwrap_or_else(|| looks::layout(&device))
-                });
-                let metadata = native_pack::Metadata::of(&report);
-                let terrain = owned.as_shape(
-                    &sprite_tags,
-                    &sprite_materials,
-                    &sprite_textures,
-                    looks_layout.as_ref(),
-                );
-                match native_pack::NativePack::new_cancellable(
-                    &device, &queue, &terrain, report, &constants, lights, cancel,
-                ) {
-                    Ok((pack, labels)) => native_pack_async::WorkerOutcome::Ready {
-                        built: Box::new(native_pack_async::BuiltNativePack {
-                            pack,
-                            labels,
-                            metadata,
-                            looks_layout,
-                            snapshot,
-                        }),
-                        meta: Box::new(meta),
-                    },
-                    Err(native_pack::BuildError::Cancelled) => {
-                        native_pack_async::WorkerOutcome::Cancelled
-                    }
-                    Err(native_pack::BuildError::Refused(why)) => {
-                        native_pack_async::WorkerOutcome::Refused(vec![why])
-                    }
-                }
-            })
-            .map_err(|(context, e)| (context, format!("no thread to build shader pack on: {e}")))
-    }
-    fn native_build_snapshot(&self) -> native_pack_async::BuildSnapshot {
-        native_pack_async::BuildSnapshot {
-            format: self.output.frame.format,
-            linear: self.output.frame.linear_light,
-            sprite_views_generation: self.sprite_views_generation,
-        }
-    }
-    /// Non-blocking poll for a finished background native shader pack build. Installs the pack
-    /// into the renderer when ready.
-    pub fn poll_native_shader_pack<C: 'static, M: 'static>(
-        &mut self,
-    ) -> Option<NativePackOutcome<C, M>> {
-        let done = self.native_pack_loader.poll()?;
-        Some(self.finish_native_shader_pack(done))
-    }
-    /// Waits for any in-flight background native shader pack build to finish and installs it.
-    /// Returns `None` if no native pack build is in flight.
-    pub fn wait_native_shader_pack<C: 'static, M: 'static>(
-        &mut self,
-    ) -> Option<NativePackOutcome<C, M>> {
-        let done = self.native_pack_loader.wait()?;
-        Some(self.finish_native_shader_pack(done))
-    }
-    fn finish_native_shader_pack<C: 'static, M: 'static>(
-        &mut self,
-        done: native_pack_async::CompletedJob,
-    ) -> NativePackOutcome<C, M> {
-        let context = *done
-            .context
-            .downcast::<C>()
-            .expect("native shader pack context type");
-        let outcome = match done.outcome {
-            Ok(outcome) => outcome,
-            Err(panic) => {
-                return NativePackOutcome::Refused {
-                    context,
-                    problems: vec![format!("building it panicked: {panic}")],
-                };
-            }
-        };
-        match outcome {
-            native_pack_async::WorkerOutcome::Cancelled => NativePackOutcome::Cancelled,
-            native_pack_async::WorkerOutcome::Refused(problems) => {
-                NativePackOutcome::Refused { context, problems }
-            }
-            native_pack_async::WorkerOutcome::Ready { built, meta } => {
-                let meta = *meta
-                    .downcast::<M>()
-                    .expect("native shader pack metadata type");
-                if built.snapshot != self.native_build_snapshot() {
-                    return NativePackOutcome::Stale;
-                }
-                self.world_held = false;
-                if self.output.frame.format != LINEAR_FRAME
-                    && !std::mem::replace(&mut self.frame_kept_logged, true)
-                {
-                    log::info!(
-                        "Horizon renderer: the {:?} frame stays until the renderer is made again; a shader pack picked or dropped since runs on it",
-                        self.output.frame.format
-                    );
-                }
-                if let Some(layout) = built.looks_layout {
-                    self.looks_layout.get_or_insert(layout);
-                }
-                if let Some(refused) = self.replace_executor(Some(Box::new(built.pack))) {
-                    return NativePackOutcome::Refused {
-                        context,
-                        problems: vec![refused],
-                    };
-                }
-                self.pack_metadata = Some(built.metadata);
-                self.replace_pack_post(None);
-                self.pack_atlases.release();
-                NativePackOutcome::Installed {
-                    context,
-                    labels: built.labels,
-                    meta,
-                }
-            }
-        }
-    }
-    /// Runs the sky, material and post stages of one of Horizon's own shader packs from now
-    /// on (`None`: no pack), with its options' values; replaces a `shaders/` pack. Returns the
-    /// stages' labels; on an error the pack that ran keeps running.
-    pub fn set_native_shader_pack(
-        &mut self,
-        pack: Option<NativePackData>,
-    ) -> std::result::Result<Vec<String>, String> {
-        self.native_pack_loader.cancel();
-        self.world_held = false;
-        let linear = pack.is_some();
-        if (linear || self.output.frame.format == LINEAR_FRAME)
-            && linear != (self.output.frame.format == LINEAR_FRAME)
-            && !std::mem::replace(&mut self.frame_kept_logged, true)
-        {
-            log::info!(
-                "Horizon renderer: the {:?} frame stays until the renderer is made again; a shader pack picked or dropped since runs on it",
-                self.output.frame.format
-            );
-        }
-        let Some((report, constants, sprite_tags, sprite_materials, sprite_textures, lights)) =
-            pack
-        else {
-            self.replace_executor(None);
-            return Ok(Vec::new());
-        };
-        let terrain_looks = looks::wanted(&self.adapter, report.looks())?;
-        if terrain_looks && self.looks_layout.is_none() {
-            self.looks_layout = Some(looks::layout(&self.device));
-        }
-        let native_pbr = self.native_pbr_maps();
-        let mesh_shape = self
-            .mesh_terrain
-            .as_ref()
-            .map(|m| m.mesh_shape(&self.device));
-        let terrain = native_material::TerrainShape {
-            globals: &self.terrain_layout,
-            flat: self.flat.as_ref().map(|f| &f.draw_layout),
-            sprites: self.terrain_sprites,
-            sprite_views: &self.sprite_views,
-            format: self.output.frame.format,
-            linear: self.output.frame.linear_light,
-            overlay: self.output.frame.overlay_format,
-            msaa: self.msaa.built(),
-            sprite_tags: &sprite_tags,
-            sprite_materials: &sprite_materials,
-            sprite_textures: &sprite_textures,
-            entities: &self.entity_bindings,
-            retained_entities: &self.static_entity_pipeline.get_bind_group_layout(1),
-            weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
-            pbr: native_pbr.as_ref(),
-            entity_maps: self.shared_material_maps.each_ref().map(Option::as_ref),
-            looks: self.looks_layout.as_ref().filter(|_| terrain_looks),
-            mesh: mesh_shape.as_ref(),
-            indirect: self
-                .adapter
-                .get_downlevel_capabilities()
-                .flags
-                .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
-        };
-        let metadata = native_pack::Metadata::of(&report);
-        let (pack, labels) = native_pack::NativePack::new(
-            &self.device,
-            &self.queue,
-            &terrain,
-            report,
-            &constants,
-            lights,
-        )?;
-        if let Some(refused) = self.replace_executor(Some(Box::new(pack))) {
-            return Err(refused);
-        }
-        self.pack_metadata = Some(metadata);
-        self.replace_pack_post(None);
-        self.pack_atlases.release();
-        Ok(labels)
-    }
-
-    fn pack_terrain_input(&self) -> TerrainInput {
-        if self.pack_terrain_flat {
-            TerrainInput::Flat
-        } else if self.pack_terrain_storage {
-            TerrainInput::Section
-        } else {
-            TerrainInput::Attributes
-        }
-    }
-
-    /// Translate against the geometry the renderer can actually bind. A pack that
-    /// fills the vertex storage budget with its own buffers needs attribute inputs.
-    pub fn translate_pack(
-        &mut self,
-        pack: &horizon_shaders::Pack,
-        folder: &str,
-        properties: &horizon_shaders::Properties,
-        macros: &horizon_shaders::Macros,
-    ) -> std::result::Result<horizon_shaders::Post, pack_post::Refused> {
-        let translate =
-            |inputs: &_| horizon_shaders::load_post(pack, folder, properties, macros, inputs);
-        let post = translate(&self.pack_inputs()?);
-        if self.pack_terrain_input() == TerrainInput::Section
-            && self
-                .device
-                .features()
-                .contains(wgpu::Features::VERTEX_WRITABLE_STORAGE)
-            && !TerrainInput::fits(
-                &post,
-                self.device.limits().max_storage_buffers_per_shader_stage,
-            )
-        {
-            drop(post);
-            self.pack_terrain_storage = false;
-            let terrain = self
-                .pack_atlases
-                .colour
-                .as_ref()
-                .map(|atlas| atlas.terrain_inputs(TerrainInput::Attributes));
-            return Ok(translate(&self.pack_program_inputs(terrain)));
-        }
-        Ok(post)
-    }
-
-    /// What a shader pack's gbuffers programs read from Horizon's geometry: the sky's, and
-    /// terrain's in the pack's block atlas (made here when missing; none when it does not fit).
-    /// Refused where video memory has no room for the atlas: none is kept then.
-    /// Use `translate_pack` to also account for the pack's own storage bindings.
-    pub fn pack_inputs(
-        &mut self,
-    ) -> std::result::Result<horizon_shaders::GameInputs, pack_post::Refused> {
-        let terrain = self.pack_terrain_inputs()?;
-        Ok(self.pack_program_inputs(terrain))
-    }
-
-    fn pack_program_inputs(
-        &self,
-        terrain: Option<horizon_shaders::GbuffersInputs>,
-    ) -> horizon_shaders::GameInputs {
-        // A geometry stage reads flat draws' vertices itself, through their index buffer.
-        let terrain_geometry = terrain
-            .as_ref()
-            .filter(|_| self.pack_terrain_flat)
-            .cloned()
-            .map(|mut inputs| {
-                inputs.declarations.push_str(
-                    "layout(set = 5, binding = 0) readonly buffer HzIndices { uint hz_indices[]; };\n",
-                );
-                horizon_shaders::GeometryInputs {
-                    inputs,
-                    // Flat terrain inputs pull their own vertex (`PULL_FLAT`, `gl_VertexIndex` → `hz_vertex_index`).
-                    pull: String::new(),
-                    index: "hz_indices[@]".to_owned(),
-                }
-            });
-        horizon_shaders::GameInputs {
-            split_terrain_parts: tiled_solid_gpu(&self.info),
-            terrain_geometry,
-            entity_geometry: Some(pack_entities::geometry_inputs()),
-            sky: Some(pack_sky::inputs()),
-            celestial: Some(pack_sky::celestial_inputs()),
-            entities: Some(pack_entities::inputs()),
-            clouds: Some(pack_entities::cloud_inputs()),
-            weather: Some(pack_weather::inputs()),
-            lines: Some(pack_lines::inputs()),
-            hand: Some(pack_hand::inputs()),
-            mod_programs: crate::mod_pipelines::pack_program_requests(),
-            ..pack_atlas::game_terrain(terrain, &self.pack_lava_layers, true)
-        }
-    }
-
-    fn pack_terrain_inputs(
-        &mut self,
-    ) -> std::result::Result<Option<horizon_shaders::GbuffersInputs>, pack_post::Refused> {
-        let flat = self.flat.is_some() && self.flat_on;
-        // Vanilla's padding counts the anisotropy bit only with anisotropic filtering.
-        let anisotropy_bit = pack_anisotropy_bit(self.texture_filtering, self.max_anisotropy);
-        let sprites = pack_atlas::Sprites {
-            arrays: &self.sprite_textures,
-            split: self.sprite_split,
-            native: &self.sprite_native,
-            maps: self.pbr_maps.as_deref(),
-            flat,
-            mip_option: self.mipmap_option,
-            anisotropy_bit,
-        };
-        // The queue first waits for the frame on the submit thread, so the device can be
-        // waited for.
-        let queue: &wgpu::Queue = &self.queue;
-        if !self.pack_atlases.ready(&self.device, queue, &sprites) {
-            return Err(pack_post::Refused::no_room());
-        }
-        self.pack_terrain_flat = flat;
-        self.pack_terrain_storage = flat || TerrainInput::can_pull(&self.adapter, &self.device);
-        let input = self.pack_terrain_input();
-        let separate_ao = self.separate_ao;
-        Ok(self.pack_atlases.colour.as_mut().map(|atlas| {
-            atlas.separate_ao = separate_ao;
-            atlas.terrain_inputs(input)
-        }))
-    }
-    /// The macros this renderer gives shader packs: the GL extensions this device has
-    /// (subgroups, when it has them), and the vendor, renderer and mipmap levels
-    /// (`Macros::define_renderer`).
-    pub fn define_pack_macros(&self, macros: &mut horizon_shaders::Macros) {
-        macros.define_renderer(self.mipmaps);
-        if self.device.features().contains(wgpu::Features::SUBGROUP) {
-            for ext in [
-                "basic",
-                "vote",
-                "arithmetic",
-                "ballot",
-                "shuffle",
-                "shuffle_relative",
-            ] {
-                macros.define(format!("MC_GL_KHR_shader_subgroup_{ext}"), "");
-            }
-        }
-    }
-
-    /// The running `shaders/` pack has found no room in video memory for what it draws into for
-    /// too many frames in a row (`PackPost::out_of_room`): the game turns it off
-    /// (`set_shader_pack` without a pack), which frees what it holds, before the frames given
-    /// up end the game (`frame_given_up`).
-    pub fn shader_pack_out_of_room(&self) -> bool {
-        matches!(&self.pack_post, Some((_, Some(post))) if post.out_of_room())
-    }
-    /// The dimension the shader pack was last set for.
-    pub fn shader_pack_dimension(&self) -> Option<i32> {
-        let loading = self.pack_loading.as_ref().map(|l| l.dimension);
-        loading.or_else(|| self.pack_post.as_ref().map(|p| p.0))
     }
     /// The Texture Filtering and Max Anisotropy options (`filtering`: 0 none, 1 RGSS, 2
     /// anisotropic; `bit`: `maxAnisotropyBit`). All take LevelRenderer's chunk layer sampler
@@ -10315,6 +9546,9 @@ impl Renderer {
         if frame.gui_only && !self.gui_only {
             self.world_post.reset_temporal_sequence();
             self.reset_shader_pack_history();
+            if let Some(guide) = &mut self.motion_guide {
+                guide.forget();
+            }
         }
         self.gui_only = frame.gui_only;
         // World frames alone follow the shader pack: the game loads the picked one
@@ -10325,6 +9559,7 @@ impl Renderer {
             self.follow_terrain_looks();
             self.follow_translucent_layout();
             self.follow_packed_layout();
+            self.follow_water_records();
         }
         let released = self.arena.trim();
         self.graveyard.add(released);
@@ -11523,6 +10758,16 @@ impl Renderer {
                 counters_frame: self.own_timing.as_ref().is_some_and(|t| t.counters_frame()),
             },
         );
+        // Where quads are culled one by one, every frame culls: they hide far more than
+        // whole sections do.
+        let quads_wanted = self.quad_cull.as_ref().is_some_and(|q| q.gate.on())
+            && !self.drew_flat
+            && self.visbuf.is_none()
+            && mirror_plane.is_none()
+            && (self.external.as_deref())
+                .filter(|_| !frame.title)
+                .and_then(|n| n.terrain_layers())
+                .is_none();
         let mut cull = self
             .cull
             .as_mut()
@@ -11542,7 +10787,10 @@ impl Renderer {
                     && !mesh_frame
                     && visible.len() >= c.min_sections
             })
-            .and_then(|cull| cull.begin(&self.device).then_some(cull));
+            .and_then(|cull| {
+                let always = quads_wanted && cull.hiz_read_layout().is_some();
+                cull.begin(&self.device, always).then_some(cull)
+            });
         self.phase2_draws.clear();
         self.phase2_pages.clear();
         self.solid_runs.clear();
@@ -11842,6 +11090,8 @@ impl Renderer {
                 .as_ref()
                 .is_some_and(|o| o.ready_for(oit_expected_size));
         self.translucent_draws.clear();
+        // Under OIT every section is unsorted and draws by page: none needs the shared range.
+        let shared_quads = self.shared_quads.filter(|_| !oit_unsorted);
         let mut any_opaque_translucent = false;
         let mut oit_first_page: Option<(u32, Option<u32>)> = None;
         let mut oit_multi_page = false;
@@ -11859,7 +11109,7 @@ impl Renderer {
                 continue;
             }
             any_opaque_translucent |= s.has_opaque_translucent;
-            let (page, first) = s.translucent_at;
+            let (page, first) = (s.translucent_at.0, s.translucent_base());
             if (s.sorted_indices.is_none() || oit_unsorted) && s.translucent <= self.index_quads {
                 if oit_unsorted && s.sorted_indices.is_some() {
                     // The cached order goes stale while sorting is skipped:
@@ -11867,7 +11117,8 @@ impl Renderer {
                     // instead of reusing the pre-OIT order.
                     s.sort.forget();
                 }
-                let pages = (page, Some(UNSORTED_TRANSLUCENT_INDEX));
+                let (index_page, index_start) = unsorted_indices(s.translucent, shared_quads);
+                let pages = (page, Some(index_page));
                 if let Some(first_pages) = oit_first_page {
                     oit_multi_page |= pages != first_pages;
                 } else {
@@ -11876,7 +11127,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     i,
-                    [s.translucent * 6, 1, 0, first as u32, i as u32],
+                    [s.translucent * 6, 1, index_start, first, i as u32],
                     pages,
                 ));
                 continue;
@@ -11912,13 +11163,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     i,
-                    [
-                        s.translucent * 6,
-                        1,
-                        index_start as u32,
-                        first as u32,
-                        i as u32,
-                    ],
+                    [s.translucent * 6, 1, index_start as u32, first, i as u32],
                     pages,
                 ));
             }
@@ -11934,14 +11179,15 @@ impl Renderer {
                 continue;
             }
             any_opaque_translucent |= s.has_opaque_translucent;
-            let (page, first) = s.translucent_at;
+            let (page, first) = (s.translucent_at.0, s.translucent_base());
             if (s.sorted_indices.is_none() || oit_unsorted) && s.translucent <= self.index_quads {
                 if oit_unsorted && s.sorted_indices.is_some() {
                     // As for sections above: the cached order goes stale
                     // while sorting is skipped under OIT.
                     s.sort.forget();
                 }
-                let pages = (page, Some(UNSORTED_TRANSLUCENT_INDEX));
+                let (index_page, index_start) = unsorted_indices(s.translucent, shared_quads);
+                let pages = (page, Some(index_page));
                 if let Some(first_pages) = oit_first_page {
                     oit_multi_page |= pages != first_pages;
                 } else {
@@ -11950,7 +11196,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     instance,
-                    [s.translucent * 6, 1, 0, first as u32, instance as u32],
+                    [s.translucent * 6, 1, index_start, first, instance as u32],
                     pages,
                 ));
                 continue;
@@ -11984,7 +11230,7 @@ impl Renderer {
                         s.translucent * 6,
                         1,
                         index_start as u32,
-                        first as u32,
+                        first,
                         instance as u32,
                     ],
                     pages,
@@ -12061,7 +11307,7 @@ impl Renderer {
                         .push_in(group, distance, s.page, before, len, [0; 3]);
                 }
                 if s.translucent > 0 {
-                    let (page, start) = s.translucent_at;
+                    let (page, start) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
                         Some((p, off)) => (p, off as u32),
                         None if s.translucent <= self.index_quads => {
@@ -12071,7 +11317,7 @@ impl Renderer {
                     };
                     shadow_translucent.push((
                         distance,
-                        [s.translucent * 6, 1, index_start, start as u32, instance],
+                        [s.translucent * 6, 1, index_start, start, instance],
                         (page, Some(index_page)),
                     ));
                 }
@@ -12566,83 +11812,48 @@ impl Renderer {
         // cloud program still draws the vanilla mesh.
         let mod_clouds = native_render::world_clouds_hooked() && !oit_on && !pack_draws_clouds;
         let native_clouds = self.executor.is_none_or(|c| !c.hides_clouds) && !mod_clouds;
-        let (cloud_quads, cloud_offset, cloud_alpha) = if let Some(input) =
-            frame.clouds.as_ref().filter(|_| native_clouds)
-        {
-            let (rebuilt, uniform) =
-                crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
-            let vertices = self.cloud_mesh.vertices.len() as u64;
-            if rebuilt && vertices > 0 {
-                if vertices > self.cloud_capacity {
-                    let capacity = vertices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<Vertex>() as u64;
-                    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-                    let made = frame_targets::buffer(&self.device, "Cloud vertices", size, usage);
-                    let Some(buffer) = made else {
-                        // The mesh is uploaded again once there is room.
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
+        let (cloud_quads, cloud_offset, cloud_alpha) =
+            if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
+                let prepared = crate::spans::time("clouds", || {
+                    let target = crate::clouds::Target {
+                        mesh: &mut self.cloud_mesh,
+                        vertices: &mut self.cloud_buffer,
+                        capacity: &mut self.cloud_capacity,
+                        indices: &mut self.cloud_index_buffer,
+                        index_capacity: &mut self.cloud_index_capacity,
                     };
-                    self.cloud_capacity = capacity;
-                    self.cloud_buffer = buffer;
-                }
-                let tile_indices = self.cloud_mesh.tile_indices.len() as u64;
-                if tile_indices > self.cloud_index_capacity {
-                    let capacity = tile_indices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<u32>() as u64;
-                    let usage = wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST;
-                    let made =
-                        frame_targets::buffer(&self.device, "Cloud tile indices", size, usage);
-                    let Some(buffer) = made else {
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
-                    };
-                    self.cloud_index_capacity = capacity;
-                    self.cloud_index_buffer = buffer;
-                }
+                    self.cloud_rebuild
+                        .prepare(target, &self.device, &self.queue, input)
+                });
+                let Some((quads, uniform)) = prepared else {
+                    // The mesh is built again once there is room.
+                    self.cloud_rebuild.forget();
+                    return self.abandon_frame(frame_targets::Abandoned::grown(
+                        encoder,
+                        copies,
+                        surface_frame,
+                        fg_frames,
+                        backstop,
+                    ));
+                };
                 self.uploads.buffer(
                     &mut encoder,
-                    &self.cloud_buffer,
+                    &self.cloud_uniform,
                     0,
-                    bytemuck::cast_slice(&self.cloud_mesh.vertices),
+                    bytemuck::bytes_of(&uniform),
                 );
-                self.uploads.buffer(
-                    &mut encoder,
-                    &self.cloud_index_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.cloud_mesh.tile_indices),
-                );
-            }
-            self.uploads.buffer(
-                &mut encoder,
-                &self.cloud_uniform,
-                0,
-                bytemuck::bytes_of(&uniform),
-            );
-            ((vertices / 4) as u32, uniform.offset(), uniform.alpha())
-        } else {
-            (0, [0.0; 3], 0.0)
-        };
+                (quads, uniform.offset(), uniform.alpha())
+            } else {
+                (0, [0.0; 3], 0.0)
+            };
         // Cull the 16 angular cloud sectors against the camera frustum on the
         // stack (zero heap allocation, coalescing into 1–2 draw calls per pass).
         let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);
         let mut cloud_range_count = 0usize;
         if cloud_quads > 0 {
-            let top_y = self.cloud_mesh.tile_top();
+            let top_y = self.cloud_rebuild.tile_top();
             let [ox, oy, oz] = cloud_offset;
-            let tiles = self.cloud_mesh.tiles();
+            let tiles = self.cloud_rebuild.tiles();
             let n = tiles.len();
             if (4..=16).contains(&n) {
                 let mut min_x = [0.0f32; 16];
@@ -12733,7 +11944,7 @@ impl Renderer {
                 frame.camera,
             );
         }
-        if !frame.title && self.executor.is_some_and(|c| c.motion) {
+        if !frame.title && self.draws_motion_guide() {
             let atlas = &self.entity_atlas;
             let device = &self.device;
             (self
@@ -13054,6 +12265,7 @@ impl Renderer {
                             capacity,
                             revision: 0,
                             vertices: 0,
+                            blended: false,
                         },
                     );
                 }
@@ -13093,6 +12305,7 @@ impl Renderer {
                 static_bytes_uploaded += vertices * std::mem::size_of::<Vertex>() as u64;
                 gpu.revision = snapshot.revision;
                 gpu.vertices = vertices as u32;
+                gpu.blended = snapshot.blended;
             }
             if missed {
                 self.static_entity_pool.clear();
@@ -13524,11 +12737,17 @@ impl Renderer {
         }
         if let Some(flat) = &mut self.flat {
             let arena = &self.arena;
-            flat.bind_pages(&self.device, |page| {
+            let translucent = self.translucent_arena.as_ref();
+            flat.bind_pages(&self.device, |key| {
+                let (arena, page) = match key.checked_sub(flat::TRANSLUCENT_KEYS) {
+                    Some(page) => (translucent?, page),
+                    None => (arena, key),
+                };
                 arena.has_page(page).then(|| arena.buffer(page))
             });
             flat.bind_looks(self.look_groups.as_ref());
         }
+        self.drew_flat = flat_frame;
         if flat_frame {
             section_draw_calls = self.flat.as_ref().map_or(0, |f| f.shadow_calls[0]);
         }
@@ -14021,6 +13240,22 @@ impl Renderer {
             }
         }
         laps.lap("r_mirror");
+        // A pack's solid terrain may draw with or without its depth pre-pass, whichever its
+        // frames' GPU times favour (`prepass_tune`). Without timestamps it keeps the pre-pass.
+        if let (Some(native), Some(timer)) = (&mut self.external, &mut self.gpu_timer) {
+            for (mark, ms) in timer.marked.drain(..) {
+                native.prepass_sample(mark, ms);
+            }
+            if !frame.title {
+                let size = world_depth.texture().size();
+                let key = prepass_tune::Key {
+                    pixels: size.width as f32 * size.height as f32,
+                    sections: self.sections.len() as f32,
+                    msaa: msaa_on,
+                };
+                timer.mark(native.tune_prepass(key, Instant::now()));
+            }
+        }
         // One of Horizon's own packs with a material stage, or an entity stage: terrain draws with
         // its layers, and the entities with its pipelines, which read the pack's frame at group 3.
         let native = (self.external.as_deref()).filter(|_| !frame.title);
@@ -14153,6 +13388,50 @@ impl Renderer {
                     store: wgpu::StoreOp::Store,
                 },
             })];
+            // Per-quad culling of the solid draws, where the frame's test reads a depth pyramid
+            // and the solid pass is the usual one.
+            let listed: u64 = self.draws[..solid_draws as usize]
+                .iter()
+                .map(|d| u64::from(d[0] / 6))
+                .sum();
+            let mut quads_culled = false;
+            if let Some(quads) = &mut self.quad_cull
+                && quads.gate.listed(listed)
+                && culling
+                && !flat_frame
+                && !mesh_frame
+                && mirror.is_none()
+                && !split_solid
+                && !pack_draws_terrain
+                && material.is_none()
+                && self.visbuf.is_none()
+                && solid_draws > 0
+                && let Some(cull) = &self.cull
+                && let Some(hiz) = cull.hiz_read_group()
+            {
+                let depth = world_depth.texture();
+                quads_culled = quads.prepare(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &mut self.arena,
+                    quad_cull::Lists {
+                        draws: &self.draws[..solid_draws as usize],
+                        pages: &self.draw_pages[..solid_draws as usize],
+                        phase1: phase1_draws as usize,
+                        sections: visible.len(),
+                        section_draws: &cull.phase2,
+                        origins: &self.instances,
+                        globals: &self.globals,
+                        size: [depth.width(), depth.height()],
+                        hiz,
+                    },
+                    self.own_timing.as_mut(),
+                );
+            }
+            if let Some(quads) = &mut self.quad_cull {
+                quads.end_frame(quads_culled);
+            }
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Horizon world"),
@@ -14692,8 +13971,21 @@ impl Renderer {
                             // its pass, or one of their own on Metal), then
                             // what they found in sight, in a pass that loads
                             // both targets (it reads the test's results).
+                            let quads = self
+                                .quad_cull
+                                .as_ref()
+                                .filter(|_| quads_culled)
+                                .zip(self.flat.as_ref());
                             for (pipeline, draws, _) in passes {
                                 pass.set_pipeline(pipeline);
+                                if let Some((quads, flat)) = quads {
+                                    quads.draw(&mut pass, flat, false, self.multi_draw_limit);
+                                    pass.set_index_buffer(
+                                        self.indices.slice(..),
+                                        wgpu::IndexFormat::Uint32,
+                                    );
+                                    continue;
+                                }
                                 self.draw_sections_from(
                                     &mut pass,
                                     &self.indirect,
@@ -14714,6 +14006,15 @@ impl Renderer {
                             }
                             drop(pass);
                             cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                            if let Some((quads, _)) = quads {
+                                // With no box to test, nothing built this frame's pyramid.
+                                if !cull.tests() {
+                                    cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                }
+                                if let Some(hiz) = cull.hiz_read_group() {
+                                    quads.test(&mut encoder, hiz, self.own_timing.as_mut());
+                                }
+                            }
                             pass = match &surface {
                                 Some(surface) => terrain_pass(
                                     &mut encoder,
@@ -14744,6 +14045,14 @@ impl Renderer {
                             pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
                             for (pipeline, _, draws) in passes {
                                 pass.set_pipeline(pipeline);
+                                if let Some((quads, flat)) = quads {
+                                    quads.draw(&mut pass, flat, true, self.multi_draw_limit);
+                                    pass.set_index_buffer(
+                                        self.indices.slice(..),
+                                        wgpu::IndexFormat::Uint32,
+                                    );
+                                    continue;
+                                }
                                 self.draw_sections_from(
                                     &mut pass,
                                     &cull.phase2,
@@ -14987,30 +14296,39 @@ impl Renderer {
             }
             if static_entity_quads > 0 {
                 pass.stage(self.own_timing.as_mut(), "static block entities");
-                external::set_entity_pipeline(
-                    &mut pass,
-                    entity_stage,
-                    &self.static_entity_pipeline,
-                    true,
-                    self.entity_quads.group(),
-                );
-                pass.set_bind_group(0, &self.entity_group, &[]);
-                pass.set_bind_group(1, &self.static_entity_group, &[]);
-                pass.set_index_buffer(
-                    self.static_entity_indices.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                for section in frame.visible_static_block_entity_sections {
-                    let Some(gpu) = self.static_entity_sections.get(section) else {
-                        continue;
-                    };
-                    let quads = gpu.vertices / 4;
-                    if quads == 0 {
-                        continue;
+                for (blended, pipeline) in [
+                    (false, &self.static_entity_pipeline),
+                    (true, &self.static_text_pipeline),
+                ] {
+                    let mut set = false;
+                    for section in frame.visible_static_block_entity_sections {
+                        let Some(gpu) = self.static_entity_sections.get(section) else {
+                            continue;
+                        };
+                        let quads = gpu.vertices / 4;
+                        if quads == 0 || gpu.blended != blended {
+                            continue;
+                        }
+                        if !set {
+                            set = true;
+                            external::set_entity_pipeline(
+                                &mut pass,
+                                entity_stage.map(|stage| stage.for_retained(blended)),
+                                pipeline,
+                                true,
+                                self.entity_quads.group(),
+                            );
+                            pass.set_bind_group(0, &self.entity_group, &[]);
+                            pass.set_bind_group(1, &self.static_entity_group, &[]);
+                            pass.set_index_buffer(
+                                self.static_entity_indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                        }
+                        pass.set_vertex_buffer(0, gpu.buffer.slice(..));
+                        pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
+                        pass.draw_indexed(0..quads * 6, 0, 0..1);
                     }
-                    pass.set_vertex_buffer(0, gpu.buffer.slice(..));
-                    pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
-                    pass.draw_indexed(0..quads * 6, 0, 0..1);
                 }
                 pass.set_bind_group(0, &self.group, &[]);
             }
@@ -15585,12 +14903,13 @@ impl Renderer {
                                     wgpu::IndexFormat::Uint32,
                                 );
                                 pass.set_vertex_buffer(1, self.instances.slice(..));
-                                self.draw_sections(
+                                self.draw_sections_from(
                                     pass,
                                     &self.indirect,
                                     0,
                                     solid_draws,
                                     translucent_draws,
+                                    self.translucent_pulled(),
                                 );
                             },
                             &extras,
@@ -15958,9 +15277,11 @@ impl Renderer {
                 });
             }
         }
-        // The `[motion]` pack's guide, at the world's size, before its post passes read it.
+        // The `[motion]` pack's guide, at the world's size, before its post passes read it,
+        // and the upscaler's per-pixel motion from it.
+        let upscale_motion = self.world_post.upscaler_wants_motion();
         let motion_view = match (&scaled, &mut self.motion_guide) {
-            (Some((_, depth)), Some(guide)) if native_post => Some(guide.draw(
+            (Some((_, depth)), Some(guide)) if native_post || upscale_motion => Some(guide.draw(
                 &self.device,
                 &self.queue,
                 &mut encoder,
@@ -15975,6 +15296,9 @@ impl Renderer {
             )),
             _ => None,
         };
+        if upscale_motion && let Some(guide) = &motion_view {
+            (self.world_post).resolve_motion(&self.device, &self.queue, &mut encoder, guide);
+        }
         if let Some((color, depth)) = &scaled
             && pack_post
             && let Some((dimension, Some(mut post))) = self.pack_post.take()
@@ -16808,6 +16132,7 @@ impl Renderer {
                 let reader = screenshot_readback::Reader {
                     device: self.device.clone(),
                     config: self.config.clone(),
+                    submission: submission.clone(),
                 };
                 if request.background {
                     if let Err(error) =

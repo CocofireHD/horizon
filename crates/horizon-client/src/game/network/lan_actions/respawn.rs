@@ -37,9 +37,8 @@ impl Game<'_> {
             };
             self.bind_lan_residents();
             self.regions.conns_dirty = true;
-            self.regions
-                .tasks
-                .hand_off(crate::game::region_tasks::HandOff {
+            self.regions.tasks.hand_off(
+                crate::game::region_tasks::HandOff {
                     kit,
                     from: dim,
                     arrival: crate::game::region_tasks::Arrival {
@@ -50,7 +49,9 @@ impl Game<'_> {
                     },
                     trip: None,
                     respawn: true,
-                });
+                },
+                self.regions.abandoned.as_deref(),
+            );
             return;
         }
         let (uuid, entity_id) = (host.hub.guests[i].uuid, host.hub.guests[i].entity_id);
@@ -201,6 +202,7 @@ impl Game<'_> {
             g.food = 20;
             g.saturation = 5.0;
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             // ServerPlayer.restoreFrom(old, false): the base values come back,
             // and the new player has the max health they give.
             if let Some(m) = g.new_body(false) {
