@@ -56,7 +56,7 @@ class UsualSpawnTests(unittest.TestCase):
             self.assertEqual(len(list(worlds)), left)
 
     def test_passing_seed_cleanup_keeps_worlds_for_a_failing_longer_seed(self):
-        seeds = [42, 4242]
+        seeds = [4242, 42]
         origins = {seed: (0, 0, 0, 0) for seed in seeds}
 
         def world_spawn(_command, directory, seed, name):
@@ -67,7 +67,8 @@ class UsualSpawnTests(unittest.TestCase):
             root = Path(folder)
             build = root / spawn.NAME / 'fixture'
             with (
-                mock.patch('sys.argv', ['world_spawn', '--seed', '42', '--seed', '4242', '--jobs', '2']),
+                # Create the failing seed's worlds before the passing seed is cleaned up.
+                mock.patch('sys.argv', ['world_spawn', '--seed', '4242', '--seed', '42', '--jobs', '1']),
                 mock.patch.object(spawn.base, 'verify_artifacts', return_value=(
                     {'minecraft': {'java_major': 25}}, {'server': 'fixture.jar'}, [],
                 )),
