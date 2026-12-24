@@ -382,6 +382,10 @@ fn write_mac_bundle(
         }
         return Err(fail(error));
     }
+    // Rewriting the same name replaces the generated bundle without making a Trash copy.
+    if original == path {
+        return Ok(());
+    }
     if let Err(error) = trash(&backup) {
         let _retained = staging.keep();
         eprintln!("{}: {error}", backup.display());
