@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,35 @@ class FormatScanTest(unittest.TestCase):
                     ["cargo", "fmt", "-p", "first", "--", "--check"],
                     ["cargo", "fmt", "-p", "second", "--", "--check"],
                 ])
+
+    def test_windows_batches_fit_the_utf16_command_line_limit(self):
+        def command_units(command):
+            return len(subprocess.list2cmdline(command).encode("utf-16-le")) // 2 + 1
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            game = (root / "crates/horizon-client/src/game" / "spatial navigation" / ("long_" + "x" * 29)
+                    / ("section_" + "x" * 35) / ("area_" + "\U00010400" * 16))
+            game.mkdir(parents=True)
+            files = []
+            for index in range(format_scan.CHUNK):
+                path = game / f"m{index:03}.rs"
+                path.touch()
+                files.append(path.relative_to(root).as_posix())
+            unbatched = format_scan.RUSTFMT + files
+            self.assertLessEqual(len(subprocess.list2cmdline(unbatched)) + 1, 32_767)
+            self.assertGreater(command_units(unbatched), 32_767)
+
+            with mock.patch.object(format_scan.subprocess, "check_output",
+                                   return_value='{"packages": [{"name": "fixture"}]}'):
+                cargo, *batches = format_scan.commands(root, windows=True)
+            self.assertEqual(cargo, ["cargo", "fmt", "-p", "fixture", "--", "--check"])
+            prefix = len(format_scan.RUSTFMT)
+            self.assertEqual([path for command in batches for path in command[prefix:]], files)
+            for command in batches:
+                self.assertEqual(command[:prefix], format_scan.RUSTFMT)
+                self.assertLessEqual(len(command) - prefix, format_scan.CHUNK)
+                self.assertLessEqual(command_units(command), 32_767)
 
     def test_long_file_lists_are_split_and_every_check_runs(self):
         with tempfile.TemporaryDirectory() as directory:
