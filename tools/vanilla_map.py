@@ -218,15 +218,18 @@ def lookup(mapping, cls):
 
 
 def recorded_dependencies(shared):
-    """tools/parity.py's dependency records ({harness: [paths]}), from parity-shared/dependencies."""
+    """Merge a harness's recorded dependencies across its shards into a sorted list."""
     directory = Path(shared) / "dependencies"
-    found = {}
+    found = defaultdict(set)
     for path in sorted(directory.glob("*.json")) if directory.is_dir() else []:
         try:
-            found[path.stem.split("#")[0]] = json.loads(path.read_text())["dependencies"]
-        except (ValueError, KeyError):
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
             continue
-    return found
+        dependencies = record.get("dependencies") if isinstance(record, dict) else None
+        if isinstance(dependencies, list) and all(isinstance(dep, str) for dep in dependencies):
+            found[path.stem.split("#", 1)[0]].update(dependencies)
+    return {name: sorted(dependencies) for name, dependencies in found.items()}
 
 
 def default_shared():
