@@ -102,6 +102,29 @@ def region_file(chunks: dict[tuple[int, int], bytes]) -> bytes:
     return bytes(header) + b"\x00" * 4096 + bytes(blocks)
 
 
+def packed_biome_chunk(data_version: int, cells: int, *desert_at: int) -> bytes:
+    words = [0] * (cells // 64)
+    for index in desert_at:
+        words[index // 64] |= 1 << (index % 64)
+    section = compound([
+        entry(1, "Y", struct.pack(">b", 0)),
+        entry(10, "block_states", compound([
+            entry(9, "palette", list_of(8, [tag_string("minecraft:stone")])),
+        ])),
+        entry(10, "biomes", compound([
+            entry(9, "palette", list_of(8, [tag_string("minecraft:plains"), tag_string("minecraft:desert")])),
+            entry(12, "data", struct.pack(">i", len(words)) + struct.pack(f">{len(words)}Q", *words)),
+        ])),
+    ])
+    return entry(10, "", compound([
+        entry(3, "DataVersion", struct.pack(">i", data_version)),
+        entry(3, "xPos", struct.pack(">i", 0)),
+        entry(3, "zPos", struct.pack(">i", 0)),
+        entry(8, "Status", tag_string("minecraft:full")),
+        entry(9, "sections", list_of(10, [section])),
+    ]))
+
+
 def make_world(root: Path, name: str, *, chunk: bytes | None = None,
                dimension: str | None = None) -> Path:
     """A scratch world with valid metadata and either root or dimension-scoped region data."""
@@ -130,6 +153,24 @@ class AdmissionTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
+
+    def test_compares_all_block_biomes_and_reports_mixed_resolutions(self):
+        a = make_world(self.root, "blockA", chunk=packed_biome_chunk(5141, 4096, 0))
+        b = make_world(self.root, "blockB", chunk=packed_biome_chunk(5141, 4096, 0, 256))
+        changed = run_tool(self.root, a, b)
+        self.assertEqual(changed.returncode, 1, changed.stdout + changed.stderr)
+        self.assertIn("1 of 4096 cells differ", changed.stdout)
+
+        # Early Horizon 26.4 saves can still hold quart palettes with a newer version stamp.
+        quart_a = make_world(self.root, "quartA", chunk=packed_biome_chunk(5136, 64, 0))
+        quart_b = make_world(self.root, "quartB", chunk=packed_biome_chunk(5115, 64, 0))
+        equal = run_tool(self.root, quart_a, quart_b)
+        self.assertEqual(equal.returncode, 0, equal.stdout + equal.stderr)
+        self.assertIn("0 of 64 cells differ", equal.stdout)
+
+        mixed = run_tool(self.root, a, quart_b)
+        self.assertEqual(mixed.returncode, 1, mixed.stdout + mixed.stderr)
+        self.assertIn("biome resolution differs", mixed.stdout)
 
     def test_empty_and_structure_only_domains_are_rejected(self):
         a = make_world(self.root, "emptyA")
