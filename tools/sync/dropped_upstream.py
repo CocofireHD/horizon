@@ -25,6 +25,7 @@ names is then sorted by hand (`git show <commit>`, `git grep` at the merge) into
 lost, and the lost ones are re-applied. The sync PR body carries that "lost" table (handbook, section 7).
 """
 import argparse
+import locale
 import subprocess
 import sys
 
@@ -32,6 +33,12 @@ import sys
 def git(*args: str, input: str | None = None) -> str:
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True, errors="replace",
                           input=input).stdout
+
+
+def git_paths(*args: str) -> list[str]:
+    """Read Git's NUL-delimited fields without C-style quoting or newline translation."""
+    out = subprocess.check_output(["git", *args])
+    return out.decode("utf-8", "surrogateescape").split("\0")[:-1]
 
 
 def blob(rev: str, path: str) -> str | None:
@@ -45,8 +52,8 @@ def lines(rev: str, path: str | None) -> list[str]:
 
 
 def renames(a: str, b: str) -> dict[str, str]:
-    out = git("-c", "diff.renameLimit=100000", "diff", "-M40%", "--name-status", "--diff-filter=R", a, b)
-    return {old: new for _, old, new in (row.split("\t") for row in out.splitlines())}
+    out = git_paths("-c", "diff.renameLimit=100000", "diff", "-M40%", "--name-status", "-z", "--diff-filter=R", a, b)
+    return dict(zip(out[1::3], out[2::3]))
 
 
 def rows(merge: str) -> tuple[list[tuple[str, str, str, str, int, int, list[str]]], dict[str, str]]:
@@ -58,7 +65,7 @@ def rows(merge: str) -> tuple[list[tuple[str, str, str, str, int, int, list[str]
     o, t = parents
     b = git("merge-base", o, t).strip()
     moved = renames(b, o) | renames(b, merge)
-    files = git("ls-tree", "-r", "--name-only", merge).splitlines()
+    files = git_paths("ls-tree", "-r", "--name-only", "-z", merge)
 
     def relocated(path: str, added: list[str]) -> str | None:
         tail = ("/" + path).split("/game/", 1)[1] if "/game/" in "/" + path else None
@@ -77,15 +84,22 @@ def rows(merge: str) -> tuple[list[tuple[str, str, str, str, int, int, list[str]
         crate = "/".join(path.split("/")[:2]) + "/" if path.count("/") >= 2 else ""
         # Patterns go through stdin (`-f -`, which git reads from stdin on every
         # platform): `-e` arguments could exceed the Windows command-line limit.
-        out = subprocess.run(["git", "grep", "-c", "-F", "-f", "-", merge, "--", crate + "**.rs"],
-                             input="\n".join(longer), capture_output=True, text=True).stdout
-        hits = [(int(row.rsplit(":", 1)[1]), row.split(":", 1)[1].rsplit(":", 1)[0]) for row in out.splitlines()]
+        out = subprocess.run(["git", "grep", "-z", "-c", "-F", "-f", "-", merge, "--", crate + "**.rs"],
+                             input="\n".join(longer).encode(locale.getpreferredencoding(False)), capture_output=True).stdout
+        # With -z, each revision:path ends in NUL, while each count still ends in LF.
+        revision_path, *records = out.split(b"\0")
+        hits = []
+        for record in records:
+            count, _, next_path = record.partition(b"\n")
+            candidate = revision_path.split(b":", 1)[1].decode("utf-8", "surrogateescape")
+            hits.append((int(count), candidate))
+            revision_path = next_path
         best = max(hits, default=(0, None))
         return best[1] if best[0] * 3 >= len(longer) else None
 
     found = []
-    for row in git("diff", "--name-status", "--no-renames", b, t).splitlines():
-        status, path = row.split("\t")[0], row.split("\t")[-1]
+    changes = git_paths("diff", "--name-status", "-z", "--no-renames", b, t)
+    for status, path in zip(changes[::2], changes[1::2]):
         guessed = False
         if status == "D":
             fork_path = path if blob(merge, path) else moved.get(path)
@@ -154,4 +168,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
     main()

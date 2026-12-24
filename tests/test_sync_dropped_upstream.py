@@ -5,6 +5,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -93,6 +94,55 @@ class DroppedUpstreamTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("Upstream fix", rows[0])
         self.assertIn("dropped 1/1 kept.rs", rows[0])
+
+    def test_cli_reports_unicode_paths_in_direct_rename_and_fallback_lookups(self):
+        self.git("config", "core.quotePath", "true")
+        self.git("checkout", "-q", "-b", "unicode-fork")
+        (self.root / "crates/demo").mkdir(parents=True)
+        direct = "café.rs"
+        renamed = "avant-é.rs"
+        rename_target = "après-東京.rs"
+        by_name = "game/lumière.rs"
+        name_target = "local/lumière.rs"
+        by_content = "crates/demo/source.rs"
+        content_target = "crates/demo/port-東京.rs"
+        content_line = "fn shared_name_long_enough_to_find_by_content() {}\n"
+        second_line = "fn another_long_line_that_proves_the_best_match() {}\n"
+        for path in (direct, renamed, by_name, by_content):
+            self.write(path, "fn original() {}\n")
+        self.commit("Unicode base")
+
+        self.git("checkout", "-q", "-b", "unicode-upstream")
+        self.write(direct, "fn original() {}\nfn upstream() {}\n")
+        self.git("rm", "-q", renamed)
+        self.write(by_name, "fn original() {}\nfn upstream_relocation() {}\n")
+        self.write(by_content, "fn original() {}\n" + content_line + second_line)
+        self.commit("Unicode upstream")
+
+        self.git("checkout", "-q", "unicode-fork")
+        self.write(direct, "fn original() {}\nfn fork() {}\n")
+        self.git("mv", renamed, rename_target)
+        self.git("rm", "-q", by_name, by_content)
+        (self.root / "local").mkdir()
+        (self.root / "crates/demo").mkdir(parents=True)
+        self.write(name_target, "fn upstream_relocation() {}\n")
+        self.write(content_target, content_line + second_line)
+        self.write("crates/demo/one-hit-雪.rs", content_line)
+        self.commit("Unicode fork")
+        self.git("merge", "-q", "--no-ff", "-s", "ours", "-m", "Unicode sync", "unicode-upstream")
+
+        report = subprocess.run(
+            [sys.executable, str(TOOL), "HEAD"], capture_output=True,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        )
+        self.assertEqual(report.returncode, 0, report.stderr.decode("utf-8", errors="replace"))
+        commit = self.git("rev-parse", "--short", "unicode-upstream").strip()
+        self.assertEqual({tuple(row.split("\t")) for row in report.stdout.decode("utf-8").splitlines()}, {
+            ("dropped", direct, direct, "fork-changed", "1/1", commit),
+            ("deleted-up", renamed, rename_target, "fork-unchanged", "0/0", commit),
+            ("guessed", by_name, name_target, "fork-changed", "0/1", commit),
+            ("guessed", by_content, content_target, "fork-changed", "0/2", commit),
+        })
 
 
 if __name__ == "__main__":
