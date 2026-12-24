@@ -220,12 +220,13 @@ def full_pairs(a, b):
 
 
 def overlap(a, b):
-    """{block: (both, only in a, only in b)} over the chunks both saved as full."""
+    """{block: (both, only in a, only in b)} over the chunks both saved as full. Missing sections are air."""
     count = {w: [0, 0, 0] for w in WATCH}
+    air = [AIR[0]] * 4096
     for key in full_pairs(a, b):
         sa, sb = blocks(a[key]), blocks(b[key])
-        for y in set(sa) & set(sb):
-            for x, z in zip(sa[y], sb[y]):
+        for y in sa.keys() | sb.keys():
+            for x, z in zip(sa.get(y, air), sb.get(y, air)):
                 if x == z:
                     if x in count:
                         count[x][0] += 1

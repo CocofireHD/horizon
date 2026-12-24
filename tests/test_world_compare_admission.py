@@ -54,22 +54,23 @@ def world_gen_settings(seed: int = 42) -> bytes:
     ])))
 
 
-def full_chunk(biome: str = "minecraft:plains") -> bytes:
-    """A full chunk with one stone section (4096 blocks) and one 64-cell biome section."""
-    section = compound([
-        entry(1, "Y", struct.pack(">b", 0)),
-        entry(10, "block_states", compound([
-            entry(9, "palette", list_of(8, [tag_string("minecraft:stone")])),
-        ])),
-        entry(10, "biomes", compound([
+def full_chunk(biome: str = "minecraft:plains", *, stone_by_section=(True,)) -> bytes:
+    """A full chunk with 4096 stone blocks in each section marked True."""
+    sections = []
+    for y, stone in enumerate(stone_by_section):
+        fields = [entry(1, "Y", struct.pack(">b", y)), entry(10, "biomes", compound([
             entry(9, "palette", list_of(8, [tag_string(biome)])),
-        ])),
-    ])
+        ]))]
+        if stone:
+            fields.append(entry(10, "block_states", compound([
+                entry(9, "palette", list_of(8, [tag_string("minecraft:stone")])),
+            ])))
+        sections.append(compound(fields))
     return entry(10, "", compound([
         entry(3, "xPos", struct.pack(">i", 0)),
         entry(3, "zPos", struct.pack(">i", 0)),
         entry(8, "Status", tag_string("minecraft:full")),
-        entry(9, "sections", list_of(10, [section])),
+        entry(9, "sections", list_of(10, sections)),
     ]))
 
 
@@ -179,6 +180,17 @@ class AdmissionTests(unittest.TestCase):
         bad = run_tool(self.root, a, b, "--dimension", "the_nether")
         self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
         self.assertIn("64 of 64 cells differ", bad.stdout, "the Nether chunks were compared")
+
+    def test_one_sided_stone_section_reduces_overlap_in_a_common_chunk(self):
+        a = make_world(self.root, "two-stone-sections", chunk=full_chunk(stone_by_section=(True, True)))
+        b = make_world(self.root, "one-stone-section", chunk=full_chunk(stone_by_section=(True, False)))
+        for base, branch in ((a, b), (b, a)):
+            with self.subTest(base=base.name):
+                result = run_tool(self.root, base, branch)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertRegex(result.stdout, r"minecraft:stone\s+50\.0%")
+                self.assertIn("0 of 128 cells differ", result.stdout)
+                self.assertIn("RESULT: DIFFERS", result.stdout)
 
 
 if __name__ == "__main__":
