@@ -75,4 +75,7 @@ def main(command: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    # Keep redirected output readable even when its encoding cannot represent a Cargo path.
+    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stderr.reconfigure(errors="backslashreplace")
     sys.exit(main(sys.argv[1:]))
