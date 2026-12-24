@@ -111,6 +111,18 @@ class MoveToDaily(unittest.TestCase):
         self.assertEqual(kept, [])
         self.assertEqual(self.source.read_text().count('#[ignore = "daily"]'), 0)
 
+    def test_restore_unmarks_a_test_whose_focused_policy_row_was_reused(self):
+        row = self.row("slow_one")
+        focused = self.policy / "topic.txt"
+        policy_text = "pkg tests::slow_one lib daily slow\n"
+        focused.write_text(policy_text)
+
+        self.assertEqual(self.apply([row]), ([row], [], []))
+        self.assertEqual(move_to_daily.restore([row], root=self.root, folder=self.policy), ([row], []))
+        self.assertEqual(self.source.read_text(), SOURCE)
+        self.assertEqual(focused.read_text(), policy_text)
+        self.assertFalse((self.policy / "daily-pkg.txt").exists())
+
     def test_running_again_changes_nothing(self):
         rows = [self.row("slow_one"), self.row("async_one")]
         self.apply(rows)

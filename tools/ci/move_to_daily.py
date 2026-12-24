@@ -233,9 +233,11 @@ def restore(rows, root=ROOT, folder=POLICY):
                 continue
             package, target, test, _location, reason = row
             policy = folder / f"daily-{package}.txt"
-            kept = [line for line in policy.read_text(encoding="utf-8").splitlines()
-                    if line != f"{package} {test} {target} daily {reason}"]
-            policy.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            if policy.exists():
+                policy_lines = policy.read_text(encoding="utf-8").splitlines()
+                kept = [line for line in policy_lines if line != f"{package} {test} {target} daily {reason}"]
+                if kept != policy_lines:
+                    policy.write_text("\n".join(kept) + "\n", encoding="utf-8")
             restored.append(row)
         new = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
         if new != text:
