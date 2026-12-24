@@ -81,7 +81,16 @@ impl Server {
                                 });
                             }
                         }
-                        state.requests.lock().unwrap().push((path.clone(), range));
+                        let pause_after_prefix = {
+                            let mut requests = state.requests.lock().unwrap();
+                            let first_full = path == "/pause-after-prefix"
+                                && range.is_none()
+                                && !requests
+                                    .iter()
+                                    .any(|(seen, range)| seen == &path && range.is_none());
+                            requests.push((path.clone(), range));
+                            first_full
+                        };
                         let active = state.active.fetch_add(1, Relaxed) + 1;
                         state.peak.fetch_max(active, Relaxed);
                         tokio::time::sleep(delay).await;
@@ -125,7 +134,6 @@ impl Server {
                         } else {
                             ("200 OK", String::new(), data.to_vec())
                         };
-                        let pause_after_prefix = path == "/pause-after-prefix" && range.is_none();
                         let connection = if pause_after_prefix {
                             "Connection: close\r\n"
                         } else {
@@ -1179,7 +1187,7 @@ async fn poisoned_partial_fails_checksum_cleanly_and_is_discarded() {
         ..config()
     })
     .unwrap();
-    let mut artifact = server.artifact(&dir.path().join("poisoned"), "/pause-after-prefix", &body);
+    let artifact = server.artifact(&dir.path().join("poisoned"), "/pause-after-prefix", &body);
     let partial = PartialPaths::for_artifact(dir.path(), &artifact);
 
     cancel_after_partial_progress(&engine, &artifact).await;
@@ -1200,8 +1208,7 @@ async fn poisoned_partial_fails_checksum_cleanly_and_is_discarded() {
     assert!(!partial.data.exists(), "poisoned partial must be discarded");
     assert!(!partial.meta.exists(), "poisoned meta must be discarded");
 
-    // Let the subsequent full response finish without pausing after the prefix.
-    artifact.url = format!("{}/file", server.url);
+    // The fixture only pauses the initial full response. Retry the same URL.
     engine
         .download(&artifact, &AtomicBool::new(false))
         .await
@@ -1215,7 +1222,7 @@ async fn poisoned_partial_fails_checksum_cleanly_and_is_discarded() {
                 "/pause-after-prefix".to_owned(),
                 Some((saved_len, body.len() as u64 - 1)),
             ),
-            ("/file".to_owned(), None),
+            ("/pause-after-prefix".to_owned(), None),
         ]
     );
 }
