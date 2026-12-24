@@ -2770,15 +2770,55 @@ class WorkspaceManifestTests(unittest.TestCase):
             return parity.workspace_only_manifests(set(head) | set(base), "base")
 
     def test_a_crate_split_is_left_out(self):
-        command = '[package]\nname = "horizon-command"\n\n[dependencies]\nserde = "1"\nhorizon-core = { path = "../horizon-core" }\n'
+        probe = '\n[[bin]]\nname = "command-probe"\npath = "src/bin/command_probe.rs"\n'
+        command = ('[package]\nname = "horizon-command"\n\n[dependencies]\nserde = "1"\n'
+                   'horizon-core = { path = "../horizon-core" }\n' + probe)
         client = self.CLIENT + 'horizon-command = { path = "../horizon-command" }\n'
         lock = self.LOCK.replace('[[package]]\nname = "serde"', '[[package]]\nname = "horizon-command"\nversion = "0.1.0"\n\n'
                                  '[[package]]\nname = "serde"')
         base = {"Cargo.toml": '[workspace]\nmembers = ["crates/horizon-client"]\nresolver = "2"\n',
-                "crates/horizon-client/Cargo.toml": self.CLIENT, "Cargo.lock": self.LOCK}
+                "crates/horizon-client/Cargo.toml": self.CLIENT + probe, "Cargo.lock": self.LOCK}
         head = {"Cargo.toml": '[workspace]\nmembers = ["crates/horizon-client", "crates/horizon-command"]\nresolver = "2"\n',
                 "crates/horizon-client/Cargo.toml": client, "crates/horizon-command/Cargo.toml": command, "Cargo.lock": lock}
         self.assertEqual(self.verdict(base, head), set(head))
+
+    def test_changed_lists_a_harness_when_its_cargo_target_is_repointed(self):
+        manifest_path = "crates/horizon-core/Cargo.toml"
+        manifest = ('[package]\nname = "horizon-core"\n\n'
+                    '[[bin]]\nname = "horizon-noise-parity"\npath = "src/bin/noise_parity.rs"\n\n'
+                    '[[bin]]\nname = "horizon-density-parity"\npath = "src/bin/density_parity.rs"\n')
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as temp, patched_environment(env, clear=True):
+            root, state_dir = Path(temp, "repo"), Path(temp, "state")
+            for path, content in {
+                manifest_path: manifest,
+                "crates/horizon-core/src/bin/noise_parity.rs": 'fn main() { println!("noise"); }\n',
+                "crates/horizon-core/src/bin/density_parity.rs": 'fn main() { println!("density"); }\n',
+                "tools/test_noise_parity.py": "",
+                "tools/test_unrelated_parity.py": "",
+            }.items():
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content, encoding="utf-8")
+            for command in (("init",), ("add", "."), ("commit", "-m", "base")):
+                subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + str(root / "no-hooks"),
+                                *command], cwd=root, capture_output=True, check=True)
+            (root / manifest_path).write_text(manifest.replace("noise_parity.rs", "density_parity.rs"),
+                                              encoding="utf-8")
+            state_dir.mkdir()
+            state = state_dir / "state.json"
+            state.write_text(json.dumps({"hashes": {}, "harnesses": {
+                "noise": {"dependencies": [manifest_path]}, "unrelated": {"dependencies": []},
+            }}), encoding="utf-8")
+            with mock.patch.multiple(parity, ROOT=root, STATE_DIR=state_dir, STATE=state, SHARED=state_dir), \
+                    mock.patch.object(parity, "environment_key", return_value="test"), \
+                    mock.patch.object(parity, "exit_on_termination"), \
+                    mock.patch.object(sys, "argv", ["parity.py", "--changed", "HEAD", "--list"]), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(parity.main(), 0)
+            self.assertEqual(output.getvalue().splitlines()[-2:], ["noise", "1 of 2 harnesses would run"])
 
     def test_a_dependency_change_still_counts(self):
         base = {"crates/horizon-client/Cargo.toml": self.CLIENT, "Cargo.lock": self.LOCK}
