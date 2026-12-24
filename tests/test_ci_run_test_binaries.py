@@ -141,6 +141,20 @@ class RunTestBinariesTests(unittest.TestCase):
             for kind in ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"):
                 with self.subTest(kind=kind):
                     self.assertFalse(runner.uses_libtest(str(manifest), {"name": "p", "kind": [kind]}))
+            # A library with no `harness = false` is libtest's, so it is timed.
+            manifest.write_text('[package]\nname = "p"\n')
+            self.assertTrue(runner.uses_libtest(str(manifest), {"name": "p", "kind": ["lib"]}))
+
+    def test_an_untimed_binary_gets_only_the_callers_arguments(self):
+        # Python stands in for the custom harness, so this runs on every system: a libtest flag before `-c` would stop it.
+        binary = {"executable": sys.executable, "cwd": str(ROOT), "env": {}, "libtest": False}
+        result = runner.run_one(binary, {}, ["-c", "import sys; print(sys.argv[1:])", "--report-time"], timed=True)
+        with result["output"] as output:
+            output.seek(0)
+            self.assertEqual(output.read().strip(), "['--report-time']")
+        self.assertEqual(result["status"], "ok")
+        self.assertNotIn("listed", result)
+        self.assertEqual(runner.untimed(result), [])
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX shell")
     def test_a_custom_library_harness_keeps_only_caller_arguments_with_timing_enabled(self):
