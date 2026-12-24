@@ -198,7 +198,7 @@ def structs(source, file=""):
 
 def defaults_and_constructors(source, file=""):
     """Names with a hand-written `Default` impl, and names with a constructor
-    (a `pub fn` without a `self` receiver that returns `Self` or the type)."""
+    (a public function without a `self` receiver that returns `Self` or the type)."""
     ts = [v for v, _ in _tokens(source)]
     modules = _modules(ts, file)
     defaults, constructors = set(), set()
@@ -227,7 +227,7 @@ def defaults_and_constructors(source, file=""):
         end = _skip_group(ts, j, '{', '}')
         body = ts[j + 1:end - 1]
         for k in range(len(body) - 1):
-            if body[k] == 'pub' and body[k + 1] == 'fn':
+            if body[k] == 'pub' and (body[k + 1] == 'fn' or body[k + 1:k + 3] == ['const', 'fn']):
                 params_at = body.index('(', k)
                 params_end = _skip_group(body, params_at, '(', ')')
                 params = body[params_at:params_end]
