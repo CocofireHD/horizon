@@ -117,17 +117,20 @@ pub fn export(
             "{name} has nothing to share yet: no settings, packs, mods or worlds."
         ));
     }
-    if let Some(dir) = out.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let part = out.with_extension("part");
-    let written = write(&part, name, format, &files, &linked);
-    let done = written.and_then(|()| fs::rename(&part, out).map_err(|e| e.to_string()));
-    drop(locks);
-    if let Err(e) = done {
-        let _ = fs::remove_file(&part);
+    let dir = out
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut part = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("Could not export {name}: {e}"))?;
+    if let Err(e) = write(part.as_file_mut(), name, format, &files, &linked) {
+        drop(locks);
         return Err(format!("Could not export {name}: {e}"));
     }
+    let done = part.persist(out).map(drop);
+    drop(locks);
+    done.map_err(|e| format!("Could not export {name}: {}", e.error))?;
     Ok(Exported {
         path: out.to_path_buf(),
         copied: files.len(),
@@ -137,13 +140,13 @@ pub fn export(
 }
 
 fn write(
-    path: &Path,
+    archive: &mut fs::File,
     name: &str,
     format: Format,
     files: &[(String, PathBuf)],
     linked: &[&Linked],
 ) -> Result<(), String> {
-    let mut zip = zip::ZipWriter::new(fs::File::create(path).map_err(|e| e.to_string())?);
+    let mut zip = zip::ZipWriter::new(archive);
     let options = zip::write::SimpleFileOptions::default();
     let prefix = match format {
         Format::Mrpack => {
