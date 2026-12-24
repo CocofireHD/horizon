@@ -160,7 +160,16 @@ class HarnessResume(unittest.TestCase):
                            'Path(os.environ["VANILLA_COVERAGE_EXEC_DIR"], "sample.exec").touch()\n')
             output, ran = root / "report", root / "ran"
             args = ("synthetic", script, dict(os.environ), output, 10, "same inputs", True, {})
-            with unittest.mock.patch.object(coverage, "ROOT", root):
+            unreadable = output / "exec" / "synthetic" / "unreadable.exec"
+            is_file = Path.is_file
+
+            def check_file(path):
+                if path == unreadable:
+                    raise PermissionError("cached exec file is inaccessible")
+                return is_file(path)
+
+            with unittest.mock.patch.object(coverage, "ROOT", root), \
+                    unittest.mock.patch.object(Path, "is_file", check_file):
                 original = coverage.run_harness(*args)
                 self.assertEqual(original["status"], "pass")
                 self.assertEqual(original["exec_files"], ["sample.exec"])
@@ -180,6 +189,8 @@ class HarnessResume(unittest.TestCase):
                     ("null file list", json.dumps(dict(original, exec_files=None))),
                     ("numeric filename", json.dumps(dict(original, exec_files=[1]))),
                     ("unusable timing", json.dumps(dict(original, seconds="missing"))),
+                    ("unformattable timing", json.dumps(dict(original, seconds=10 ** 400))),
+                    ("unreadable exec file", json.dumps(dict(original, exec_files=[unreadable.name]))),
                     ("wrong harness", json.dumps(dict(original, label="other"))),
                 ):
                     with self.subTest(case=case):
