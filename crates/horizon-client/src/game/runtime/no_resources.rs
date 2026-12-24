@@ -104,6 +104,20 @@ impl ApplicationHandler for Missing {
         if self.window.is_some() {
             return;
         }
+        #[cfg(target_os = "android")]
+        if let Some(renderer) = &mut self.renderer {
+            match renderer.resume_android_surface() {
+                Ok(window) => {
+                    window.request_redraw();
+                    self.window = Some(window);
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    event_loop.exit();
+                }
+            }
+            return;
+        }
         let attributes =
             horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"))
                 .with_inner_size(winit::dpi::LogicalSize::new(1040.0, 700.0));
@@ -139,6 +153,15 @@ impl ApplicationHandler for Missing {
                 self.error = Some(e);
                 event_loop.exit();
             }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.window.take().is_some()
+            && let Some(renderer) = &mut self.renderer
+        {
+            renderer.suspend_android_surface();
         }
     }
 
