@@ -2480,6 +2480,8 @@ class OracleCacheCreationTests(unittest.TestCase):
                     parity_shim.Hashes()
                 self.assertGreater(len(attempts), 1)
                 self.assertGreaterEqual(now, 0.5)
+                # One short wait and pause past it at most, however long the retries went on.
+                self.assertLess(now, 0.5 + 2 * parity_shim.SETUP_BUSY_SECONDS)
                 for started, timeout in attempts:
                     self.assertLess(started, 0.5)
                     self.assertLessEqual(timeout, parity_shim.SETUP_BUSY_SECONDS)
