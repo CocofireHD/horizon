@@ -88,6 +88,34 @@ class RepositoryHygieneTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".github/workflows/scalar.yml:1: workflow must be a YAML mapping", result.stderr)
 
+    def test_duplicate_workflow_keys_fail_without_rejecting_merge_overrides(self):
+        path = ".github/workflows/verify.yml"
+        workflow = (
+            "on: push\n"
+            "jobs:\n"
+            "  verify: &verify\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps: &steps\n"
+            "      - run: echo verify\n"
+            "  lint:\n"
+            "    <<: *verify\n"
+            "    runs-on: windows-latest\n"
+            "    steps: *steps\n"
+        )
+        self.write(path, workflow + '  "verify": {}\n')
+        working = self.run_check()
+        self.git("commit", "-qm", "duplicate workflow job")
+        tip = self.git("rev-parse", "HEAD")
+        self.write(path, workflow)
+        clean = self.run_check()
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        refs = f"refs/heads/duplicate {tip} refs/heads/duplicate {'0' * 40}\n"
+        for entry, result in (("working tree", working), ("pre-push", self.run_check(pre_push=refs))):
+            with self.subTest(entry=entry):
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{path}:11:", result.stderr)
+                self.assertIn("duplicate mapping key 'verify'", result.stderr)
+
     def test_pre_push_checks_each_committed_tip_not_clean_worktree(self):
         self.git("commit", "-qm", "clean")
         clean = self.git("rev-parse", "HEAD")

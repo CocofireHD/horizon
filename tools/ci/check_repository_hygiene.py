@@ -56,6 +56,24 @@ def check(revision=None):
     except ImportError as error:
         print(f"repository hygiene: cannot load vendored YAML parser: {error}", file=sys.stderr)
         return 1
+
+    class WorkflowLoader(yaml.SafeLoader):
+        def compose_mapping_node(self, anchor):
+            # Check the authored keys before the constructor flattens merges and adds inherited keys.
+            mapping = super().compose_mapping_node(anchor)
+            seen = set()
+            for key, _ in mapping.value:
+                if not isinstance(key, yaml.ScalarNode) or key.tag == "tag:yaml.org,2002:merge":
+                    continue
+                identity = (key.tag, key.value)
+                if identity in seen:
+                    raise yaml.constructor.ConstructorError(
+                        "while reading a workflow mapping", mapping.start_mark,
+                        f"duplicate mapping key {key.value!r}", key.start_mark,
+                    )
+                seen.add(identity)
+            return mapping
+
     command = (["git", "ls-tree", "-r", "--name-only", "-z", revision, "--", ".github/workflows/"]
                if revision else ["git", "ls-files", "-z", "--", ".github/workflows/"])
     paths = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout.split(b"\0")
@@ -74,7 +92,7 @@ def check(revision=None):
             else:
                 source = path.open(encoding="utf-8")
             with source:
-                document = yaml.safe_load(source)
+                document = yaml.load(source, Loader=WorkflowLoader)
         except (yaml.YAMLError, UnicodeError, OSError) as error:
             mark = getattr(error, "problem_mark", None)
             line = mark.line + 1 if mark is not None else 1
