@@ -1,12 +1,74 @@
-"""Regression: a forked test module runs the atexit handlers the subprocess path would."""
+"""Check parallel discovery and forked test cleanup against unittest behavior."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class PackageDiscoveryTests(unittest.TestCase):
+    def test_cli_discovers_package_initializers_and_honors_load_tests(self):
+        passing_test = """\
+import unittest
+
+class FixtureTest(unittest.TestCase):
+    def test_passes(self):
+        self.assertTrue(True)
+"""
+        load_tests = """\
+import unittest
+
+def load_tests(loader, tests, pattern):
+    def selected_by_hook():
+        if pattern != "test*.py":
+            raise AssertionError(f"unexpected discovery pattern: {pattern}")
+    return unittest.TestSuite([unittest.FunctionTestCase(selected_by_hook)])
+"""
+        excluded_test = """\
+import unittest
+
+class ExcludedTest(unittest.TestCase):
+    def test_not_selected(self):
+        self.fail("package load_tests controls discovery")
+"""
+        inputs = {
+            "test_regular.py": passing_test,
+            "plain_package/__init__.py": passing_test,
+            "plain_package/test_nested.py": passing_test,
+            "hook_package/__init__.py": load_tests,
+            "hook_package/test_unselected.py": excluded_test,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script = root / "tools/ci/unittest_parallel.py"
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(ROOT / "tools/ci/unittest_parallel.py", script)
+            for relative, source in inputs.items():
+                target = root / "tests" / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source, encoding="utf-8")
+
+            expected = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                cwd=root, capture_output=True, encoding="utf-8", timeout=30,
+            )
+            result = subprocess.run(
+                [sys.executable, str(script), "--jobs", "2"],
+                cwd=root, capture_output=True, encoding="utf-8", timeout=30,
+            )
+
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        self.assertIn("Ran 4 tests", expected.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 4 tests in 3", result.stdout)
+        self.assertRegex(result.stdout, r"plain_package \(2 tests,")
+        self.assertRegex(result.stdout, r"hook_package \(1 tests,")
+        self.assertRegex(result.stdout, r"test_regular \(1 tests,")
 
 
 @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
@@ -24,7 +86,7 @@ class ForkedChildExitTests(unittest.TestCase):
             output = tempfile.TemporaryFile(mode="w+")
             pid = os.fork()
             if pid == 0:
-                unittest_parallel.child("no_such_module", output)
+                unittest_parallel.child(["no_such_module"], output)
             os.close(write)
             os.waitpid(pid, 0)
             sys.exit(0 if os.read(read, 3) == b"ran" else 1)
