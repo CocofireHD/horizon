@@ -4,7 +4,7 @@
 //! - A `.mrpack` that needs no mod loader (only `minecraft` in its dependencies), such as
 //!   [`crate::export`] writes, or a `.zip` laid out as a game folder: a new instance. Its
 //!   `overrides/` (and `client-overrides/`) go into the instance's folder; each of its `files`
-//!   is downloaded from Modrinth and checked against its SHA-512 (`browser::download`).
+//!   is downloaded from a listed source and checked against its checksum (`browser::download`).
 //! - A `.mrpack` for a mod loader, or a CurseForge modpack zip (`manifest.json`): a Java
 //!   modpack, for the Modpacks import (`modpacks::import`).
 //! - A zip with `pack.mcmeta`: a data pack (`data/`) or a resource pack; with `shaders/`, or a
@@ -24,6 +24,7 @@ use std::path::{Component, Path, PathBuf};
 const INDEX: &str = "modrinth.index.json";
 /// The `.mrpack` folders copied into the game folder; `server-overrides/` is a server's.
 const OVERRIDES: [&str; 2] = ["overrides/", "client-overrides/"];
+type Fetch = fn(&FileRef, &Path, &dyn Fn(f32)) -> Result<PathBuf, String>;
 
 /// What a dropped file is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,7 +263,15 @@ fn import_any(
         .find_map(|name| create(&name).ok())
         .ok_or_else(|| format!("Could not make an instance called {base}."))?;
     let home = instance.home.clone();
-    let filled = fill(&mut zip, index.as_ref(), &home, java, progress, limit);
+    let filled = fill(
+        &mut zip,
+        index.as_ref(),
+        &home,
+        java,
+        progress,
+        limit,
+        download::fetch,
+    );
     if let Err(e) = filled {
         let _ = fs::remove_dir_all(&home);
         return Err(e);
@@ -301,6 +310,45 @@ fn size_text(limit: u64) -> String {
     }
 }
 
+/// Try the listed sources in order, using the same file requirements on every attempt.
+fn fetch_listed(
+    entry: &serde_json::Value,
+    to: &Path,
+    progress: &dyn Fn(&str, f32),
+    fetch: Fetch,
+) -> Result<PathBuf, String> {
+    let mut urls = entry["downloads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|url| !url.is_empty());
+    let mut file = FileRef {
+        url: urls.next().unwrap_or_default().into(),
+        name: to.file_name().unwrap().to_string_lossy().into_owned(),
+        size: entry["fileSize"].as_u64().unwrap_or(0),
+        sha512: entry["hashes"]["sha512"]
+            .as_str()
+            .map(str::to_ascii_lowercase),
+        sha256: None,
+        sha1: entry["hashes"]["sha1"]
+            .as_str()
+            .map(str::to_ascii_lowercase),
+        primary: true,
+    };
+    let folder = to.parent().expect("inside home");
+    loop {
+        let result = fetch(&file, folder, &|p| progress(&file.name, p));
+        if result.is_ok() {
+            return result;
+        }
+        let Some(url) = urls.next() else {
+            return result;
+        };
+        file.url = url.into();
+    }
+}
+
 fn fill(
     zip: &mut Archive<fs::File>,
     index: Option<&serde_json::Value>,
@@ -308,6 +356,7 @@ fn fill(
     java: bool,
     progress: &dyn Fn(&str, f32),
     limit: u64,
+    fetch: Fetch,
 ) -> Result<(), String> {
     let count = zip.len();
     // Modrinth's layers: `client-overrides/` is copied over `overrides/`, whatever order the
@@ -375,18 +424,8 @@ fn fill(
         let relative = f["path"].as_str().unwrap_or_default();
         let to = target(home, relative, java)
             .ok_or_else(|| format!("{relative} isn't a place an instance keeps files."))?;
-        let file = FileRef {
-            url: f["downloads"][0].as_str().unwrap_or_default().to_string(),
-            name: to.file_name().unwrap().to_string_lossy().into_owned(),
-            size: f["fileSize"].as_u64().unwrap_or(0),
-            sha512: f["hashes"]["sha512"].as_str().map(str::to_ascii_lowercase),
-            sha256: None,
-            sha1: f["hashes"]["sha1"].as_str().map(str::to_ascii_lowercase),
-            primary: true,
-        };
-        let folder = to.parent().expect("inside home");
-        let landed = download::fetch(&file, folder, &|p| progress(&file.name, p))
-            .map_err(|e| format!("{relative}: {e}"))?;
+        let landed =
+            fetch_listed(&f, &to, progress, fetch).map_err(|e| format!("{relative}: {e}"))?;
         // What actually landed counts against the same limit too, at the path the download
         // returned (its file name is normalized on the way in, so it can differ from `to`).
         // Each download is held to its declared size, so this stays within what `listed`

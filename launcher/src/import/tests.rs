@@ -438,6 +438,72 @@ fn a_mrpack_bomb_stops_at_the_limit_too() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn a_mrpack_tries_the_next_source_after_a_bad_download() {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for (path, body) in [("/bad", "bad"), ("/good", "abc")] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut lines = BufReader::new(&mut stream).lines();
+            let request = lines.next().unwrap().unwrap();
+            assert_eq!(request.split_whitespace().nth(1), Some(path));
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pack = dir.path().join("sources.mrpack");
+    let home = dir.path().join("instance");
+    let index = serde_json::json!({
+        "formatVersion": 1,
+        "files": [{
+            "path": "resourcepacks/fixture.zip",
+            "fileSize": 3,
+            "hashes": { "sha512": concat!(
+                "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a",
+                "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+            ) },
+            "downloads": [format!("{base}/bad"), format!("{base}/good")],
+        }],
+    });
+    zip_file(&pack, &[(INDEX, &serde_json::to_vec(&index).unwrap())]);
+    let mut zip = open(&pack).unwrap();
+    let index = read_index(&mut zip).unwrap();
+    fill(
+        &mut zip,
+        Some(&index),
+        &home,
+        false,
+        NONE,
+        MAX_IMPORT,
+        |file, folder, progress| {
+            download::fetch_from(file, folder, &crate::proxy::loopback, progress)
+        },
+    )
+    .unwrap();
+    server.join().unwrap();
+
+    let folder = home.join("resourcepacks");
+    assert_eq!(fs::read(folder.join("fixture.zip")).unwrap(), b"abc");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+}
+
 /// A `.mrpack`'s listed files count against the same limit as its overrides, at the sizes their
 /// index declares, checked before anything is downloaded: with a 16 KiB limit, two listed files
 /// of 10 KiB, one listed file giving no size, and 10 KiB listed beside 8 KiB of overrides are
