@@ -122,7 +122,16 @@ pub fn export(
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut part = tempfile::NamedTempFile::new_in(dir)
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".horizon-export-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Match File::create, including the player's umask, when the archive is published.
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    let mut part = builder
+        .tempfile_in(dir)
         .map_err(|e| format!("Could not export {name}: {e}"))?;
     if let Err(e) = write(part.as_file_mut(), name, format, &files, &linked) {
         drop(locks);

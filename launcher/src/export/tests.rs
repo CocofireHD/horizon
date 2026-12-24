@@ -199,6 +199,14 @@ fn a_zip_export_preserves_an_unrelated_part_file() {
 
     assert_eq!(read(&out, "options.txt"), b"lang:fr_ch\n");
     assert_eq!(fs::read(&part).unwrap(), b"unrelated data");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&part).unwrap().permissions().mode() & 0o777
+        );
+    }
 }
 
 #[test]
