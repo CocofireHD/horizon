@@ -137,10 +137,26 @@ def command_alias_activity(body, body_start, names, resolves):
         if (name in names and values[start + 1:start + 4] == ["::", "new", "("]
                 and resolves(body_start + tokens[start].start(), name)):
             after = ends.get(start + 3)
-        elif next((block[name] for block in reversed(bindings) if name in block), False):
-            after = start + 1
         else:
-            return False, False
+            receiver = start
+            if name == "(":
+                previous = values[start - 1] if start else ""
+                # The parentheses of a call or macro do not group its argument as a receiver.
+                if previous in {")", "]", ">", "!", "?"} or (
+                    previous.isidentifier() and previous not in {"return", "break", "yield"}
+                ):
+                    return False, False
+                receiver += 1
+                if values[receiver] == "&":
+                    receiver += 1
+                    if values[receiver] == "mut":
+                        receiver += 1
+                if ends.get(start) != receiver + 2:
+                    return False, False
+            name = values[receiver]
+            if not next((block[name] for block in reversed(bindings) if name in block), False):
+                return False, False
+            after = receiver + (2 if values[start] == "(" else 1)
         while after is not None and values[after] == "." and values[after + 2] == "(":
             method = values[after + 1]
             if method in ("status", "output"):
@@ -166,6 +182,8 @@ def command_alias_activity(body, body_start, names, resolves):
                 if ran:
                     return True, builder_calls
                 bindings[-1][name] = builder
+        elif value == "(" and expression(i)[1]:
+            return True, builder_calls
         elif value.isidentifier():
             if values[i + 1] == "=" and values[i - 1] not in ("let", "mut", ".", "::"):
                 scope = next((block for block in reversed(bindings) if value in block), None)

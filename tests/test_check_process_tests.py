@@ -110,9 +110,21 @@ class ProcessTests(unittest.TestCase):
                     let mut builder = ChildCommand::new("not-run");
                     builder.status().unwrap();
                 }
+                #[test] fn borrowed_builder() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.arg("unused");
+                    (&mut builder).status().unwrap();
+                }
                 #[test] fn builder_only() {
                     let _builder = ChildCommand::new("not-run");
                     UiCommand::new().status();
+                }
+                fn ui_command(_: &mut ChildCommand) -> UiCommand { UiCommand::new() }
+
+                #[test] fn borrow_passed_to_unrelated_call() {
+                    let mut builder = ChildCommand::new("not-run");
+                    builder.arg("unused");
+                    ui_command(&mut builder).status();
                 }
                 #[test] fn configured_builder_only() {
                     let mut builder = ChildCommand::new("not-run");
@@ -149,8 +161,9 @@ class ProcessTests(unittest.TestCase):
             )
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("6 unignored tests start a process", result.stdout)
-        for name in ("direct", "alias_status", "alias_output", "alias_nested", "alias_local", "module_alias"):
+        self.assertIn("7 unignored tests start a process", result.stdout)
+        for name in ("direct", "alias_status", "alias_output", "alias_nested",
+                     "alias_local", "borrowed_builder", "module_alias"):
             self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
