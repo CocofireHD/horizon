@@ -120,7 +120,8 @@ class RustChangesTests(unittest.TestCase):
             "crates/horizon-client/src/game.rs", "crates/horizon-client-lib/Cargo.toml",
             "crates/horizon-system/src/lib.rs", "crates/horizon-threads/src/lib.rs", "Cargo.toml", "Cargo.lock",
             ".cargo/config.toml", "rust-toolchain.toml", "tools/ci/rust-version",
-            ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "third_party/libmimalloc-sys/build.rs",
+            ".github/workflows/ci.yml", ".github/workflows/android-arm64.yml",
+            "tools/ci/rust_changes.py", "third_party/libmimalloc-sys/build.rs",
         ]:
             with self.subTest(path=path):
                 self.assertTrue(needs_android(["docs/setup.md", path]))

@@ -94,7 +94,8 @@ def needs_windows_wasm_cache(paths):
                for path in paths)
 
 
-ANDROID_CHECK = {".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/rust-version"}
+ANDROID_CHECK = {".github/workflows/android-arm64.yml", ".github/workflows/ci.yml",
+                 "tools/ci/rust_changes.py", "tools/ci/rust-version"}
 ANDROID_CHECK_PREFIXES = ("crates/horizon-threads/", "crates/horizon-system/", "crates/horizon-client-input/",
                           "crates/horizon-client-render/", "crates/horizon-client/", "crates/horizon-client-lib/",
                           ".cargo/", "third_party/")

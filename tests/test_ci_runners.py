@@ -1004,14 +1004,14 @@ class VerifyGateTests(unittest.TestCase):
              ("LAUNCHER", "verify-launcher", "LAUNCHER_ANSWER", "launcher", True),
              ("TEST", "verify-test", "RUST_ANSWER", "rust", False),
              ("MODAPI", "verify-mod-api", "MODAPI_ANSWER", "mod_api", False),
-             ("ARM64", LINUX_ARM64_JOB, "RUST_ANSWER", "rust", True),
-             ("ANDROID", ANDROID_JOB, "ANDROID_ANSWER", "android", True)]
+             ("ARM64", LINUX_ARM64_JOB, "RUST_ANSWER", "rust", True)]
 
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(ROOT / "tools/ci/vendor/pyyaml-6.0.3.zip"))
         import yaml
         cls.jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]
+        cls.android_workflow = yaml.safe_load((WORKFLOWS / "android-arm64.yml").read_text())
         (cls.gate,) = [step for step in cls.jobs["verify"]["steps"] if step.get("id") == "verify-parts"]
         (cls.answers,) = [step for step in cls.jobs["verify-scope"]["steps"] if step.get("id") == "answers"]
 
@@ -1108,9 +1108,16 @@ class VerifyGateTests(unittest.TestCase):
                 self.assertFalse(self.passes(WINDOWS_WASM_CACHE=result))
 
     def test_android_check_uses_the_hosted_ndk_for_the_selected_crates(self):
-        job = self.jobs[ANDROID_JOB]
+        caller = self.jobs[ANDROID_JOB]
+        self.assertEqual(caller["needs"], "verify-scope")
+        self.assertEqual(caller["if"], "(github.event_name == 'pull_request' || "
+                         "github.event_name == 'workflow_dispatch') && needs.verify-scope.outputs.android != 'false'")
+        self.assertEqual(caller["uses"], "./.github/workflows/android-arm64.yml")
+        self.assertEqual(caller["permissions"], {"contents": "read"})
+        self.assertEqual(self.android_workflow[True], {"push": {"branches": ["main"]}, "workflow_call": None})
+        self.assertEqual(self.android_workflow["permissions"], {"contents": "read"})
+        job = self.android_workflow["jobs"]["compile"]
         self.assertEqual(job["runs-on"], "ubuntu-24.04")
-        self.assertEqual(job["permissions"], {"contents": "read"})
         checkout, _, toolchain, cache, check = job["steps"]
         self.assertIs(checkout["with"]["persist-credentials"], False)
         self.assertEqual(toolchain["with"]["targets"], "aarch64-linux-android")
@@ -1188,6 +1195,15 @@ class VerifyGateTests(unittest.TestCase):
         self.assertFalse(self.passes(LAUNCHER="skipped", RUST_ANSWER="false", MODAPI_ANSWER="false"))
         self.assertFalse(self.passes(LINT="skipped", LAUNCHER_ANSWER="false", MODAPI_ANSWER="false"))
         self.assertFalse(self.passes(ANDROID="skipped", RUST_ANSWER="false"))
+
+    def test_android_does_not_gate_main_pushes_but_remains_required_when_selected(self):
+        self.assertTrue(self.passes(EVENT="push", ANDROID="skipped"))
+        self.assertTrue(self.passes(ANDROID="skipped", ANDROID_ANSWER="false"))
+        self.assertFalse(self.passes(ANDROID="skipped", ANDROID_ANSWER="FALSE"))
+        for event in ("pull_request", "workflow_dispatch"):
+            for result in ("skipped", "failure", "cancelled"):
+                with self.subTest(event=event, result=result):
+                    self.assertFalse(self.passes(EVENT=event, ANDROID=result))
 
     def test_a_failed_or_cancelled_part_fails(self):
         for result in ("failure", "cancelled"):

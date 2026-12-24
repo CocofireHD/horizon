@@ -823,39 +823,16 @@ jobs:
         if: always()
         continue-on-error: true
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
-  # GitHub's Ubuntu image has the Android NDK. Pull requests select this job for changes to the checked crates or
-  # build configuration. Main also covers regressions in their dependencies. The merge queue skips this job.
+  # Main runs the same check in a separate workflow so Android runner or NDK failures cannot block desktop releases.
   verify-android:
     name: verify (Android ARM64 check)
     needs: verify-scope
-    if: github.event_name != 'merge_group' && needs.verify-scope.outputs.android != 'false'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    if: >-
+      (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') &&
+      needs.verify-scope.outputs.android != 'false'
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - id: rust
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
-        with:
-          toolchain: ${{ steps.rust.outputs.version }}
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: android-arm64
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Check the client and libraries for Android ARM64
-        run: |
-          ndk_bin="${ANDROID_NDK_HOME:?Android NDK is missing}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          export CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android21-clang"
-          export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
-          # horizon-client selects winit's NativeActivity backend for all the selected packages.
-          cargo check --locked --target aarch64-linux-android --no-default-features \
-            -p horizon-threads -p horizon-system -p horizon-client-input -p horizon-client-render \
-            -p horizon-client
+    uses: ./.github/workflows/android-arm64.yml
   verify:
     needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-launcher, verify-test, verify-mod-api, verify-windows-wasm-cache, verify-linux-arm64, verify-android, native-clippy]
     if: always()
@@ -888,8 +865,8 @@ jobs:
           ANDROID_ANSWER: ${{ needs.verify-scope.outputs.android }}
         # A skipped part passes only where its own `if` left it out: verify-scope's answer for it exactly `false`
         # (compared with case, as `if` doesn't), or, for the parts the merge queue leaves out (lint, server build,
-        # launcher, Linux and Android ARM64), the merge queue. The Windows cache part has its own event check.
-        # If verify-scope failed or the run was cancelled first, the gate fails.
+        # launcher and Linux ARM64), the merge queue. The Windows cache and Android parts have their own event
+        # checks. If verify-scope failed or the run was cancelled first, the gate fails.
         run: |
           echo "which parts run: $SCOPE, tree and Python tests: $TREE, format and lint: $LINT, native clippy: $NATIVE, server build: $SERVER, launcher: $LAUNCHER, Rust tests: $TEST, mod API: $MODAPI, Windows Wasm cache and chunk store: $WINDOWS_WASM_CACHE, Linux ARM64 check: $ARM64, Android ARM64 check: $ANDROID"
           [ "$SCOPE" = success ] || exit 1
@@ -905,7 +882,8 @@ jobs:
             { [ "$WINDOWS_WASM_CACHE" = skipped ] &&
               { [ "$EVENT" != pull_request ] || [ "$WINDOWS_WASM_CACHE_ANSWER" = false ]; }; } || exit 1
           [ "$ARM64" = success ] || { [ "$ARM64" = skipped ] && left_out "$RUST_ANSWER"; } || exit 1
-          [ "$ANDROID" = success ] || { [ "$ANDROID" = skipped ] && left_out "$ANDROID_ANSWER"; } || exit 1
+          [ "$ANDROID" = success ] || { [ "$ANDROID" = skipped ] &&
+            { [ "$EVENT" = push ] || left_out "$ANDROID_ANSWER"; }; } || exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'merge_group' && vars.MERGE_APP_BOT_ID != ''
         with:
