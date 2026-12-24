@@ -43,7 +43,7 @@ def main(command: list[str]) -> int:
             metadata.extend([arg, command[index + 1]])
         elif arg.startswith("--manifest-path=") or arg in ("--locked", "--offline", "--frozen"):
             metadata.append(arg)
-    listing = subprocess.run(metadata, capture_output=True, text=True)
+    listing = subprocess.run(metadata, capture_output=True, encoding="utf-8")
     print(listing.stderr, end="", file=sys.stderr, flush=True)
     if listing.returncode:
         return listing.returncode
@@ -64,7 +64,7 @@ def main(command: list[str]) -> int:
         # SDK cargo-check steps already use their own RUSTFLAGS and target directory.
         env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " --cap-lints=warn"
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, errors="replace") as process, ThreadPoolExecutor(1) as pool:
+                          encoding="utf-8", errors="replace") as process, ThreadPoolExecutor(1) as pool:
         stderr = pool.submit(forward_diagnostics, process.stderr, False, members)
         warnings = forward_diagnostics(process.stdout, True, members) + stderr.result()
         code = process.wait()
