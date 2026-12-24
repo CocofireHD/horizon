@@ -39,6 +39,7 @@ import re
 import shutil
 import sys
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 try:
@@ -161,8 +162,10 @@ def load_artifact(path):
     # Python also accepts bare non-finite floats, which are outside JSON.
     if stripped not in ("NaN", "Infinity", "-Infinity"):
         try:
-            return json.loads(text), True
-        except json.JSONDecodeError:
+            # Compare scalar decimals without binary float rounding or overflow.
+            parse_float = float if stripped.startswith(("{", "[")) else Decimal
+            return json.loads(text, parse_float=parse_float), True
+        except (json.JSONDecodeError, InvalidOperation):
             pass
     if stripped.startswith(("{", "[")):
         rows = []

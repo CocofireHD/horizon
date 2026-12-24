@@ -106,6 +106,9 @@ class ArtifactFileTests(unittest.TestCase):
         cases = [
             ('"a"', r'"\u0061"', 0, None),
             ('1', '1e0', 0, None),
+            ('9007199254740992', '9007199254740993.0', 1, '<root>'),
+            ('9007199254740993', '9007199254740993.0', 0, None),
+            ('1e400', '2e400', 1, '<root>'),
             ('null', ' null ', 0, None),
             ('true', '1', 1, '<root>'),
             (r'"line\n"', '"line"', 1, '<root>'),
