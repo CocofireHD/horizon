@@ -414,13 +414,16 @@ fn all_compiled_mods_enabled(home: &Path, build: &serde_json::Value) -> bool {
                 .all(|entry| entry["id"].as_str().is_some_and(|id| !id.is_empty()));
     }
     let list = java::mods_list(home);
+    let legacy = build.get("external_source").is_none();
     let (bundles, _) = read_enabled(home, &list);
+    let installed_ids = std::cell::OnceCell::new();
     let projects = std::cell::OnceCell::new();
     mods.iter().all(|entry| {
-        let Some(id) = entry["id"].as_str() else {
+        let Some(id) = entry["id"].as_str().filter(|id| !id.is_empty()) else {
             return false;
         };
-        if !java::is_enabled_in(&list, id) {
+        let enabled = java::is_enabled_in(&list, id);
+        if !enabled && !legacy {
             return false;
         }
         if bundles
@@ -429,7 +432,7 @@ fn all_compiled_mods_enabled(home: &Path, build: &serde_json::Value) -> bool {
         {
             return true;
         }
-        projects
+        let local = projects
             .get_or_init(|| {
                 fs::read_dir(home.join(native_mods::INSTALLED))
                     .into_iter()
@@ -446,7 +449,31 @@ fn all_compiled_mods_enabled(home: &Path, build: &serde_json::Value) -> bool {
                     })
                     .collect::<std::collections::HashSet<_>>()
             })
-            .contains(id)
+            .contains(id);
+        if local {
+            return enabled;
+        }
+        // Older records don't say whether the source was outside the instance.
+        // A switch or an installed bundle still identifies an instance project.
+        if !legacy || list.lines().filter_map(|line| line.split_once(':'))
+            .any(|(key, _)| key.trim().strip_prefix("mod.") == Some(id))
+        {
+            return false;
+        }
+        let installed = installed_ids.get_or_init(|| {
+            hmods(home)
+                .iter()
+                .filter_map(|path| declared_id(path))
+                .collect::<std::collections::HashSet<_>>()
+        });
+        if installed.contains(id) {
+            return false;
+        }
+        static NOTICE: std::sync::Once = std::sync::Once::new();
+        NOTICE.call_once(|| crate::launcher_log::info(
+            "Native build source unknown. Rebuild to let the launcher check which projects are enabled.",
+        ));
+        true
     })
 }
 
@@ -1763,7 +1790,7 @@ capabilities = ['registries']
         )
         .unwrap();
         let build = serde_json::json!({"mods": [{"id": "tick", "version": "1.0"}]});
-        let other_build = serde_json::json!({"mods": [{"id": "other", "version": "1.0"}]});
+        let other_build = serde_json::json!({"external_source": false, "mods": [{"id": "other", "version": "1.0"}]});
         let list = home.path().join("horizon-mods.txt");
         fs::write(&list, "mod.tick:true\n").unwrap();
         assert!(all_compiled_mods_enabled(home.path(), &build));

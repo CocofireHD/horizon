@@ -6483,6 +6483,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_legacy_native_build_without_source_provenance_still_plays() {
+        if !in_own_home(
+            "native_mods::tests::a_legacy_native_build_without_source_provenance_still_plays",
+        ) {
+            return;
+        }
+        let tag = "native-legacy-external";
+        let dir = backend::version_dir(tag);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".installed"), "").unwrap();
+        let record = serde_json::json!({
+            "base": "missing-base",
+            "horizon": A,
+            "target": "client",
+            "mods": [{"id": "external-helper"}],
+        });
+        fs::write(dir.join("native-mods.json"), record.to_string()).unwrap();
+        instances::use_version_for(instances::DEFAULT, tag).unwrap();
+        let instance = instances::selected();
+        assert_eq!(instance.resolve_version(None).unwrap(), tag);
+        assert_eq!(instance.resolve_version(Some(tag)).unwrap(), tag);
+    }
+
+    #[test]
     fn an_external_native_build_keeps_its_explicit_launch_scope() {
         if !in_own_home(
             "native_mods::tests::an_external_native_build_keeps_its_explicit_launch_scope",
