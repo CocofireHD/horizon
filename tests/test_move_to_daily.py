@@ -119,6 +119,25 @@ class MoveToDaily(unittest.TestCase):
         self.assertEqual((moved, len(already), skipped), ([], 2, []))
         self.assertEqual((self.source.read_text(), (self.policy / "daily-pkg.txt").read_text()), (text, listed))
 
+    def test_reuses_an_existing_policy_row_regardless_of_file_or_formatting(self):
+        row = self.row("slow_one")
+        marked = SOURCE.replace("    fn slow_one()", '    #[ignore = "daily"]\n    fn slow_one()')
+        self.source.write_text(marked)
+        for name, text in (
+            ("topic.txt", "pkg tests::slow_one lib daily slow\n"),
+            ("daily-pkg.txt", "pkg   tests::slow_one lib daily slow # measured\n"),
+        ):
+            with self.subTest(name=name):
+                folder = self.root / name.removesuffix(".txt")
+                folder.mkdir()
+                path = folder / name
+                path.write_text(text)
+                self.assertEqual(move_to_daily.apply([row], root=self.root, folder=folder), ([], [row], []))
+                self.assertEqual(list(folder.iterdir()), [path])
+                self.assertEqual(path.read_text(), text)
+                with patch.object(ignored_tests, "POLICY", folder):
+                    self.assertEqual([entry.test for entry in ignored_tests.daily_rows()], ["tests::slow_one"])
+
     def test_a_marked_test_without_its_row_gets_the_row(self):
         self.apply([self.row("slow_one")])
         (self.policy / "daily-pkg.txt").unlink()

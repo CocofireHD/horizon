@@ -188,7 +188,7 @@ def apply(rows, root=ROOT, folder=POLICY):
             if outcome not in ("marked", "already"):
                 skipped.append((row, outcome))
                 continue
-            added = write_row(folder, row[0], expected)
+            added = (row[0], row[2]) not in listed and write_row(folder, row[0], expected)
             (moved if outcome == "marked" or added else already).append(row)
         new = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
         if new != text:
