@@ -256,6 +256,14 @@ class PngTests(unittest.TestCase):
                     path.write_bytes(png(2, 1, mode, [samples], chunks=[(b"tRNS", trns)]))
                     self.assertEqual(compare.read_png(path), compare.Image(2, 1, expected))
 
+    def test_rgb_transparency_key_requires_all_three_samples(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "short-key.png"
+            path.write_bytes(png(1, 1, 2, [bytes((80, 120, 200))],
+                                 chunks=[(b"tRNS", struct.pack(">HH", 80, 120))]))
+            with self.assertRaisesRegex(compare.PngError, "wrong tRNS length for colour type 2"):
+                compare.read_png(path)
+
     def test_refuses_what_it_cannot_read(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "a.png"
