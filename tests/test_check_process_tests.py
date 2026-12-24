@@ -1,6 +1,8 @@
 """tools/ci/check_process_tests.py: an unignored test may not start a child process."""
+import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -69,6 +71,53 @@ class ProcessTests(unittest.TestCase):
             """
         self.assertEqual(names(source, ["isolated_test", "fixture::cached_answer"]),
                          [("by_alias", "isolated"), ("by_path", "fixture::cached_answer")])
+
+    def test_cli_flags_process_command_aliases_and_ignores_unrelated_status_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            tools = root / "tools/ci"
+            tools.mkdir(parents=True)
+            for name in ("check_process_tests.py", "check_game_boot_tests.py", "rust_tests.py", "process-spawns.txt"):
+                shutil.copyfile(ROOT / "tools/ci" / name, tools / name)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/fixture"]\n', encoding="utf-8")
+            package = root / "crates/fixture"
+            (package / "src").mkdir(parents=True)
+            (package / "Cargo.toml").write_text('[package]\nname = "fixture"\nversion = "0.1.0"\n', encoding="utf-8")
+            rust = package / "src/lib.rs"
+            rust.write_text(textwrap.dedent("""\
+                use std::process::Command as ChildCommand;
+                use std::process::{Stdio, Command as GroupedCommand};
+                use crate::ui::Command as UiCommand;
+
+                mod ui {
+                    pub struct Command;
+                    impl Command {
+                        pub fn new() -> Self { Self }
+                        pub fn status(&self) {}
+                    }
+                }
+
+                #[test] fn direct() { std::process::Command::new("not-run").status().unwrap(); }
+                #[test] fn alias_status() { ChildCommand::new("not-run").status().unwrap(); }
+                #[test] fn alias_output() { GroupedCommand::new("not-run").output().unwrap(); }
+                #[test] fn builder_only() { let _builder = ChildCommand::new("not-run"); }
+                #[test] fn ui_status() {
+                    // use std::process::Command as UiCommand;
+                    let _example = "use std::process::Command as UiCommand;";
+                    UiCommand::new().status();
+                }
+                """), encoding="utf-8")
+            subprocess.run(["git", "add", "--", rust.relative_to(root).as_posix()], cwd=root, check=True)
+            result = subprocess.run(
+                [sys.executable, str(tools / "check_process_tests.py")],
+                cwd=root, capture_output=True, encoding="utf-8", timeout=15,
+            )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("3 unignored tests start a process", result.stdout)
+        for name in ("direct", "alias_status", "alias_output"):
+            self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
         result = subprocess.run([sys.executable, str(ROOT / "tools/ci/check_process_tests.py")],

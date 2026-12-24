@@ -5,7 +5,8 @@ Fails naming every `#[test]` function that is not `#[ignore]`d and starts a proc
 function of the same file. A function starts one when its body:
 - runs a built `Command`: `.spawn()` (a thread's `spawn` takes its closure, so an empty one is a process's), or
   `.output()` / `.status()` in a file that names `Command` and a body that builds one (`Command`, `.arg(`, `.args(`,
-  `.env(`, `.current_dir(`), as other types have methods of those two names (a status effect's `.status()`);
+  `.env(`, `.current_dir(`, or construction through an explicit `std::process::Command` import alias). Other types also
+  have these methods, such as a status effect's `.status()`;
 - calls a helper listed in tools/ci/process-spawns.txt (one file: a helper in another file or package that starts a
   process; a `use ... as` alias of one counts too);
 - calls a function of the same file that starts one (bare, `self.`, `Self::`, `super::` or `Type::`), until nothing
@@ -38,6 +39,8 @@ SPAWN = re.compile(r"\.\s*spawn\s*\(\s*\)")
 FINISH = re.compile(r"\.\s*(?:output|status)\s*\(\s*\)")
 BUILDS = re.compile(r"\bCommand\b|\.\s*(?:args?|env|current_dir)\s*\(")
 COMMAND = re.compile(r"\bCommand\b")
+COMMAND_IMPORT = re.compile(r"\buse\s+(?:::\s*)?std\s*::\s*process\s*::\s*(\{[^{};]*\}|[^{};]+)\s*;")
+COMMAND_ALIAS = re.compile(r"\s*(?:r#)?Command\s+as\s+((?:r#)?[^\s,{}]+)\s*")
 # Kept unblanked by rust_tests.functions(keep=...), so `#[cfg(target_os = "windows")]` is seen.
 WINDOWS = frozenset({"windows"})
 WINDOWS_ONLY = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:windows|target_os\s*=\s*\"windows\")\s*\)\s*\]")
@@ -64,6 +67,17 @@ def local_call(name):
                       + r"\s*(?:::\s*<[^(){};]*>\s*)?\(")
 
 
+def command_alias_constructors(source):
+    """Match constructors for explicit, possibly grouped standard process Command imports."""
+    for imports in COMMAND_IMPORT.findall(source):
+        imports = imports.strip().removeprefix("{").removesuffix("}")
+        for item in imports.split(","):
+            if alias := COMMAND_ALIAS.fullmatch(item):
+                name = alias[1].removeprefix("r#")
+                if name.isidentifier() and name != "_":
+                    yield check_game_boot_tests.call(f"{name}::new")
+
+
 def offenders_in(source, listed):
     """(test function, how it starts a process) for every un-ignored test in `source` that starts one."""
     # A listed helper imported under another name (`use crate::leases::isolated_test as isolated;`) is listed too.
@@ -71,16 +85,20 @@ def offenders_in(source, listed):
                         for alias in re.findall(rf"\b{re.escape(name.rsplit('::', 1)[-1])}\s+as\s+(\w+)", source))]
     # A `Command` in a comment or a string literal is not a constructed process (the bodies checked below are
     # already blanked by rust_tests.functions), so decide this on a comment/string-free view of the source.
-    command = bool(COMMAND.search(rust_tests.blank(source)))
+    clean = rust_tests.blank(source)
+    command = bool(COMMAND.search(clean))
     if not SPAWN.search(source) and not command and not any(
             all(part in source for part in name.split("::")) for name in names):
         return []
+    constructors = tuple(command_alias_constructors(clean)) if command else ()
     patterns = {name: check_game_boot_tests.call(name) for name in names}
     found = rust_tests.functions(source, WINDOWS)
     starting = {}
 
     def how(function):
-        if SPAWN.search(function.body) or command and FINISH.search(function.body) and BUILDS.search(function.body):
+        body = function.body
+        if SPAWN.search(body) or (command and FINISH.search(body)
+                                  and (BUILDS.search(body) or any(pattern.search(body) for pattern in constructors))):
             return "runs a Command"
         return next((name for name, pattern in patterns.items() if pattern.search(function.body)), None) or next(
             (f"{name} -> {chain}" for name, chain in starting.items() if local_call(name).search(function.body)), None)
