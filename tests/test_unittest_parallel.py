@@ -29,19 +29,21 @@ def load_tests(loader, tests, pattern):
             raise AssertionError(f"unexpected discovery pattern: {pattern}")
     return unittest.TestSuite([unittest.FunctionTestCase(selected_by_hook)])
 """
-        excluded_test = """\
+        hidden_test = """\
 import unittest
 
-class ExcludedTest(unittest.TestCase):
-    def test_not_selected(self):
-        self.fail("package load_tests controls discovery")
+class HiddenTest(unittest.TestCase):
+    def test_left_out_by_the_hook(self):
+        self.assertTrue(True)
 """
         inputs = {
             "test_regular.py": passing_test,
             "plain_package/__init__.py": passing_test,
             "plain_package/test_nested.py": passing_test,
             "hook_package/__init__.py": load_tests,
-            "hook_package/test_unselected.py": excluded_test,
+            "hook_package/test_unselected.py": hidden_test,
+            "hook_package/inner/__init__.py": "",
+            "hook_package/inner/test_deeper.py": hidden_test,
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -65,9 +67,12 @@ class ExcludedTest(unittest.TestCase):
         self.assertEqual(expected.returncode, 0, expected.stderr)
         self.assertIn("Ran 4 tests", expected.stderr)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 4 tests in 3", result.stdout)
+        # Plain discovery runs only what the hook returns; the two modules it leaves out run too.
+        self.assertIn("Ran 6 tests in 5", result.stdout)
         self.assertRegex(result.stdout, r"plain_package \(2 tests,")
         self.assertRegex(result.stdout, r"hook_package \(1 tests,")
+        self.assertRegex(result.stdout, r"hook_package\.test_unselected \(1 tests,")
+        self.assertRegex(result.stdout, r"hook_package\.inner\.test_deeper \(1 tests,")
         self.assertRegex(result.stdout, r"test_regular \(1 tests,")
 
 

@@ -2,7 +2,8 @@
 """Run tests/ as `python -m unittest discover -s tests` does, with several processes.
 
 Top-level test modules run separately. Each importable package runs as one discovery so its initializer's tests
-and its `load_tests` hook are honored. A failing module or package's whole output is printed, and any failure
+and its `load_tests` hook are honored. Where a package
+has such a hook, its test modules also run one by one, so the hook cannot leave one out. A failing module or package's whole output is printed, and any failure
 makes the runner exit with status 1.
 
 Linux and macOS fork from this process with the common standard-library imports already loaded.
@@ -43,13 +44,30 @@ def preload():
         __import__(name)
 
 
+def modules(folder, package):
+    """Every test module in `folder` and the packages under it, as (dotted name, path)."""
+    for path in sorted(folder.iterdir()):
+        if path.is_file() and path.name.startswith("test") and path.suffix == ".py":
+            yield package + path.stem, path
+        elif path.is_dir() and (path / "__init__.py").is_file():
+            yield from modules(path, f"{package}{path.name}.")
+
+
+def has_hook(folder):
+    """Whether this package, or one under it, names `load_tests` in its initializer."""
+    return "load_tests" in (folder / "__init__.py").read_text(encoding="utf-8") or any(
+        has_hook(path) for path in folder.iterdir() if (path / "__init__.py").is_file())
+
+
 def workloads(folder):
-    """Top-level test modules and importable packages."""
+    """Top-level test modules and importable packages, plus the modules a package's `load_tests` could skip."""
     for path in sorted(folder.iterdir()):
         if path.is_file() and path.name.startswith("test") and path.suffix == ".py":
             yield path.stem, path
         elif path.is_dir() and (path / "__init__.py").is_file():
             yield path.name, path
+            if has_hook(path):
+                yield from modules(path, f"{path.name}.")
 
 
 def test_arguments(workload):
