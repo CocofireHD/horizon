@@ -443,7 +443,7 @@ def _find_json(text: str):
 
 
 def _json_value(candidates, key):
-    """Find the requested path in the first JSON source that contains it."""
+    """Find the requested path in the first JSON source that has a value there (null is none)."""
     for candidate in candidates:
         if not candidate:
             continue
@@ -451,9 +451,11 @@ def _json_value(candidates, key):
         if data is None:
             continue
         try:
-            return _walk(data, key)
+            value = _walk(data, key)
         except (KeyError, IndexError, TypeError, ValueError):
             continue
+        if value is not None:
+            return value
     raise KeyError(key)
 
 
