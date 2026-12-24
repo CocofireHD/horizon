@@ -23,7 +23,7 @@ deletes it), or with `tools/vanilla_world_check.py` for vanilla's.
 A non-overworld --dimension is read only from its own dimensions/minecraft/<dimension>/region folder;
 if that folder is missing the comparison fails instead of silently falling back to the overworld.
 An empty comparison domain (no chunks/biomes/terrain actually compared) also fails, as does a
-pair of biome sections with different resolutions.
+pair of biome sections with different known resolutions.
 
 Exit status 1 when the spawn, a biome or a structure start differs, or stone, deepslate or water
 overlap under 99%, the requested dimension is missing, or the comparison domain is empty.
@@ -57,6 +57,7 @@ TERRAIN_FLOOR = 0.99
 NO_BIOMES = {'minecraft:empty', 'minecraft:structure_starts', 'minecraft:structure_references'}
 # Datafix 5116 introduced block-resolution biome palettes (see save.rs).
 BLOCK_BIOME_DATA_VERSION = 5116
+EARLY_HORIZON_QUART_STAMP = 5136
 AIR = ('minecraft:air', ())
 
 
@@ -206,7 +207,8 @@ def blocks(chunk):
 
 def biomes(chunk):
     out = {}
-    per_block = (chunk.get('DataVersion') or 0) >= BLOCK_BIOME_DATA_VERSION
+    version = chunk.get('DataVersion') or 0
+    per_block = version >= BLOCK_BIOME_DATA_VERSION
     for sec in chunk.get('sections', []):
         saved = sec.get('biomes')
         if not saved:
@@ -218,7 +220,8 @@ def biomes(chunk):
             per_word = 64 // (palette_size - 1).bit_length()
             if len(data) == (64 + per_word - 1) // per_word:
                 count = 64
-        out[sec['Y']] = [value[0] for value in container(saved, count, 1)]
+        ambiguous = version == EARLY_HORIZON_QUART_STAMP and palette_size == 1
+        out[sec['Y']] = [value[0] for value in container(saved, count, 1)], ambiguous
     return out
 
 
@@ -265,10 +268,18 @@ def compare_biomes(a, b):
         chunks += 1
         chunk_wrong = chunk_mixed = 0
         for y in ba.keys() & bb.keys():
-            left, right = ba[y], bb[y]
+            left, left_uniform = ba[y]
+            right, right_uniform = bb[y]
             if len(left) != len(right):
-                chunk_mixed += 1
-                continue
+                # The early version stamp did not distinguish uniform quart and block palettes.
+                # Their single biome can be compared at the other palette's known resolution.
+                if left_uniform:
+                    left = left[:len(right)]
+                elif right_uniform:
+                    right = right[:len(left)]
+                else:
+                    chunk_mixed += 1
+                    continue
             cells += len(left)
             chunk_wrong += sum(x != z for x, z in zip(left, right))
         wrong += chunk_wrong
