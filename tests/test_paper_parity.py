@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +16,8 @@ from unittest.mock import patch
 with patch.object(sys, 'path', [*sys.path, str(Path(__file__).resolve().parents[1] / 'tools')]):
     import paper_parity as parity
     from check_public_tree import prohibited
+
+from tests.test_world_compare_admission import compound, entry, list_of, tag_string
 
 
 class PaperParityTests(unittest.TestCase):
@@ -119,6 +123,54 @@ class PaperParityTests(unittest.TestCase):
                 manifest['final_checks']['paper'][0] = 'minecraft:dirt'
                 next(r for r in sides['horizon'] if r['name'] == 'moisture_change')['fields']['to'] = 4
                 with self.assertRaisesRegex(ValueError, 'transitions'): compare()
+
+    def test_report_compares_moisture_inside_the_observation_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            manifest, sides, _ = self.contract_fixture(out, 'moisture_change')
+            parity.lab.write_json(out / 'run.json', dict(manifest, complete=True))
+
+            # A real zlib Anvil section: the dry plots end as dirt and the wet plots stay farmland.
+            dry = compound([entry(8, 'id', tag_string('minecraft:dirt'))])
+            wet = compound([entry(8, 'id', tag_string('minecraft:farmland')),
+                            entry(10, 'properties', compound([entry(8, 'moisture', tag_string('7'))]))])
+            words = [0] * 256
+            for x, y, z in manifest['scenario']['positions']:
+                if z == 10:
+                    index = (y % 16) * 256 + z * 16 + x
+                    words[index // 16] |= 1 << (index % 16 * 4)
+            states = compound([entry(9, 'palette', list_of(10, [dry, wet])),
+                               entry(12, 'data', struct.pack('>i256Q', len(words), *words))])
+            section = compound([entry(1, 'Y', struct.pack('>b', -4)), entry(10, 'block_states', states)])
+            chunk = entry(10, '', compound([entry(9, 'sections', list_of(10, [section]))]))
+            payload = parity.zlib.compress(chunk)
+            record = (struct.pack('>I', len(payload) + 1) + b'\x02' + payload).ljust(4096, b'\0')
+            for side in sides:
+                region = out / side / 'world/dimensions/minecraft/overworld/region/r.0.0.mca'
+                region.parent.mkdir(parents=True)
+                region.write_bytes(b'\x00\x00\x02\x01' + bytes(8188) + record)
+            (out / 'paper.jsonl').write_text('\n'.join(map(json.dumps, sides['paper'])), encoding='utf-8')
+
+            events = [row for row in sides['horizon'] if row['name'] == 'moisture_change']
+            markers = [row for row in sides['horizon'] if row['name'] != 'moisture_change']
+            for tick, index, status in (
+                (139, 1, 1),  # Before the start tick and its marker.
+                (140, 1, 1),  # Start tick, but still before the marker.
+                (140, 2, 0),  # Start tick, after the marker.
+                (539, 2, 0),  # Last tick before the end.
+                (540, 2, 1),  # End tick, even if an event precedes the marker.
+                (541, 3, 1),  # After the end marker.
+            ):
+                with self.subTest(tick=tick, index=index):
+                    rows = markers[:index] + [dict(row, tick=tick) for row in events] + markers[index:]
+                    (out / 'horizon.jsonl').write_text('\n'.join(map(json.dumps, rows)), encoding='utf-8')
+                    result = subprocess.run([sys.executable, parity.__file__, 'report', out], cwd=out,
+                                            capture_output=True, encoding='utf-8', timeout=20)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    if status:
+                        self.assertIn('moisture_change: mismatch: horizon:', result.stdout)
+                    else:
+                        self.assertIn('moisture_change: match', result.stdout)
 
     def test_saved_palette_final_states_and_missing_hotbar_row(self):
         with tempfile.TemporaryDirectory() as tmp:

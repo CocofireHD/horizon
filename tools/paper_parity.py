@@ -126,20 +126,41 @@ def final_blocks(out, side, positions):
     return result
 
 
+def random_tick_window(rows, side, duration):
+    """Rows between the random-tick markers, and the ticks for which random ticks were enabled."""
+    starts = [(i, row['tick']) for i, row in enumerate(rows) if row['name'] == '_window_start']
+    ends = [(i, row['tick']) for i, row in enumerate(rows) if row['name'] == '_window_end']
+    if len(starts) == len(ends) == 1:
+        (start, first), (end, last) = starts[0], ends[0]
+        if start < end and type(first) is int and type(last) is int and last - first == duration:
+            # Marker order matters even at the start tick. At the end tick random ticks are off again.
+            return rows[start + 1:end], range(first, last)
+    raise ValueError(f'{side}: random-tick window: expected one ordered start/end {duration} ticks apart, '
+                     f'got {starts}, {ends}')
+
+
 def compare_contract(out, manifest, hook, events):
     scenario, cancel = manifest['scenario'], manifest.get('cancel', {})
     sides = [observations(out / f'{side}.jsonl') for side in ('paper', 'horizon')]
     values = []
     for side, rows, names in zip(('paper', 'horizon'), sides, (events, [hook])):
-        selected = [r for r in rows if r['name'] in names]
+        window = None
         if hook == 'moisture_change':
+            rows, window = random_tick_window(rows, side, scenario['window_ticks'])
+        selected = [r for r in rows if r['name'] in names]
+        if window is not None:
             selected = [r for r in selected if r['fields']['pos'] in scenario['positions']]
-        if not selected:
-            raise ValueError(f'{side}: {hook} row 1: expected an event, got <missing>')
+        observed = []
         for i, r in enumerate(selected):
-            if type(r['tick']) is not int or type(r['cancelled']) is not bool:
+            tick = r['tick']
+            if type(tick) is not int or type(r['cancelled']) is not bool:
                 raise ValueError(f'{side}: {hook} row {i + 1}: expected integer tick and boolean cancellation, got {r}')
-        values.append([(NORMALIZE[hook](side, r['fields']), r['cancelled'], r['tick']) for r in selected])
+            if window is None or tick in window:
+                observed.append((NORMALIZE[hook](side, r['fields']), r['cancelled'], tick))
+        if not observed:
+            scope = ' in the random-tick window' if window is not None else ''
+            raise ValueError(f'{side}: {hook} row 1: expected an event{scope}, got <missing>')
+        values.append(observed)
     if hook == 'player_switch_hotbar_slot_pre':
         expected, slots, slot = [], [], 0
         for tick, new in scenario['bot']['script']:
@@ -166,12 +187,8 @@ def compare_contract(out, manifest, hook, events):
             denied = pos == cancel.get(hook, {}).get('pos')
             transitions = [(7, 6)] if denied else ([(0, 7)] if pos[2] == 10 else [(n, n-1) for n in range(7, 0, -1)])
             expected.update(((tuple(pos), a, b), denied) for a, b in transitions)
-        for side, rows, vs in zip(('paper', 'horizon'), sides, values):
+        for side, vs in zip(('paper', 'horizon'), values):
             sequence(side, 'moisture transitions (sorted set)', sorted({(v, c) for v, c, _ in vs}), sorted(expected))
-            windows = [[r['tick'] for r in rows if r['name'] == name]
-                       for name in ('_window_start', '_window_end')]
-            if any(len(w) != 1 for w in windows) or windows[1][0] - windows[0][0] != scenario['window_ticks']:
-                raise ValueError(f'{side}: random-tick window: expected one start/end {scenario["window_ticks"]} ticks apart, got {windows}')
             for pos, got in zip(scenario['positions'], final_blocks(out, side, scenario['positions'])):
                 expected_blocks = (['minecraft:farmland[moisture=7]'] if pos[2] == 10 or pos == cancel.get(hook, {}).get('pos')
                                    else ['minecraft:dirt', 'minecraft:grass_block'])
