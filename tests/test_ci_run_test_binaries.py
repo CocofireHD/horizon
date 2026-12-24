@@ -119,20 +119,34 @@ class RunTestBinariesTests(unittest.TestCase):
         self.assertEqual(runner.untimed({**result, "status": "exit 101"}), [])
         self.assertEqual(runner.untimed({**result, "listed": None}), ["(its tests could not be listed)"])
 
-    def test_a_harness_false_target_is_run_untimed(self):
+    def test_custom_harnesses_are_classified_from_the_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / "Cargo.toml"
-            manifest.write_text('[package]\nname = "p"\n[[test]]\nname = "probe"\nharness = false\n[[test]]\nname = "plain"\n')
+            manifest.write_text('[package]\nname = "p"\n[lib]\nharness = false\n'
+                                '[[test]]\nname = "probe"\nharness = false\n[[test]]\nname = "plain"\n')
             self.assertFalse(runner.uses_libtest(str(manifest), {"name": "probe", "kind": ["test"]}))
             self.assertTrue(runner.uses_libtest(str(manifest), {"name": "plain", "kind": ["test"]}))
-            self.assertTrue(runner.uses_libtest(str(manifest), {"name": "p", "kind": ["lib"]}))
-            binary = Path(directory) / "probe"
-            binary.write_text("#!/bin/sh\necho \"args=$*\"\n")
+            for kind in ("lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"):
+                with self.subTest(kind=kind):
+                    self.assertFalse(runner.uses_libtest(str(manifest), {"name": "p", "kind": [kind]}))
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX shell")
+    def test_a_custom_library_harness_keeps_only_caller_arguments_with_timing_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            package = root / "crates/horizon-world"
+            package.mkdir(parents=True)
+            (package / "Cargo.toml").write_text('[lib]\nharness = false\n')
+            binary = root / "custom"
+            binary.write_text('#!/bin/sh\necho "args=$*"\n[ "$#" = 1 ] && [ "$1" = "--report-time" ]\n')
             binary.chmod(0o755)
-            result = runner.run_one({"executable": str(binary), "cwd": directory, "env": {}, "libtest": False},
-                                    {}, ["-Z", "unstable-options", "--report-time"], timed=True)
-            self.assertNotIn("listed", result)
-            self.assertEqual(runner.untimed(result), [])
+            cargo = self.fake_toolchain(root, [binary])
+
+            code, output = self.run_main("--jobs", "1", "--time-limits", "2,5", "--",
+                                         str(cargo), "test", "--", "--report-time")
+            self.assertEqual(code, 0, output)
+            self.assertIn("args=--report-time\n", output)
+            self.assertIn("0 tests timed", output)
 
     def test_a_listing_counts_only_when_it_is_the_plain_form_with_its_own_total(self):
         binary = {"executable": "x", "cwd": "."}
