@@ -20,6 +20,7 @@ Usage: check_game_boot_tests.py [FILE.rs...]   (default: every tracked .rs file 
 import re
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -30,7 +31,7 @@ FIXTURES = Path(__file__).with_name("game-boot-fixtures.txt")
 LAUNCHER_MODEL_NAMES = {"Game::new", "with_game"}
 USE = re.compile(r"\buse\s+([^;]+);")
 AS = re.compile(r"\bas\b")
-IMPORT_ALIAS = re.compile(r"\b([A-Za-z_]\w*)\s+as\s+((?:r#)?[A-Za-z_]\w*)\b")
+IMPORT_ALIAS = re.compile(r"([^\s:{},*]+)\s+as\s+([^\s:{},*]+)")
 
 
 def fixtures(path=FIXTURES):
@@ -58,7 +59,8 @@ def call(name):
     separator = r"\s*::\s*(?:" + args + r"\s*::\s*)?"
     # On the final segment: an optional `::<...>` before the call's `(`.
     function_turbofish = r"(?:::\s*" + args + r")?"
-    return re.compile(r"(?<![\w$])" + separator.join(map(re.escape, name.split("::")))
+    segments = (r"(?:r#)?" + re.escape(part.removeprefix("r#")) for part in name.split("::"))
+    return re.compile(r"(?<![\w$#])" + separator.join(segments)
                       + r"\s*" + function_turbofish + r"\s*\(")
 
 
@@ -68,14 +70,28 @@ def fixture_routes(source, names):
     if "use" in source and AS.search(source) and any(name.partition("::")[0] in source for name in names):
         for imports in USE.findall(rust_tests.blank(source)):
             for original, alias in IMPORT_ALIAS.findall(imports):
-                if alias != "_":
+                original = original.removeprefix("r#")
+                alias = alias.removeprefix("r#")
+                # Rust identifiers use Unicode identifier classes, including starts outside regex \w.
+                if original.isidentifier() and alias.isidentifier() and alias != "_":
                     aliases.setdefault(original, []).append(alias)
     routes = {name: name for name in names}
     for name in names:
         imported, separator, method = name.partition("::")
-        for alias in aliases.get(imported, ()):
-            spelling = f"{alias}{separator}{method}"
-            routes.setdefault(spelling, f"{spelling} -> {name}")
+        if imported not in aliases:
+            continue
+        seen = {imported}
+        pending = deque([(imported, name)])
+        while pending:
+            original, chain = pending.popleft()
+            for alias in aliases.get(original, ()):
+                if alias in seen:
+                    continue
+                seen.add(alias)
+                spelling = f"{alias}{separator}{method}"
+                expanded = f"{spelling} -> {chain}"
+                routes.setdefault(spelling, expanded)
+                pending.append((alias, expanded))
     return routes
 
 
@@ -139,4 +155,5 @@ def main(paths):
 if __name__ == "__main__":
     if any(argument.startswith("-") for argument in sys.argv[1:]):
         sys.exit(__doc__)
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.exit(main(sys.argv[1:]))
