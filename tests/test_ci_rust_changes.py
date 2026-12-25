@@ -232,6 +232,34 @@ class RustChangesTests(unittest.TestCase):
             self.assertEqual(answers["windows_wasm_cache"], "false")
             self.assertEqual(answers["android"], "false")
 
+    def test_a_non_utf8_git_path_means_everything_changed(self):
+        selector = Path(__file__).resolve().parents[1] / "tools/ci/rust_changes.py"
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args, input=None):
+                return subprocess.check_output(["git", *args], cwd=directory, env=env, input=input).strip()
+
+            git("init", "--bare", "--quiet")
+            commit = ("-c", "user.name=CI test", "-c", "user.email=ci@example.invalid", "commit-tree")
+            empty_tree = git("mktree", "-z", input=b"").decode("ascii")
+            base = git(*commit, empty_tree, "-m", "base").decode("ascii")
+
+            # Keep the raw filename in a Git tree so it never needs to exist on disk.
+            blob = git("hash-object", "-w", "--stdin", input=b"fixture\n")
+            tree = git("mktree", "-z", input=b"100644 blob " + blob + b"\tlegacy_\xff.md\0").decode("ascii")
+            head = git(*commit, tree, "-p", base, "-m", "head").decode("ascii")
+            result = subprocess.run(
+                [sys.executable, str(selector), "--all", base, head], cwd=directory, env=env,
+                capture_output=True, text=True, check=False,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(dict(line.split("=") for line in result.stdout.splitlines()), {
+            "rust_required": "true", "launcher_required": "true", "tooling_required": "true",
+        })
+        self.assertIn("non-UTF-8 path in diff", result.stderr)
+
     def test_a_base_missing_from_the_checkout_means_everything_changed(self):
         with tempfile.TemporaryDirectory() as directory:
             subprocess.check_call(["git", "-C", directory, "init", "--quiet"])

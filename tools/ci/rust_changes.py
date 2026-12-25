@@ -123,8 +123,8 @@ def needs_android(paths):
                for path in with_embedders(paths))
 
 
-# Stands for "everything changed" when no diff can be computed: a root manifest every check and shard selector
-# treats as touching all of them.
+# Every check and shard selector treats this root manifest as "everything changed" when the diff is unavailable
+# or unreadable.
 UNKNOWN_CHANGE = "Cargo.lock"
 
 
@@ -257,6 +257,7 @@ def selections(changes):
 def changed_entries(base, head):
     # Disable rename folding: retain both deleted and added paths, including source moved into docs.
     command = ["git", "diff", "--name-status", "--no-renames", "-z", f"{base}...{head}", "--"]
+    failure = "no diff"
     for fetch_base in (False, True):
         # The event's base can be newer than the checked-out history (main moved on): fetch it once.
         if fetch_base:
@@ -264,10 +265,14 @@ def changed_entries(base, head):
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         diff = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
         if diff.returncode == 0:
-            fields = diff.stdout.decode("utf-8").split("\0")[:-1]
+            try:
+                fields = diff.stdout.decode("utf-8").split("\0")[:-1]
+            except UnicodeDecodeError:
+                failure = "non-UTF-8 path in diff"
+                break
             return list(zip(fields[::2], fields[1::2]))
     # Never an error and never "nothing changed": assume everything did.
-    print(f"rust_changes: no diff for {base}...{head}; treating everything as changed", file=sys.stderr)
+    print(f"rust_changes: {failure} for {base}...{head}; treating everything as changed", file=sys.stderr)
     return [("?", UNKNOWN_CHANGE)]
 
 
