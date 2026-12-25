@@ -23,7 +23,7 @@ LAUNCHER_CHECK = {".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools
 # Cargo reads the parent configuration and the launcher's local mimalloc patch.
 LAUNCHER_CHECK_PREFIXES = (*release_train.LAUNCHER_PATHS, ".cargo/", "third_party/libmimalloc-sys/")
 # Verification builds integration tests and reads their fixtures.
-LAUNCHER_CHECK_IGNORED = ("launcher/links.json", "launcher/docs/")
+LAUNCHER_CHECK_IGNORED = ("launcher/docs/",)
 
 
 # The Python under tools/ and tests/: verify's Python steps and the parity jobs run it, and no Rust build or test reads

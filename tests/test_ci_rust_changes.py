@@ -37,7 +37,7 @@ class RustChangesTests(unittest.TestCase):
                 self.assertTrue(needs_rust(["README.md", path]))
 
     def test_launcher_checks_follow_the_crates_it_builds(self):
-        for path in ["crates/horizon-client/src/game.rs", "launcher/links.json", "launcher/docs/a.md",
+        for path in ["crates/horizon-client/src/game.rs", "launcher/docs/a.md",
                      "launcher/README.md", "website/src/index.html", "tools/pr_ready.py"]:
             with self.subTest(path=path):
                 self.assertFalse(needs_launcher([path]))
@@ -50,6 +50,7 @@ class RustChangesTests(unittest.TestCase):
 
     def test_launcher_verification_includes_test_and_build_inputs(self):
         for path in [
+            "launcher/links.json",
             "launcher/tests/modpack_headline.rs",
             "launcher/tests/fixtures/loaders/forge-promotions_slim.json",
             ".cargo/config.toml",
