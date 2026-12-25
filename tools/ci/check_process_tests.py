@@ -133,31 +133,42 @@ def command_alias_activity(body, body_start, names, resolves):
     def expression(start):
         if start >= len(tokens) or (start and values[start - 1] in (".", "::")):
             return False, False
-        name = values[start]
-        if (name in names and values[start + 1:start + 4] == ["::", "new", "("]
-                and resolves(body_start + tokens[start].start(), name)):
-            after = ends.get(start + 3)
-        else:
-            receiver = start
-            if name == "(":
-                previous = values[start - 1] if start else ""
-                # The parentheses of a call or macro do not group its argument as a receiver.
-                if previous in {")", "]", ">", "!", "?"} or (
-                    previous.isidentifier() and previous not in {"return", "break", "yield"}
-                ):
+        receiver = start
+        closing = []
+        if values[start] == "(":
+            previous = values[start - 1] if start else ""
+            # The parentheses of a call or macro do not group its argument as a receiver.
+            if previous in {")", "]", ">", "!", "?"} or (
+                previous.isidentifier() and previous not in {"return", "break", "yield"}
+            ):
+                return False, False
+            # Peel nested groups and remember their ends, then follow builder methods
+            # both inside and outside each group. A tuple or other expression cannot
+            # stand in for the Command receiver.
+            while values[receiver] == "(":
+                end = ends.get(receiver)
+                if end is None:
                     return False, False
+                closing.append(end)
                 receiver += 1
                 if values[receiver] == "&":
                     receiver += 1
                     if values[receiver] == "mut":
                         receiver += 1
-                if ends.get(start) != receiver + 2:
-                    return False, False
-            name = values[receiver]
+        name = values[receiver]
+        if (name in names and values[receiver + 1:receiver + 4] == ["::", "new", "("]
+                and resolves(body_start + tokens[receiver].start(), name)):
+            after = ends.get(receiver + 3)
+        else:
             if not next((block[name] for block in reversed(bindings) if name in block), False):
                 return False, False
-            after = receiver + (2 if values[start] == "(" else 1)
-        while after is not None and values[after] == "." and values[after + 2] == "(":
+            after = receiver + 1
+        while after is not None:
+            if closing and after == closing[-1] - 1:
+                after = closing.pop()
+                continue
+            if values[after] != "." or values[after + 2] != "(":
+                break
             method = values[after + 1]
             if method in ("status", "output"):
                 return False, True
@@ -165,7 +176,7 @@ def command_alias_activity(body, body_start, names, resolves):
                 return False, False
             builder_calls.add(tokens[after].start())
             after = ends.get(after + 2)
-        return after is not None, False
+        return after is not None and not closing, False
 
     for i, value in enumerate(values[:len(tokens)]):
         if value == "{":

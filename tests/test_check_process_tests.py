@@ -115,6 +115,16 @@ class ProcessTests(unittest.TestCase):
                     builder.arg("unused");
                     (&mut builder).status().unwrap();
                 }
+                #[test] fn grouped_constructor() {
+                    (ChildCommand::new("not-run").arg("unused")).status().unwrap();
+                }
+                #[test] fn nested_constructor() {
+                    ((ChildCommand::new("not-run")).arg("unused")).output().unwrap();
+                }
+                #[test] fn grouped_binding() {
+                    let mut builder = (ChildCommand::new("not-run"));
+                    builder.status().unwrap();
+                }
                 #[test] fn builder_only() {
                     let _builder = ChildCommand::new("not-run");
                     UiCommand::new().status();
@@ -125,6 +135,9 @@ class ProcessTests(unittest.TestCase):
                     let mut builder = ChildCommand::new("not-run");
                     builder.arg("unused");
                     ui_command(&mut builder).status();
+                }
+                #[test] fn grouped_argument_to_unrelated_call() {
+                    ui_command((ChildCommand::new("not-run").arg("unused"))).status();
                 }
                 #[test] fn configured_builder_only() {
                     let mut builder = ChildCommand::new("not-run");
@@ -161,9 +174,10 @@ class ProcessTests(unittest.TestCase):
             )
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("7 unignored tests start a process", result.stdout)
+        self.assertIn("10 unignored tests start a process", result.stdout)
         for name in ("direct", "alias_status", "alias_output", "alias_nested",
-                     "alias_local", "borrowed_builder", "module_alias"):
+                     "alias_local", "borrowed_builder", "grouped_constructor", "nested_constructor",
+                     "grouped_binding", "module_alias"):
             self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):
