@@ -262,6 +262,33 @@ class CompareAnalyzeTests(unittest.TestCase):
                 write_compare_results(Path(tmp), branch_by_pair={4: 110}), compare_cfg())
         self.assertEqual(summary["verdict"], "NO WIN")
 
+    def test_analyze_cli_keeps_partial_summary_with_invalid_exit_status(self):
+        for contents in (b"", b"not an exit code\n", b"\xff", None):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                runs = root / "runs"
+                write_compare_run(runs, 1, "base", 1, 100)
+                stem = write_compare_run(runs, 1, "branch", 1, 90, checksum="different")
+                status = runs / f"{stem}.exit"
+                if contents is None:
+                    status.unlink()
+                    status.mkdir()
+                else:
+                    status.write_bytes(contents)
+                (root / "config.json").write_text(json.dumps(compare_cfg(pairs=1)), encoding="utf-8")
+
+                result = subprocess.run([sys.executable, compare.__file__, "--analyze-only", root], cwd=root,
+                                        capture_output=True, encoding="utf-8", timeout=20)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(status.name, result.stderr)
+                summary = json.loads((root / "summary.json").read_text(encoding="utf-8"))
+                self.assertEqual(summary["verdict"], "INCONCLUSIVE (incomplete evidence)")
+                self.assertEqual(summary["failed_runs"], [stem])
+                self.assertEqual(summary["valid_runs"], 1)
+                self.assertEqual(summary["pairs"][0]["base"], [100])
+                self.assertEqual(summary["pairs"][0]["branch"], [])
+                self.assertEqual(summary["checksums"], ["abc"])
+
     def test_analyze_cli_requires_four_contiguous_pairs_for_win(self):
         cases = (
             ('one-pair smoke', (1,), 1, 'INCONCLUSIVE (incomplete evidence)'),

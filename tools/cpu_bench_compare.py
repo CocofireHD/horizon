@@ -598,7 +598,13 @@ def analyze(results_dir: Path, cfg: dict) -> dict:
         pair, side, repeat = int(m.group(1)), m.group(2), int(m.group(3))
         stem = path.name[: -len(".out")]
         exit_file = runs_dir / f"{stem}.exit"
-        rc = int(exit_file.read_text().strip()) if exit_file.is_file() else None
+        try:
+            if not exit_file.is_file():
+                raise ValueError("expected a regular file")
+            rc = int(exit_file.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError) as exc:
+            print(f"invalid run status in {exit_file}: {exc}", file=sys.stderr)
+            rc = None
         entry = {"stem": stem, "repeat": repeat, "exit": rc}
         # Failed executions are invalid evidence, never faster samples:
         # their metric/checksum are not accepted at all.
