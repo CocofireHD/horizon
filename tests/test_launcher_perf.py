@@ -49,19 +49,37 @@ class LauncherPerfTests(unittest.TestCase):
         for empty_run in ({}, {"load": EMPTY_PHASE}, []):
             with self.subTest(empty_run=empty_run), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                for name in ("pair1-base", "pair1-branch", "pair2-base"):
+                for name in ("pair1-base", "pair1-branch", "pair10-base"):
                     write_run(root, name, VALID_RUN)
-                write_run(root, "pair2-branch", empty_run)
+                write_run(root, "pair10-branch", empty_run)
 
                 result = compare(root)
 
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("pair10-branch.stdout", result.stdout)
                 self.assertIn("no phase samples", result.stdout)
                 report = json.loads((root / "comparison.json").read_text(encoding="utf-8"))
                 self.assertEqual(report["exit_code"], 2)
                 phase = report["phases"]["load"]
                 self.assertEqual(phase["base"]["samples"], [10, 12, 10, 12])
                 self.assertEqual(phase["branch"]["samples"], [10, 12])
+
+    def test_reports_malformed_samples_and_preserves_valid_phases(self):
+        for malformed in (3, [5, None], [True], [float("inf")]):
+            with self.subTest(malformed=malformed), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_run(root, "pair1-base", dict(VALID_RUN, save={"samples": [20], "median": 20}))
+                write_run(root, "pair1-branch", dict(VALID_RUN, save={"samples": malformed, "median": None}))
+
+                result = compare(root)
+
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("pair1-branch.stdout", result.stdout)
+                self.assertIn("malformed samples", result.stdout)
+                report = json.loads((root / "comparison.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["exit_code"], 2)
+                self.assertEqual(report["phases"]["load"]["branch"]["samples"], [10, 12])
+                self.assertIsNone(report["phases"]["save"]["branch"])
 
     def test_reports_no_delta_for_an_empty_phase_in_an_otherwise_valid_run(self):
         with tempfile.TemporaryDirectory() as tmp:

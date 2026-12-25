@@ -121,24 +121,34 @@ def collect_hashes(node, out=None):
 
 
 def _side_stats(run_docs):
-    """Pool samples for one side and identify decoded runs without samples."""
+    """Pool valid samples for one side and keep diagnostics tied to their inputs."""
     pooled = {}
     hashes = set()
     wars = []
-    empty_runs = []
-    for run_number, (doc, wall) in enumerate(run_docs, start=1):
+    problems = []
+    runs = run_docs.items() if isinstance(run_docs, dict) else enumerate(run_docs, start=1)
+    for artifact, (doc, wall) in runs:
         if doc is None:
+            problems.append(f"{artifact} failed (nonzero exit or unparsed stdout)")
             continue
-        run_samples = {}
+        has_samples = False
+        malformed = False
         if isinstance(doc, dict):
             hashes |= collect_hashes(doc)
-            run_samples = {phase: stats["samples"] or [] for phase, stats in collect_phases(doc).items()}
             if wall is not None:
                 wars.append(wall)
-        if not any(run_samples.values()):
-            empty_runs.append(run_number)
-        for phase, samples in run_samples.items():
-            pooled.setdefault(phase, []).extend(samples)
+            for phase, stats in collect_phases(doc).items():
+                samples = stats["samples"]
+                if not isinstance(samples, list) or not all(
+                    type(sample) in (int, float) and abs(sample) <= sys.float_info.max for sample in samples
+                ):
+                    problems.append(f"{artifact} has malformed samples for phase {phase!r}")
+                    malformed = True
+                    continue
+                pooled.setdefault(phase, []).extend(samples)
+                has_samples |= bool(samples)
+        if not has_samples and not malformed:
+            problems.append(f"{artifact} has no phase samples")
     phases = {}
     for phase, samples in pooled.items():
         med, mad, ratio = median_mad(samples)
@@ -151,18 +161,18 @@ def _side_stats(run_docs):
         }
     wmed, wmad, _ = median_mad(wars)
     summary = {"phases": phases, "hashes": sorted(hashes), "wall": {"samples": wars, "median": wmed, "mad": wmad}}
-    return summary, empty_runs
+    return summary, problems
 
 
 def compare_results(base_docs, branch_docs, *, allow_hash_change=False):
-    """base_docs/branch_docs: list of (parsed_json_or_None, wall_seconds).
+    """Each side supplies (parsed_json_or_None, wall_seconds) pairs, optionally keyed by filename.
 
-    Returns (report_dict, exit_code). Exit 2 = a run failed or produced no
-    parsed phase samples; 3 = a side's output_hash changed across repeats;
+    Returns (report_dict, exit_code). Exit 2 = a run failed or produced incomplete or
+    malformed samples; 3 = a side's output_hash changed across repeats;
     4 = base/branch hashes differ (unless allow_hash_change); 0 = clean.
     """
-    base, base_empty_runs = _side_stats(base_docs)
-    branch, branch_empty_runs = _side_stats(branch_docs)
+    base, base_problems = _side_stats(base_docs)
+    branch, branch_problems = _side_stats(branch_docs)
     code = 0
     for name, side in (("base", base), ("branch", branch)):
         if len(side["hashes"]) > 1:
@@ -175,15 +185,11 @@ def compare_results(base_docs, branch_docs, *, allow_hash_change=False):
                 log("output_hash mismatch downgraded by --allow-hash-change")
             else:
                 code = 4
-    if any(doc is None for doc, _wall in base_docs) or any(doc is None for doc, _wall in branch_docs):
-        log("ERROR: one or more runs failed (nonzero exit or unparsed stdout); rejecting them")
-        if code == 0:
+    for name, problems in (("base", base_problems), ("branch", branch_problems)):
+        for problem in problems:
+            log(f"ERROR: {name} artifact {problem}; incomplete measurement")
+        if problems and code == 0:
             code = 2
-    for name, empty_runs in (("base", base_empty_runs), ("branch", branch_empty_runs)):
-        if empty_runs:
-            log(f"ERROR: {name} runs {empty_runs} have no phase samples; incomplete measurement")
-            if code == 0:
-                code = 2
     if not base_docs or not branch_docs:
         log("ERROR: a side has no runs; not a successful measurement")
         if code == 0:
@@ -539,7 +545,7 @@ def download_results(box, tag, local_dir):
 
 
 def load_run_docs(results_dir):
-    base_docs, branch_docs = [], []
+    base_docs, branch_docs = {}, {}
     for f in sorted(results_dir.glob("pair*.stdout")):
         side = "branch" if "-branch" in f.name else "base"
         wall = None
@@ -566,7 +572,7 @@ def load_run_docs(results_dir):
             except Exception as e:
                 log(f"WARNING: could not parse {f.name}: {e}")
                 doc = None
-        (branch_docs if side == "branch" else base_docs).append((doc, None if failed else wall))
+        (branch_docs if side == "branch" else base_docs)[f.name] = (doc, None if failed else wall)
     return base_docs, branch_docs
 
 
