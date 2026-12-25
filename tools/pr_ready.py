@@ -30,6 +30,7 @@ Progress, and the end of a failed check's output, go to stderr (--verbose: all o
 
 import argparse
 import concurrent.futures
+from contextlib import ExitStack, contextmanager
 import datetime
 import fnmatch
 import hashlib
@@ -886,40 +887,68 @@ def _python_test_label(path, tests_root):
         return path.relative_to(parent).as_posix() if parent != tests_root else path.name
 
 
-class PythonTestProcesses:
-    """Track the test subprocesses so the check runner can abort them from the main thread."""
+class CheckProcesses:
+    """Cancel local check commands without signalling a process from its non-reaping thread."""
 
     def __init__(self):
         self.stopping = threading.Event()
-        self._lock = threading.Lock()
-        self._active = set()
 
-    def start(self, command, env):
-        # An abort must either prevent this launch or see its process in the active set.
-        with self._lock:
-            if self.stopping.is_set():
-                return None
-            process = process_tree.popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, errors="replace")
-            self._active.add(process)
-            return process
-
-    def reap(self, process):
-        process_tree.wait(process)
-        with self._lock:
-            process_tree.ended(process)
-            self._active.remove(process)
-
-    def stop(self):
-        self.stopping.set()
-        with self._lock:
-            for process in self._active:
+    def reap(self, process, interrupted):
+        while True:
+            stopping = self.stopping.is_set() or interrupted.is_set()
+            if stopping:
                 process_tree.kill(process)
+            try:
+                process_tree.wait(process, timeout=None if stopping else 0.1)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        process_tree.ended(process)
+
+    @contextmanager
+    def output(self, command, cwd, env):
+        if self.stopping.is_set():
+            yield None
+            return
+
+        ready = threading.Event()
+        interrupted = threading.Event()
+        process = None
+
+        def reap_when_ready():
+            ready.wait()
+            if process is not None:
+                self.reap(process, interrupted)
+
+        # Start the reaper before the command so interrupted thread startup cannot leave a live process unowned.
+        reaper = threading.Thread(target=reap_when_ready, daemon=True)
+        with ExitStack() as cleanup:
+            try:
+                reaper.start()
+                if not self.stopping.is_set():
+                    process = cleanup.enter_context(process_tree.popen(
+                        command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, errors="replace",
+                    ))
+                    ready.set()
+                yield process
+            except BaseException:
+                interrupted.set()
+                raise
+            finally:
+                ready.set()
+                if process is not None:
+                    try:
+                        reaper.join()
+                    except BaseException:
+                        interrupted.set()
+                        reaper.join()
+                        raise
 
 
 def run_python_tests(step, verbose, environment=None, tests_dir=None, max_workers=None, processes=None):
     """Run each discovered Python test file in its own subprocess across a bounded worker pool."""
-    processes = processes or PythonTestProcesses()
+    processes = processes or CheckProcesses()
     if processes.stopping.is_set():
         return
     env = (os.environ if environment is None else environment).copy()
@@ -933,13 +962,14 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
     if not files:
         command = [sys.executable, "-m", "unittest", "discover", "-s", str(tests_root)]
         try:
-            result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, errors="replace")
-            step.output = result.stdout
+            with processes.output(command, cwd=ROOT, env=env) as process:
+                if process is None:
+                    return
+                step.output = process.stdout.read()
             if verbose and step.output:
                 for line in step.output.splitlines(keepends=True):
                     print("    " + line, end="", file=sys.stderr)
-            step.status = "pass" if result.returncode == 0 else "fail"
+            step.status = "pass" if process.returncode == 0 else "fail"
         except OSError as error:
             step.status, step.detail = "fail", str(error)
         step.seconds = int(time.monotonic() - started)
@@ -954,20 +984,11 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
         command = [sys.executable, "-m", "unittest", "discover", "-s", str(path.parent), "-t", str(tests_root),
                    "-p", path.name]
         try:
-            process = processes.start(command, env)
-            if process is None:
-                return
-            with process:
-                reaper = threading.Thread(target=processes.reap, args=(process,), daemon=True)
-                reaper.start()
-                try:
-                    output = process.stdout.read()
-                except BaseException:
-                    process_tree.kill(process)
-                    raise
-                finally:
-                    reaper.join()
-                returncode = process.returncode
+            with processes.output(command, cwd=ROOT, env=env) as process:
+                if process is None:
+                    return
+                output = process.stdout.read()
+            returncode = process.returncode
         except OSError as error:
             returncode, output = 1, f"{error}\n"
         if verbose:
@@ -989,7 +1010,7 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
                 return
             results.append(future.result())
     except BaseException:
-        processes.stop()
+        processes.stopping.set()
         raise
     finally:
         # Stop the active trees before waiting for any worker, and drop work still in the queue.
@@ -1041,9 +1062,10 @@ def run_python_tests(step, verbose, environment=None, tests_dir=None, max_worker
     finish(step, verbose)
 
 
-def run_script(steps, host, verbose, python_processes=None):
+def run_script(steps, host, verbose, processes=None):
     """Runs the steps in one shell on host (here for "local"), each between markers, reading results as they come."""
-    if not steps or (python_processes is not None and python_processes.stopping.is_set()):
+    processes = processes or CheckProcesses()
+    if not steps or processes.stopping.is_set():
         return
     # Explicit local opt-in can select datafix even with unknown dependencies.
     # Preserve the validated absolute path across the subprocess cwd change.
@@ -1052,22 +1074,22 @@ def run_script(steps, host, verbose, python_processes=None):
         from tools.datafix_paths import VARIABLE, writable_root
         environment[VARIABLE] = str(writable_root())
     if host == "local" and os.name == "nt":
-        run_windows(steps, verbose, environment, python_processes)
+        run_windows(steps, verbose, environment, processes)
         return
     if host == "local" and any(_is_parallel_python_tests(step) for step in steps):
         batch = []
         for step in steps:
             if _is_parallel_python_tests(step):
                 if batch:
-                    run_script(batch, host, verbose)
+                    run_script(batch, host, verbose, processes)
                     batch = []
-                run_python_tests(step, verbose, environment, processes=python_processes)
-                if python_processes is not None and python_processes.stopping.is_set():
+                run_python_tests(step, verbose, environment, processes=processes)
+                if processes.stopping.is_set():
                     return
             else:
                 batch.append(step)
         if batch:
-            run_script(batch, host, verbose)
+            run_script(batch, host, verbose, processes)
         return
     parts = [HOST_SETUP.get(host, ""), "set +e"]
     first_clippy = True
@@ -1126,56 +1148,48 @@ def run_script(steps, host, verbose, python_processes=None):
     else:
         command = [str(RBUILD), host, "--", "bash", "-c", script]
     current = None
-    with process_tree.popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace") as process:
-        # The shell's group ends when the shell does, before it is reaped: a check that left a child holding the
-        # shell's output would otherwise keep this reader waiting for its end (#17707, tools/process_tree.py).
-        reaper = threading.Thread(target=lambda: (process_tree.wait(process), process_tree.ended(process)),
-                                  daemon=True)
-        reaper.start()
-        try:
-            for line in process.stdout:
-                marker = re.match(r"@@pr_ready:(begin|end):(\d+)(?::(\d+):(\d+))?$", line.strip())
-                if marker and marker.group(1) == "begin":
-                    current = steps[int(marker.group(2))]
-                    print(f"  {current.name}...", file=sys.stderr, flush=True)
-                elif marker:
-                    step = steps[int(marker.group(2))]
-                    step.status = "pass" if marker.group(3) == "0" else "fail"
-                    step.seconds = int(marker.group(4))
-                    finish(step, verbose)
-                    current = None
-                elif line.startswith("@@pr_ready:timings:"):
-                    _, _, rest = line.partition("@@pr_ready:timings:")
-                    number, _, text = rest.partition(":")
-                    try:
-                        steps[int(number)].timings_lines.append(text.rstrip("\n"))
-                    except (ValueError, IndexError):
-                        pass
-                elif line.startswith("@@pr_ready:hint:"):
-                    print(line.removeprefix("@@pr_ready:hint:"), end="", file=sys.stderr, flush=True)
-                elif current is not None:
-                    current.output += line
-                    if verbose:
-                        print("    " + line, end="", file=sys.stderr)
-                elif verbose or host != "local":
+    with processes.output(command, cwd=ROOT, env=environment) as process:
+        if process is None:
+            return
+        for line in process.stdout:
+            marker = re.match(r"@@pr_ready:(begin|end):(\d+)(?::(\d+):(\d+))?$", line.strip())
+            if marker and marker.group(1) == "begin":
+                current = steps[int(marker.group(2))]
+                print(f"  {current.name}...", file=sys.stderr, flush=True)
+            elif marker:
+                step = steps[int(marker.group(2))]
+                step.status = "pass" if marker.group(3) == "0" else "fail"
+                step.seconds = int(marker.group(4))
+                finish(step, verbose)
+                current = None
+            elif line.startswith("@@pr_ready:timings:"):
+                _, _, rest = line.partition("@@pr_ready:timings:")
+                number, _, text = rest.partition(":")
+                try:
+                    steps[int(number)].timings_lines.append(text.rstrip("\n"))
+                except (ValueError, IndexError):
+                    pass
+            elif line.startswith("@@pr_ready:hint:"):
+                print(line.removeprefix("@@pr_ready:hint:"), end="", file=sys.stderr, flush=True)
+            elif current is not None:
+                current.output += line
+                if verbose:
                     print("    " + line, end="", file=sys.stderr)
-        except BaseException:  # its own session: Ctrl-C reaches only this process, so end the checks here
-            process_tree.kill(process)
-            raise
-        reaper.join()
+            elif verbose or host != "local":
+                print("    " + line, end="", file=sys.stderr)
     for step in steps:
         if step.status is None:
             step.status, step.detail = "fail", ("did not finish" if step.output else f"not run: {host} unreachable?")
             finish(step, verbose)
 
 
-def run_windows(steps, verbose, environment=None, python_processes=None):
+def run_windows(steps, verbose, environment=None, processes=None):
     """Run local checks directly on Windows without requiring a Unix shell. Each runs in its own job
     (tools/process_tree.py): what a check starts, a harness's game say, ends with it, or with this process."""
+    processes = processes or CheckProcesses()
     first_clippy = True
     for step in steps:
-        if python_processes is not None and python_processes.stopping.is_set():
+        if processes.stopping.is_set():
             return
         command = shlex.split(step.command)
         cwd = ROOT
@@ -1186,7 +1200,7 @@ def run_windows(steps, verbose, environment=None, python_processes=None):
             env.setdefault("CARGO_BUILD_JOBS", "4")
         scratch = None
         if step.name == "Python tests" and _is_parallel_python_tests(step):
-            run_python_tests(step, verbose, env, processes=python_processes)
+            run_python_tests(step, verbose, env, processes=processes)
             continue
         if step.name == "Public tree":
             command = [sys.executable, "tools/check_public_tree.py"]
@@ -1254,22 +1268,14 @@ def run_windows(steps, verbose, environment=None, python_processes=None):
         print(f"  {step.name}...", file=sys.stderr, flush=True)
         started = time.monotonic()
         try:
-            with process_tree.popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True, errors="replace") as process:
-                def release(process):
-                    # Signal the check's whole group before reaping its leader, which would otherwise hold the
-                    # output open through a surviving child (tools/process_tree.py).
-                    process_tree.wait(process)
-                    process_tree.ended(process)
-                # A daemon: interrupted, this process exits at once, and its jobs end the checks with it.
-                reaper = threading.Thread(target=release, args=(process,), daemon=True)
-                reaper.start()
+            with processes.output(command, cwd=cwd, env=env) as process:
+                if process is None:
+                    return
                 for line in process.stdout:
                     step.output += line
                     if verbose:
                         print("    " + line, end="", file=sys.stderr)
-                reaper.join()
-                status = process.returncode
+            status = process.returncode
             step.status = "pass" if status == 0 else "fail"
             if getattr(step, "timings", False):
                 step.timings_lines = collect_timings(step, env)
@@ -1298,18 +1304,25 @@ def run_checks(steps, host, verbose):
         run_script(beside + after, "local", verbose)
         run_script(on_host, host, verbose)
         return
-    python_processes = PythonTestProcesses()
-    python = threading.Thread(target=run_script, args=(beside, "local", verbose, python_processes))
+    processes = CheckProcesses()
+    startup_finished = threading.Event()
+
+    def run_local_checks():
+        startup_finished.wait()
+        run_script(beside, "local", verbose, processes)
+
+    local_checks = threading.Thread(target=run_local_checks)
     try:
-        python.start()
+        local_checks.start()
+        startup_finished.set()
         run_script(on_host, host, verbose)
-        python.join()
+        local_checks.join()
     except BaseException:
-        # Ctrl+C can reach this thread during start() as well as while the checks run.
-        # A thread that starts after cancellation will see the stop before launching a test.
-        python_processes.stop()
-        if python.is_alive():
-            python.join()
+        # An interrupt before start() returns releases the worker only after cancelling its checks.
+        processes.stopping.set()
+        startup_finished.set()
+        if local_checks.is_alive():
+            local_checks.join()
         raise
     run_script(after, "local", verbose)
 
