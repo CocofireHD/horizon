@@ -1024,7 +1024,13 @@ class PrReadyTests(unittest.TestCase):
             with self.subTest(verbose=verbose):
                 self.check_parallel_python_interrupt(verbose)
 
-    def check_parallel_python_interrupt(self, verbose):
+    def test_interrupt_during_python_check_thread_start_stops_the_tests(self):
+        self.check_parallel_python_interrupt(verbose=False, during_thread_start=True)
+
+    def test_interrupt_during_python_process_registration_stops_the_tree(self):
+        self.check_parallel_python_interrupt(verbose=False, during_process_start=True)
+
+    def check_parallel_python_interrupt(self, verbose, during_thread_start=False, during_process_start=False):
         with tempfile.TemporaryDirectory() as directory, socket.socket() as listener, contextlib.ExitStack() as cleanup:
             root = Path(directory)
             tests_dir = root / "tests"
@@ -1067,17 +1073,46 @@ class PrReadyTests(unittest.TestCase):
                     interrupt()
                 return checks(steps, *args)
 
-            # Verbose mode runs the tests on the main thread. In the default mode, Ctrl+C interrupts the
-            # main thread while the Python check runs in the background.
-            inject_interrupt = (
-                mock.patch.object(pr_ready.concurrent.futures, "as_completed", side_effect=lambda _: interrupt())
-                if verbose else mock.patch.object(pr_ready, "run_script", side_effect=interrupt_host)
-            )
-            with inject_interrupt, mock.patch.object(pr_ready, "ROOT", root), \
-                    mock.patch.object(pr_ready, "PYTHON_TEST_MAX_WORKERS", 1), \
+            background_threads = []
+            registrations_during_stop = []
+            if during_thread_start:
+                start = threading.Thread.start
+
+                def interrupt_thread_start(thread):
+                    start(thread)
+                    if threading.current_thread() is threading.main_thread():
+                        background_threads.append(thread)
+                        interrupt()
+
+                cleanup.enter_context(mock.patch.object(threading.Thread, "start", interrupt_thread_start))
+            elif verbose:
+                cleanup.enter_context(mock.patch.object(pr_ready.concurrent.futures, "as_completed",
+                                                        side_effect=lambda _: interrupt()))
+            else:
+                cleanup.enter_context(mock.patch.object(pr_ready, "run_script", side_effect=interrupt_host))
+
+            if during_process_start:
+                processes = pr_ready.PythonTestProcesses()
+                popen = pr_ready.process_tree.popen
+
+                def wait_to_register(command, **options):
+                    process = popen(command, **options)
+                    if command[-1] == "test_active.py":
+                        registrations_during_stop.append(processes.stopping.wait(10))
+                    return process
+
+                cleanup.enter_context(mock.patch.object(pr_ready, "PythonTestProcesses", return_value=processes))
+                cleanup.enter_context(mock.patch.object(pr_ready.process_tree, "popen", side_effect=wait_to_register))
+
+            with mock.patch.object(pr_ready, "ROOT", root), mock.patch.object(pr_ready, "PYTHON_TEST_MAX_WORKERS", 1), \
                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
                 pr_ready.run_checks([python_step, host_step], "local", verbose)
 
+            for thread in background_threads:
+                thread.join(12)
+                self.assertFalse(thread.is_alive())
+            if during_process_start:
+                self.assertEqual(registrations_during_stop, [True])
             self.assertEqual([path.name for path in (finished, queued) if path.exists()], [])
 
     def test_serial_python_tests_flag_uses_single_process_discovery(self):

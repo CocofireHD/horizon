@@ -1300,14 +1300,16 @@ def run_checks(steps, host, verbose):
         return
     python_processes = PythonTestProcesses()
     python = threading.Thread(target=run_script, args=(beside, "local", verbose, python_processes))
-    python.start()
     try:
+        python.start()
         run_script(on_host, host, verbose)
         python.join()
     except BaseException:
-        # Ctrl+C reaches this thread even when the Python checks run in the background.
+        # Ctrl+C can reach this thread during start() as well as while the checks run.
+        # A thread that starts after cancellation will see the stop before launching a test.
         python_processes.stop()
-        python.join()
+        if python.is_alive():
+            python.join()
         raise
     run_script(after, "local", verbose)
 
