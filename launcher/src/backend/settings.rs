@@ -715,11 +715,11 @@ impl Settings {
     }
 
     /// Saves the window's edits since its last successful save. Other fields come from disk.
-    pub fn save_changes(&self, baseline: &mut Self) -> Result<(), String> {
+    pub fn save_changes(&mut self, baseline: &mut Self) -> Result<(), String> {
         self.save_changes_in(&data_dir(), baseline)
     }
 
-    fn save_changes_in(&self, dir: &Path, baseline: &mut Self) -> Result<(), String> {
+    fn save_changes_in(&mut self, dir: &Path, baseline: &mut Self) -> Result<(), String> {
         use serde_json::Value;
 
         fn fields(settings: &Settings) -> Result<serde_json::Map<String, Value>, String> {
@@ -731,7 +731,7 @@ impl Settings {
 
         let before = fields(baseline)?;
         let after = fields(self)?;
-        Self::edit_in(dir, |saved| {
+        let saved = Self::edit_in(dir, |saved| {
             let mut merged = fields(saved)?;
             let selection_changed =
                 self.selected != baseline.selected || self.following != baseline.following;
@@ -747,6 +747,8 @@ impl Settings {
                         | "native_mod_consents"
                         | "native_consents_migrated"
                         | "effects"
+                        | "theme"
+                        | "accent"
                         | "theme_accents"
                 ) {
                     continue;
@@ -767,27 +769,81 @@ impl Settings {
             }
             let mut merged: Self =
                 serde_json::from_value(Value::Object(merged)).map_err(|e| e.to_string())?;
-            // Each effect switch and each theme's accent can be edited independently.
+            // Each effect switch can be edited independently.
             for (flag, _, _) in crate::effects::Effects::LIST {
                 let value = self.effects.get(flag);
                 if value != baseline.effects.get(flag) {
                     merged.effects.set(flag, value);
                 }
             }
-            merged.theme_accents.retain(|theme, _| {
-                !baseline.theme_accents.contains_key(theme)
-                    || self.theme_accents.contains_key(theme)
-            });
-            for (theme, accent) in &self.theme_accents {
-                if baseline.theme_accents.get(theme) != Some(accent) {
-                    merged.theme_accents.insert(theme.clone(), *accent);
-                }
-            }
+            merged.merge_theme_edits(baseline, self);
             *saved = merged;
             Ok(true)
         })?;
+        if self.theme != baseline.theme {
+            self.accent = saved.accent;
+            self.theme_accents = saved.theme_accents;
+        }
         *baseline = self.clone();
         Ok(())
+    }
+
+    fn merge_theme_edits(&mut self, baseline: &Self, window: &Self) {
+        use crate::themes::{accent_key, starting_accent};
+
+        let saved_theme = accent_key(self.theme.as_deref());
+        let old_window_theme = accent_key(baseline.theme.as_deref());
+        let window_theme = accent_key(window.theme.as_deref());
+        let switched = window.theme != baseline.theme;
+        // A theme switch remembers the departing color. Resetting the look clears it.
+        if switched
+            && saved_theme != window_theme
+            && (saved_theme != old_window_theme || window.theme_accents.contains_key(saved_theme))
+        {
+            self.theme_accents
+                .insert(saved_theme.to_owned(), self.accent);
+        }
+
+        self.theme_accents.retain(|theme, _| {
+            !baseline.theme_accents.contains_key(theme) || window.theme_accents.contains_key(theme)
+        });
+        for (theme, &accent) in &window.theme_accents {
+            // Switching stores the departing theme's displayed color. A stale copy of
+            // that color is not a new edit.
+            let before = if theme == old_window_theme {
+                Some(baseline.accent)
+            } else {
+                baseline.theme_accents.get(theme).copied()
+            };
+            if before != Some(accent) {
+                if theme == saved_theme {
+                    self.accent = accent;
+                }
+                self.theme_accents.insert(theme.clone(), accent);
+            }
+        }
+        if switched {
+            if saved_theme != window_theme {
+                self.accent = starting_accent(window.theme.as_deref(), &self.theme_accents);
+            }
+            self.theme.clone_from(&window.theme);
+        }
+
+        // Selecting another theme loads its color. Only a separate color change should
+        // replace the latest choice for that theme.
+        let before = if window_theme == old_window_theme {
+            baseline.accent
+        } else {
+            starting_accent(window.theme.as_deref(), &baseline.theme_accents)
+        };
+        if window.accent != before {
+            if window_theme == accent_key(self.theme.as_deref()) {
+                self.accent = window.accent;
+            } else {
+                self.theme_accents
+                    .insert(window_theme.to_owned(), window.accent);
+            }
+        }
     }
 
     fn lock(dir: &Path) -> Result<fs::File, String> {
@@ -843,6 +899,80 @@ mod tests {
         assert!(!saved.show_outdated_versions);
         assert!(saved.effects.glow);
         assert!(!saved.effects.sheen);
+    }
+
+    #[test]
+    fn stale_window_remembers_its_accent_under_its_own_theme() {
+        use crate::themes::{starting_accent, Accent};
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        let mut window = Settings {
+            theme: Some("first_light".into()),
+            accent: Accent::RED,
+            theme_accents: [("nord".into(), Accent::BLUE)].into(),
+            ..Settings::default()
+        };
+        window.save_in(dir).unwrap();
+        let mut baseline = window.clone();
+        Settings::edit_in(dir, |saved| {
+            saved
+                .theme_accents
+                .insert("first_light".into(), Accent::RED);
+            saved.theme = Some("nord".into());
+            saved.accent = Accent::BLUE;
+            Ok(true)
+        })
+        .unwrap();
+
+        window.accent = Accent::GREEN;
+        window.save_changes_in(dir, &mut baseline).unwrap();
+
+        let saved = Settings::load_from(&dir.join("settings.json"));
+        assert_eq!(saved.theme.as_deref(), Some("nord"));
+        assert_eq!(saved.accent, Accent::BLUE);
+        assert_eq!(
+            starting_accent(Some("first_light"), &saved.theme_accents),
+            Accent::GREEN
+        );
+    }
+
+    #[test]
+    fn stale_window_switches_themes_using_the_latest_accents() {
+        use crate::themes::{starting_accent, Accent};
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        let mut window = Settings {
+            theme: Some("first_light".into()),
+            accent: Accent::RED,
+            theme_accents: [("nord".into(), Accent::BLUE)].into(),
+            ..Settings::default()
+        };
+        window.save_in(dir).unwrap();
+        let mut baseline = window.clone();
+        Settings::edit_in(dir, |saved| {
+            saved.accent = Accent::GREEN;
+            saved.theme_accents.insert("nord".into(), Accent::TEAL);
+            Ok(true)
+        })
+        .unwrap();
+
+        window
+            .theme_accents
+            .insert("first_light".into(), Accent::RED);
+        window.theme = Some("nord".into());
+        window.accent = Accent::BLUE;
+        window.save_changes_in(dir, &mut baseline).unwrap();
+
+        let saved = Settings::load_from(&dir.join("settings.json"));
+        assert_eq!(saved.theme.as_deref(), Some("nord"));
+        assert_eq!(saved.accent, Accent::TEAL);
+        assert_eq!(window.accent, Accent::TEAL);
+        assert_eq!(
+            starting_accent(Some("first_light"), &saved.theme_accents),
+            Accent::GREEN
+        );
     }
 
     #[test]
