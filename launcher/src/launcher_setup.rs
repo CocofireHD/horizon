@@ -60,6 +60,7 @@ impl Launcher {
             }
         })
         .detach();
+        let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
         let mut settings = Settings::load();
         startup::after_first_frame(window, startup::cleanup_updates);
         if migration_error.is_some() {
@@ -115,11 +116,6 @@ impl Launcher {
             })
             .collect();
         settings.keep_installed_selection(&installed);
-        // The one-time migration from the global native permission: mods turned on now are
-        // grandfathered per-mod, so only a new or changed native mod asks again.
-        if horizon_launcher::native_status::migrate_native_consents(&mut settings) {
-            let _ = settings.save();
-        }
         // Pin the window's chrome (macOS title bar) to the choice before the theme reads
         // `window.appearance()`, so both draw the same look.
         titlebar::apply_appearance(window, settings.appearance);
@@ -270,6 +266,7 @@ impl Launcher {
                     .map(|err| tr(&err).to_string())
             }),
             cert_focus: cx.focus_handle(),
+            settings_baseline: settings.clone(),
             settings,
             settings_save_error: migration_error,
             links: backend::Links::default(),
@@ -468,12 +465,21 @@ impl Launcher {
                 self.settings_save_error = Some(error);
                 return false;
             }
-            self.settings.selection_from(&Settings::load());
+            self.use_saved_selection(&Settings::load());
             self.settings.instance_versions_migrated = true;
+            self.settings_baseline.instance_versions_migrated = true;
             self.reload_instances();
         }
-        self.settings_save_error = self.settings.save().err();
+        self.settings_save_error = self
+            .settings
+            .save_changes(&mut self.settings_baseline)
+            .err();
         self.settings_save_error.is_none()
+    }
+
+    pub(crate) fn use_saved_selection(&mut self, saved: &Settings) {
+        self.settings.selection_from(saved);
+        self.settings_baseline.selection_from(saved);
     }
 
     pub(crate) fn settings_save_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
