@@ -121,17 +121,24 @@ def collect_hashes(node, out=None):
 
 
 def _side_stats(run_docs):
-    """Pool every repeat sample per phase across one side's runs."""
+    """Pool samples for one side and identify decoded runs without samples."""
     pooled = {}
     hashes = set()
     wars = []
-    for doc, wall in run_docs:
+    empty_runs = []
+    for run_number, (doc, wall) in enumerate(run_docs, start=1):
+        if doc is None:
+            continue
+        run_samples = {}
         if isinstance(doc, dict):
             hashes |= collect_hashes(doc)
-            for phase, stats in collect_phases(doc).items():
-                pooled.setdefault(phase, []).extend(stats.get("samples") or [])
+            run_samples = {phase: stats["samples"] or [] for phase, stats in collect_phases(doc).items()}
             if wall is not None:
                 wars.append(wall)
+        if not any(run_samples.values()):
+            empty_runs.append(run_number)
+        for phase, samples in run_samples.items():
+            pooled.setdefault(phase, []).extend(samples)
     phases = {}
     for phase, samples in pooled.items():
         med, mad, ratio = median_mad(samples)
@@ -143,18 +150,19 @@ def _side_stats(run_docs):
             "n_runs_samples": len(samples),
         }
     wmed, wmad, _ = median_mad(wars)
-    return {"phases": phases, "hashes": sorted(hashes), "wall": {"samples": wars, "median": wmed, "mad": wmad}}
+    summary = {"phases": phases, "hashes": sorted(hashes), "wall": {"samples": wars, "median": wmed, "mad": wmad}}
+    return summary, empty_runs
 
 
-def compare_results(base_docs, branch_docs):
+def compare_results(base_docs, branch_docs, *, allow_hash_change=False):
     """base_docs/branch_docs: list of (parsed_json_or_None, wall_seconds).
 
     Returns (report_dict, exit_code). Exit 2 = a run failed or produced no
     parsed phase samples; 3 = a side's output_hash changed across repeats;
-    4 = base/branch hashes differ; 0 = clean.
+    4 = base/branch hashes differ (unless allow_hash_change); 0 = clean.
     """
-    base = _side_stats(base_docs)
-    branch = _side_stats(branch_docs)
+    base, base_empty_runs = _side_stats(base_docs)
+    branch, branch_empty_runs = _side_stats(branch_docs)
     code = 0
     for name, side in (("base", base), ("branch", branch)):
         if len(side["hashes"]) > 1:
@@ -163,25 +171,28 @@ def compare_results(base_docs, branch_docs):
     if base["hashes"] and branch["hashes"] and base["hashes"] != branch["hashes"]:
         log(f"ERROR: output_hash mismatch base={base['hashes']} branch={branch['hashes']}")
         if code == 0:
-            code = 4
+            if allow_hash_change:
+                log("output_hash mismatch downgraded by --allow-hash-change")
+            else:
+                code = 4
     if any(doc is None for doc, _wall in base_docs) or any(doc is None for doc, _wall in branch_docs):
         log("ERROR: one or more runs failed (nonzero exit or unparsed stdout); rejecting them")
         if code == 0:
             code = 2
-    def _has_samples(side):
-        return any(phase.get("samples") for phase in side["phases"].values())
-
-    if (not base_docs or not branch_docs or not base["phases"] or not branch["phases"]
-            or not _has_samples(base) or not _has_samples(branch)):
-        log("ERROR: a side has no runs, no parsed phases, or no phase samples; "
-            "not a successful measurement")
+    for name, empty_runs in (("base", base_empty_runs), ("branch", branch_empty_runs)):
+        if empty_runs:
+            log(f"ERROR: {name} runs {empty_runs} have no phase samples; incomplete measurement")
+            if code == 0:
+                code = 2
+    if not base_docs or not branch_docs:
+        log("ERROR: a side has no runs; not a successful measurement")
         if code == 0:
             code = 2
     rows = {}
     for phase in sorted(set(base["phases"]) | set(branch["phases"])):
         b, t = base["phases"].get(phase), branch["phases"].get(phase)
         row = {"base": b, "branch": t, "delta_pct": None}
-        if b and t and b["median"]:
+        if b and t and b["median"] and t["median"] is not None:
             row["delta_pct"] = (t["median"] - b["median"]) / b["median"] * 100.0
         rows[phase] = row
     return {"base": base, "branch": branch, "phases": rows}, code
@@ -565,7 +576,9 @@ def compare_from_results(results_dir, tag, extra_meta, remote_ok=True):
     base_docs, branch_docs = load_run_docs(results_dir)
     if not base_docs and not branch_docs:
         log(f"ERROR: no pair*.stdout runs found in {results_dir}")
-    report, code = compare_results(base_docs, branch_docs)
+    report, code = compare_results(
+        base_docs, branch_docs, allow_hash_change=extra_meta.get("allow_hash_change", False),
+    )
     callgrind = None
     cg_failed = False
     bf, tf = results_dir / "callgrind-base.out", results_dir / "callgrind-branch.out"
@@ -594,9 +607,6 @@ def compare_from_results(results_dir, tag, extra_meta, remote_ok=True):
             callgrind = {"callgrind": compare_callgrind(
                 bf.read_text(errors="replace"), tf.read_text(errors="replace"), "callgrind")}
     print_table(report, callgrind)
-    if code == 4 and extra_meta.get("allow_hash_change"):
-        log("output_hash mismatch downgraded by --allow-hash-change")
-        code = 0
     if cg_failed and code == 0:
         code = 2
     if not remote_ok and code == 0:
