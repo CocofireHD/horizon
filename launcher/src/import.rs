@@ -17,6 +17,7 @@ use crate::export::{FILES, FOLDERS};
 use crate::instances::{self, Instance};
 use crate::packs;
 use horizon_port_pack::zip_intake::{self, Archive};
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -24,6 +25,8 @@ use std::path::{Component, Path, PathBuf};
 const INDEX: &str = "modrinth.index.json";
 /// The `.mrpack` folders copied into the game folder; `server-overrides/` is a server's.
 const OVERRIDES: [&str; 2] = ["overrides/", "client-overrides/"];
+/// Bound repeated per-file work, including downloads rejected during verification.
+const MAX_DOWNLOAD_SOURCES: usize = 5;
 type Fetch = fn(&FileRef, &Path, &dyn Fn(f32)) -> Result<PathBuf, String>;
 
 /// What a dropped file is.
@@ -200,7 +203,7 @@ pub fn import_into(
     if what(file)? != Dropped::Instance {
         return Err(format!("{} is not a shared instance.", name_of(file)));
     }
-    import_any(file, progress, create, false, MAX_IMPORT)
+    import_any(file, progress, create, false, MAX_IMPORT, download::fetch)
 }
 
 /// A `.mrpack`'s index.
@@ -216,7 +219,7 @@ pub fn import_mrpack_into(
     create: &dyn Fn(&str) -> Result<Instance, String>,
 ) -> Result<Instance, String> {
     mrpack_index(file)?;
-    import_any(file, progress, create, true, MAX_IMPORT)
+    import_any(file, progress, create, true, MAX_IMPORT, download::fetch)
 }
 
 /// [`import_into`] without asking what the file is, into a Java instance when `java`, with at most
@@ -227,6 +230,7 @@ fn import_any(
     create: &dyn Fn(&str) -> Result<Instance, String>,
     java: bool,
     limit: u64,
+    fetch: Fetch,
 ) -> Result<Instance, String> {
     let mut zip = open(file)?;
     let mrpack = zip.index_for_name(INDEX).is_some();
@@ -270,7 +274,7 @@ fn import_any(
         java,
         progress,
         limit,
-        download::fetch,
+        fetch,
     );
     if let Err(e) = filled {
         let _ = fs::remove_dir_all(&home);
@@ -317,12 +321,14 @@ fn fetch_listed(
     progress: &dyn Fn(&str, f32),
     fetch: Fetch,
 ) -> Result<PathBuf, String> {
+    let mut seen = HashSet::new();
     let mut urls = entry["downloads"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(serde_json::Value::as_str)
-        .filter(|url| !url.is_empty());
+        .filter(|url| !url.is_empty() && seen.insert(*url))
+        .take(MAX_DOWNLOAD_SOURCES);
     let mut file = FileRef {
         url: urls.next().unwrap_or_default().into(),
         name: to.file_name().unwrap().to_string_lossy().into_owned(),
