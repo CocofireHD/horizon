@@ -240,13 +240,28 @@ impl Settings {
 
     /// Remember an explicit approval; merely finding an installed toolchain never grants it.
     pub fn allow_native_mods(&mut self) -> Result<(), String> {
-        self.native_mods_allowed_at = Some(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|error| error.to_string())?
-                .as_secs(),
-        );
-        self.save()
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs();
+        self.edit_consents(|saved| saved.native_mods_allowed_at = Some(now))
+    }
+
+    /// Edits the saved native-mod permission and takes the result: a stale copy of the other
+    /// settings, or of a consent revoked elsewhere, is never written back.
+    pub(crate) fn edit_consents(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), String> {
+        let saved = Self::edit(|saved| {
+            change(saved);
+            Ok(true)
+        })?;
+        self.take_consents(saved);
+        Ok(())
+    }
+
+    fn take_consents(&mut self, from: Self) {
+        self.native_mods_allowed_at = from.native_mods_allowed_at;
+        self.native_mod_consents = from.native_mod_consents;
+        self.native_consents_migrated = from.native_consents_migrated;
     }
 
     /// Whether the player consented to native mod `id` as it now stands: the recorded digest
@@ -269,17 +284,15 @@ impl Settings {
     /// Record consent to each of `mods` (`id`, file digest) as it now stands, and the global
     /// first-use permission with it; saved before returning.
     pub fn record_native_mod_consents(&mut self, mods: &[(String, String)]) -> Result<(), String> {
-        if self.native_mods_allowed_at.is_none() {
-            self.native_mods_allowed_at = Some(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|error| error.to_string())?
-                    .as_secs(),
-            );
-        }
-        self.record_consents(mods);
-        self.native_consents_migrated = true;
-        self.save()
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs();
+        self.edit_consents(|saved| {
+            saved.native_mods_allowed_at.get_or_insert(now);
+            saved.record_consents(mods);
+            saved.native_consents_migrated = true;
+        })
     }
 
     /// Grandfather `mods` (`id`, file digest) on the migration from the global permission:
@@ -777,6 +790,10 @@ impl Settings {
                 }
             }
             merged.merge_theme_edits(baseline, self);
+            // A migration the disk refused at startup: only the mods turned on then count.
+            if self.native_consents_migrated && !merged.native_consents_migrated {
+                merged.take_consents(self.clone());
+            }
             *saved = merged;
             Ok(true)
         })?;
@@ -810,7 +827,7 @@ impl Settings {
         for (theme, &accent) in &window.theme_accents {
             // Switching stores the departing theme's displayed color. A stale copy of
             // that color is not a new edit.
-            let before = if theme == old_window_theme {
+            let before = if switched && theme == old_window_theme {
                 Some(baseline.accent)
             } else {
                 baseline.theme_accents.get(theme).copied()
@@ -973,6 +990,60 @@ mod tests {
             starting_accent(Some("first_light"), &saved.theme_accents),
             Accent::GREEN
         );
+    }
+
+    #[test]
+    fn an_unrelated_save_keeps_the_accent_picked_after_returning_to_a_theme() {
+        use crate::themes::Accent;
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        // Back on nord, which still remembers the color it had when it was last left.
+        let mut window = Settings {
+            theme: Some("nord".into()),
+            accent: Accent::BLUE,
+            theme_accents: [("nord".into(), Accent::BLUE)].into(),
+            ..Settings::default()
+        };
+        window.save_in(dir).unwrap();
+        let mut baseline = window.clone();
+        window.accent = Accent::GREEN;
+        window.save_changes_in(dir, &mut baseline).unwrap();
+        window.keep_versions = Some(6);
+        window.save_changes_in(dir, &mut baseline).unwrap();
+
+        let saved = Settings::load_from(&dir.join("settings.json"));
+        assert_eq!(saved.accent, Accent::GREEN);
+        assert_eq!(saved.keep_versions, Some(6));
+    }
+
+    #[test]
+    fn a_window_save_keeps_a_revoked_consent_revoked_and_finishes_a_failed_migration() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        let digest = ("helper".to_string(), "0".repeat(64));
+        let mut window = Settings::default();
+        window.save_in(dir).unwrap();
+        let mut baseline = window.clone();
+        // The disk refused the migration at startup, so it stands in memory only.
+        window.native_mods_allowed_at = Some(1);
+        window.grandfather_native_mods(std::slice::from_ref(&digest));
+        window.save_changes_in(dir, &mut baseline).unwrap();
+        let file = dir.join("settings.json");
+        let saved = Settings::load_from(&file);
+        assert!(saved.native_consents_migrated && saved.native_mod_consented(&digest.0, &digest.1));
+
+        Settings::edit_in(dir, |saved| {
+            saved.native_mods_allowed_at = None;
+            saved.native_mod_consents.clear();
+            Ok(true)
+        })
+        .unwrap();
+        window.keep_versions = Some(6);
+        window.save_changes_in(dir, &mut baseline).unwrap();
+        let saved = Settings::load_from(&file);
+        assert_eq!(saved.native_mods_allowed_at, None);
+        assert!(saved.native_mod_consents.is_empty());
     }
 
     #[test]
