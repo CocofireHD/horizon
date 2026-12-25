@@ -125,6 +125,99 @@ class ProcessTests(unittest.TestCase):
                     let mut builder = (ChildCommand::new("not-run"));
                     builder.status().unwrap();
                 }
+                struct Reply;
+                impl Reply { fn status(&self) {} }
+                #[test] fn loop_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    for builder in [Reply] { builder.status(); }
+                    drop(builder);
+                }
+                #[test] fn match_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) { Some(builder) => builder.status(), None => {} }
+                    drop(builder);
+                }
+                #[test] fn match_guard_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) if { builder.status(); true } => {},
+                        _ => {}
+                    }
+                }
+                #[test] fn loop_pattern_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    for (ref builder, _) in [(Reply, 0)] { (&builder).status(); }
+                }
+                #[test] fn loop_restores_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for builder in [Reply] { builder.status(); }
+                    builder.status().unwrap();
+                }
+                #[test] fn independent_block_after_loop() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for builder in [Reply] { builder.status(); }
+                    { builder.status().unwrap(); }
+                }
+                #[test] fn loop_unrelated_pattern() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for reply in [Reply] { builder.status().unwrap(); }
+                }
+                #[test] fn match_restores_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match Some(Reply) { Some(builder) => builder.status(), None => {} }
+                    builder.status().unwrap();
+                }
+                #[test] fn match_other_arm_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) => { builder.status(); }
+                        None => { builder.status().unwrap(); }
+                    }
+                }
+                #[test] fn loop_iterable_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    for builder in { builder.status().unwrap(); [Reply] } { builder.status(); }
+                }
+                #[test] fn match_scrutinee_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match { builder.status().unwrap(); Some(Reply) } {
+                        Some(builder) => builder.status(), None => {}
+                    }
+                }
+                struct Container { builder: Reply }
+                #[test] fn field_name_does_not_shadow_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match (Container { builder: Reply }) {
+                        Container { builder: reply } => { builder.status().unwrap(); reply.status(); }
+                    }
+                }
+                #[test] fn nested_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) => {
+                            for builder in [Reply] { builder.status(); }
+                            builder.status();
+                        }
+                        None => {}
+                    }
+                }
+                #[test] fn guard_uses_outer() {
+                    let mut builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(reply) if { builder.status().unwrap(); true } => reply.status(),
+                        _ => {}
+                    }
+                }
+                #[test] fn local_inside_shadow() {
+                    let builder = ChildCommand::new("not-run");
+                    match Some(Reply) {
+                        Some(builder) => {
+                            let mut builder = ChildCommand::new("not-run");
+                            builder.status().unwrap();
+                        }
+                        None => {}
+                    }
+                }
                 #[test] fn builder_only() {
                     let _builder = ChildCommand::new("not-run");
                     UiCommand::new().status();
@@ -174,10 +267,13 @@ class ProcessTests(unittest.TestCase):
             )
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("10 unignored tests start a process", result.stdout)
+        self.assertIn("20 unignored tests start a process", result.stdout)
         for name in ("direct", "alias_status", "alias_output", "alias_nested",
                      "alias_local", "borrowed_builder", "grouped_constructor", "nested_constructor",
-                     "grouped_binding", "module_alias"):
+                     "grouped_binding", "module_alias", "loop_restores_outer", "loop_unrelated_pattern",
+                     "match_restores_outer", "match_other_arm_uses_outer", "local_inside_shadow",
+                     "loop_iterable_uses_outer", "match_scrutinee_uses_outer",
+                     "field_name_does_not_shadow_outer", "guard_uses_outer", "independent_block_after_loop"):
             self.assertIn(f"test `{name}` starts a process (runs a Command)", result.stdout)
 
     def test_the_committed_tree_has_no_process_starting_unit_test(self):

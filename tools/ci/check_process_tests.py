@@ -118,6 +118,94 @@ def command_alias_scopes(source):
     return names, resolves
 
 
+def pattern_scopes(values, ends, size):
+    """Recognize lexical shadows in for-loop bodies and match arms (including their guards).
+
+    Only explicit pattern bindings are needed here; the checker does not infer a pattern
+    binding's type. Skip nested groups while locating the enclosing expression delimiters.
+    """
+    starts, stops = {}, {}
+
+    def top_level(start, stop):
+        while start < stop:
+            yield start
+            start = ends.get(start, start + 1)
+
+    def shadow(start, stop, visible_from, visible_to):
+        names = {values[i]: False for i in range(start, stop) if values[i].isidentifier()
+                 and values[i] not in {"mut", "ref", "_", "true", "false"}
+                 and values[i - 1] not in {"::", "."}
+                 and values[i + 1] not in {"::", ":", "(", "{"}}
+        if names and visible_from < visible_to:
+            starts.setdefault(visible_from, []).append(names)
+            stops[visible_to] = stops.get(visible_to, 0) + 1
+
+    def arms(opening):
+        stop = ends[opening] - 1
+        # The direct tokens of a match body contain its arrows. Nested matches
+        # are handled separately, not mistaken for arms of this match.
+        direct = list(top_level(opening + 1, stop))
+        if not any(values[i] == "=>" for i in direct):
+            return False
+        arm = 0
+        while arm < len(direct):
+            arrow = next((j for j in range(arm, len(direct)) if values[direct[j]] in {"=>", ","}), None)
+            if arrow is None or values[direct[arrow]] != "=>":
+                break
+            guard = next((direct[j] for j in range(arm, arrow) if values[direct[j]] == "if"), direct[arrow])
+            value = arrow + 1
+            if value == len(direct):
+                break
+            end = value
+            while end < len(direct):
+                at = direct[end]
+                if values[at] == ",":
+                    break
+                if values[at] == "=>":
+                    # An unsupported comma-less compound arm: do not extend
+                    # the preceding pattern into the next arm.
+                    return True
+                end += 1
+                if values[at] == "{" and (end == len(direct) or
+                        values[direct[end]] not in {".", "?", "(", "[", "+", "-", "*", "/", "%", "&", "|",
+                                                    "^", "<", ">", "=", "==", "!", "as", "else"}):
+                    # Block-valued arms can omit the comma.
+                    break
+            visible_to = direct[end] if end < len(direct) else stop
+            shadow(direct[arm], guard, guard if guard != direct[arrow] else direct[value], visible_to)
+            arm = end + (end < len(direct) and values[direct[end]] == ",")
+        return True
+
+    seen_matches = set()
+    for i in reversed(range(size)):
+        if values[i] == "for":
+            separator = next((j for j in top_level(i + 1, size)
+                              if values[j] in {"in", "{", ";", "}", "=>"}), None)
+            if separator is None or values[separator] != "in":
+                continue
+            opening = next((j for j in top_level(separator + 1, size)
+                            if values[j] in {"{", ";", "}", "=>"}), None)
+            if opening is None or values[opening] != "{" or opening not in ends:
+                continue
+            # A block-valued iterable is evaluated before the pattern binds.
+            # Only peel such a block when the iterable starts as a block
+            # expression; a separate block following a normal loop is not its body.
+            if values[separator + 1] in {"{", "if", "match", "loop", "unsafe", "async", "const"}:
+                following = ends[opening]
+                if values[following] != "{" or following not in ends:
+                    continue  # More complex iterable expression: don't guess.
+                opening = following
+            shadow(i + 1, separator, opening + 1, ends[opening] - 1)
+        elif values[i] == "match":
+            for j in top_level(i + 1, size):
+                if values[j] in {";", "}", "=>", ","}:
+                    break
+                if values[j] == "{" and j in ends and j not in seen_matches and arms(j):
+                    seen_matches.add(j)
+                    break
+    return starts, stops
+
+
 def command_alias_activity(body, body_start, names, resolves):
     """Find a finishing call and any builder calls on known command alias receivers."""
     tokens = list(RUST_TOKEN.finditer(body))
@@ -128,6 +216,7 @@ def command_alias_activity(body, body_start, names, resolves):
             groups.append(i)
         elif value in (")", "]", "}") and groups:
             ends[groups.pop()] = i + 1
+    starts, stops = pattern_scopes(values, ends, len(tokens))
     bindings, builder_calls = [{}], set()
 
     def expression(start):
@@ -179,6 +268,9 @@ def command_alias_activity(body, body_start, names, resolves):
         return after is not None and not closing, False
 
     for i, value in enumerate(values[:len(tokens)]):
+        for _ in range(stops.get(i, 0)):
+            bindings.pop()
+        bindings.extend(starts.get(i, ()))
         if value == "{":
             bindings.append({})
         elif value == "}" and len(bindings) > 1:
