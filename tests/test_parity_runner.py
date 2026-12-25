@@ -2782,7 +2782,19 @@ class WorkspaceManifestTests(unittest.TestCase):
                 "crates/horizon-client/Cargo.toml": client, "crates/horizon-command/Cargo.toml": command, "Cargo.lock": lock}
         self.assertEqual(self.verdict(base, head), set(head))
 
-    def test_changed_lists_a_harness_when_its_cargo_target_is_repointed(self):
+    def test_changed_lists_a_harness_when_its_cargo_target_changes(self):
+        probe = '\n[[bin]]\nname = "horizon-noise-parity"\npath = "src/bin/noise_parity.rs"\n'
+        target_changes = {
+            "path": ("noise_parity.rs", "density_parity.rs"),
+            "name": ("horizon-noise-parity", "horizon-noise-probe"),
+            "addition": (probe, probe + probe.replace('"horizon-noise-parity"', '"horizon-noise-probe"')),
+            "removal": (probe, ""),
+        }
+        for change, (old, new) in target_changes.items():
+            with self.subTest(change=change):
+                self.check_changed_lists_a_harness(old, new)
+
+    def check_changed_lists_a_harness(self, old, new):
         manifest_path = "crates/horizon-core/Cargo.toml"
         manifest = ('[package]\nname = "horizon-core"\n\n'
                     '[[bin]]\nname = "horizon-noise-parity"\npath = "src/bin/noise_parity.rs"\n\n'
@@ -2805,8 +2817,7 @@ class WorkspaceManifestTests(unittest.TestCase):
                 subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + str(root / "no-hooks"),
                                 *command], cwd=root, capture_output=True, check=True)
-            (root / manifest_path).write_text(manifest.replace("noise_parity.rs", "density_parity.rs"),
-                                              encoding="utf-8")
+            (root / manifest_path).write_text(manifest.replace(old, new), encoding="utf-8")
             state_dir.mkdir()
             state = state_dir / "state.json"
             state.write_text(json.dumps({"hashes": {}, "harnesses": {

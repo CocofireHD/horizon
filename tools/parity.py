@@ -2224,22 +2224,36 @@ def workspace_only_manifests(changed, base):
             lock_packages(git_show(base, "Cargo.lock")) != lock_packages((ROOT / "Cargo.lock").read_text(encoding="utf-8")):
         return set()
     before, after = set(), set()
+    added_targets, removed_targets = [], []
+    new_crate_targets, deleted_crate_targets = [], []
     for path in manifests:
         if path == "Cargo.lock":
             continue
         old = git_show(base, path)
         manifest = ROOT / path
         new = manifest.read_text(encoding="utf-8") if manifest.exists() else None
-        if old is not None and new is not None:
-            try:
-                old_targets, new_targets = manifest_targets(old), manifest_targets(new)
-            except (tomllib.TOMLDecodeError, KeyError, TypeError):
-                return set()  # cannot establish that the existing targets are unchanged
-            # A split can move a target to another manifest. A target that stays can change what Cargo builds.
+        try:
+            old_targets, new_targets = manifest_targets(old or ""), manifest_targets(new or "")
+        except (tomllib.TOMLDecodeError, KeyError, TypeError):
+            return set()  # cannot establish that the target definitions are unchanged
+        if old is None:
+            new_crate_targets.extend(new_targets.items())
+        elif new is None:
+            deleted_crate_targets.extend(old_targets.items())
+        else:
             if any(old_targets[key] != new_targets[key] for key in old_targets.keys() & new_targets.keys()):
                 return set()
+            added_targets.extend((key, new_targets[key]) for key in new_targets.keys() - old_targets.keys())
+            removed_targets.extend((key, old_targets[key]) for key in old_targets.keys() - new_targets.keys())
         before.update(manifest_lines(old))
         after.update(manifest_lines(new))
+    # A split can move an unchanged target into a new crate or out of a deleted one.
+    # Match each definition once so unrelated additions or removals still select affected harnesses.
+    for changes, split_targets in ((removed_targets, new_crate_targets), (added_targets, deleted_crate_targets)):
+        for target in changes:
+            if target not in split_targets:
+                return set()
+            split_targets.remove(target)
     # Workspace crates' features that a changed line defines or turns on: they change what compiles of that crate's
     # sources, which is fine only where every source naming them changed too (a split: the crate's files are new).
     gated = set()
