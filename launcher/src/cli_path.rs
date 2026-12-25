@@ -161,7 +161,7 @@ fn strip_shell_comment(line: &str) -> &str {
                 prev_ws = false;
             }
             '#' if !in_single && !in_double && prev_ws => return &line[..i],
-            c => prev_ws = c.is_whitespace(),
+            c => prev_ws = c.is_whitespace() || matches!(c, ';' | '&' | '|'),
         }
     }
     line
@@ -175,7 +175,7 @@ enum PathValue {
 }
 
 /// Check the entries in one assignment value or argument list, keeping quoted spaces.
-fn value_mentions_dir(value: &str, dir: &str, kind: PathValue) -> bool {
+fn value_mentions_dir(value: &str, dir: &str, kind: PathValue, mut quote: Option<char>) -> bool {
     let matches_entry = |entry: &str, home_alias| {
         let entry = entry.trim_end_matches('/');
         entry == dir
@@ -186,7 +186,6 @@ fn value_mentions_dir(value: &str, dir: &str, kind: PathValue) -> bool {
                 ))
     };
     let mut entry = String::new();
-    let mut quote = None;
     let mut home_alias = false;
     let mut chars = value.chars().peekable();
     while let Some(mut ch) = chars.next() {
@@ -229,43 +228,86 @@ fn value_mentions_dir(value: &str, dir: &str, kind: PathValue) -> bool {
     matches_entry(&entry, home_alias)
 }
 
-fn path_mentions_dir(code: &str, dir: &str) -> bool {
-    for (marker, kind) in [
-        ("PATH=", PathValue::Assignment),
-        ("PATH+=", PathValue::Assignment),
-        ("path=(", PathValue::Words),
-        ("path+=(", PathValue::Words),
-    ] {
-        if code.match_indices(marker).any(|(at, _)| {
-            (at == 0
-                || code[..at]
-                    .ends_with(|ch: char| ch.is_whitespace() || matches!(ch, ';' | '&' | '|')))
-                && value_mentions_dir(&code[at + marker.len()..], dir, kind)
-        }) {
-            return true;
+/// Split complete shell words or simple statements without splitting quoted values or arrays.
+fn shell_parts(code: &str, separator: impl Fn(char) -> bool) -> impl Iterator<Item = &str> {
+    let mut chars = code.char_indices();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let rest = code.get(start..)?;
+        let mut quote = None;
+        let mut depth = 0usize;
+        while let Some((at, ch)) = chars.next() {
+            match (quote, ch) {
+                (Some(q), _) if q == ch => quote = None,
+                (None, '\'' | '"') => quote = Some(ch),
+                (None | Some('"'), '\\') => {
+                    chars.next();
+                }
+                (None, '(') => depth += 1,
+                (None, ')') => depth = depth.saturating_sub(1),
+                (None, _) if depth == 0 && separator(ch) => {
+                    let part = &code[start..at];
+                    start = at + ch.len_utf8();
+                    return Some(part);
+                }
+                _ => {}
+            }
         }
+        start = code.len() + 1;
+        Some(rest)
+    })
+}
+
+fn command_mentions_dir(code: &str, dir: &str) -> bool {
+    let mut words = shell_parts(code, char::is_whitespace)
+        .filter(|word| !word.is_empty())
+        .peekable();
+    words.next_if(|word| matches!(*word, "then" | "else"));
+    if words.next_if_eq(&"fish_add_path").is_some() {
+        return words.any(|word| value_mentions_dir(word, dir, PathValue::Words, None));
+    }
+    if words.next_if_eq(&"set").is_some() {
+        // Fish `set [-gx ...] PATH ...` or `set [-U ...] fish_user_paths ...`.
+        let kind = match words.find(|word| !word.starts_with('-')) {
+            Some("PATH") => PathValue::FishPath,
+            Some("fish_user_paths") => PathValue::Words,
+            _ => return false,
+        };
+        return words.any(|word| value_mentions_dir(word, dir, kind, None));
     }
 
-    let Some((command, args)) = code.trim_start().split_once(char::is_whitespace) else {
-        return false;
-    };
-    if command == "fish_add_path" {
-        return value_mentions_dir(args, dir, PathValue::Words);
-    }
-    if command == "set" {
-        // Fish `set [-gx ...] PATH ...` or `set [-U ...] fish_user_paths ...`.
-        let mut rest = args.trim_start();
-        while let Some((word, tail)) = rest.split_once(char::is_whitespace) {
-            rest = tail.trim_start();
-            match word {
-                "PATH" => return value_mentions_dir(rest, dir, PathValue::FishPath),
-                "fish_user_paths" => return value_mentions_dir(rest, dir, PathValue::Words),
-                option if option.starts_with('-') => {}
-                _ => break,
+    let exported = words
+        .next_if(|word| matches!(*word, "export" | "typeset" | "declare"))
+        .is_some();
+    for word in words {
+        if !exported && !word.contains('=') {
+            break;
+        }
+        let quote = word
+            .chars()
+            .next()
+            .filter(|ch| exported && matches!(ch, '\'' | '"'));
+        let word = if quote.is_some() { &word[1..] } else { word };
+        for (marker, kind) in [
+            ("PATH=", PathValue::Assignment),
+            ("PATH+=", PathValue::Assignment),
+            ("path=(", PathValue::Words),
+            ("path+=(", PathValue::Words),
+        ] {
+            if word
+                .strip_prefix(marker)
+                .is_some_and(|value| value_mentions_dir(value, dir, kind, quote))
+            {
+                return true;
             }
         }
     }
     false
+}
+
+fn path_mentions_dir(code: &str, dir: &str) -> bool {
+    shell_parts(code, |ch| matches!(ch, ';' | '&' | '|'))
+        .any(|command| command_mentions_dir(command, dir))
 }
 
 /// Whether `bytes` already puts `dir` (or the usual `$HOME/.local/bin`) on the PATH.
@@ -632,6 +674,9 @@ mod tests {
         let dir = Path::new("/home/me here/.local/bin");
         for line in [
             r#"export PATH="$PATH:${HOME}/.local/bin/""#,
+            r#"export "PATH=$HOME/.local/bin:$PATH""#,
+            "set -gx EDITOR vim; fish_add_path --path ~/.local/bin",
+            "true; set -U fish_user_paths ~/.local/bin",
             r#"PATH+=":/home/me here/.local/bin/""#,
             "PATH=/home/me\\ here/.local/bin:$PATH",
             r#"path+=("$HOME"/.local/bin/ $path)"#,
@@ -647,6 +692,10 @@ mod tests {
             r#"export PATH="/other/home/me here/.local/bin:$PATH""#,
             r#"export PATH="/home/me here/.local/bin :$PATH""#,
             r#"export PATH="$PATH" OTHER="$HOME/.local/bin""#,
+            "export NOTE='example PATH=$HOME/.local/bin goes here'",
+            "echo ' PATH=$HOME/.local/bin'",
+            "set -gx EDITOR 'one; fish_add_path --path ~/.local/bin'",
+            "set -gx EDITOR vim;# fish_add_path --path ~/.local/bin",
             "export PATH='$HOME/.local/bin':$PATH",
             "path=(~/.local/bin-old $path) # ~/.local/bin",
             "fish_add_path --path $HOME/.local/bin/tools",
@@ -773,6 +822,26 @@ mod tests {
         );
         assert_eq!(install_in(&exe, &home, "zsh", None).unwrap().startup, None);
         assert_eq!(fs::read(&profile).unwrap(), after_install);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installing_preserves_profiles_that_already_add_the_path() {
+        let home = tempfile::tempdir().unwrap();
+        let exe = home.path().join("horizon-launcher");
+        fs::write(&exe, "").unwrap();
+        for (shell, text) in [
+            ("/bin/zsh", "export \"PATH=$HOME/.local/bin:$PATH\"\n"),
+            ("/bin/fish", "true; fish_add_path --path ~/.local/bin\n"),
+        ] {
+            let profile = startup_file(shell, home.path());
+            fs::create_dir_all(profile.parent().unwrap()).unwrap();
+            fs::write(&profile, text).unwrap();
+
+            let installed = install_in(&exe, home.path(), shell, None).unwrap();
+            assert_eq!(installed.startup, None);
+            assert_eq!(fs::read(&profile).unwrap(), text.as_bytes());
+        }
     }
 
     #[cfg(unix)]
