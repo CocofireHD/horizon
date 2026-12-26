@@ -29,25 +29,26 @@ fn filled(cx: i32, cz: i32, biome: u16) -> Chunk {
 }
 
 #[test]
-#[ignore = "daily"]
 fn mixed_section_tints_include_an_edited_block_across_the_chunk_edge() {
-    use crate::chunk::BLOCK_BIOME_STRATEGY;
-    use horizon_core::paletted::PalettedContainer;
-
-    let biomes = biomes();
+    let (plain, altered) = (0x20_4060, 0xD0_B090);
+    let biomes = Biomes::from_jsons(&[
+        (
+            "minecraft:plains",
+            serde_json::json!({"effects": {"water_color": plain}}),
+        ),
+        (
+            "minecraft:swamp",
+            serde_json::json!({"effects": {"water_color": altered}}),
+        ),
+    ]);
     let plains = biomes.id("minecraft:plains");
     let swamp = biomes.id("minecraft:swamp");
     let mut west = filled(0, 0, plains);
     let east = filled(1, 0, plains);
-    let mut edited = PalettedContainer::new(BLOCK_BIOME_STRATEGY, u32::from(plains));
-    edited.set(8 << 4 | 15, u32::from(swamp));
-    west.install_block_biomes(64, edited);
+    west.set_biome_block(15, 64, 8, swamp);
 
-    let plain = biomes.get(plains).water;
-    let altered = biomes.get(swamp).water;
-    assert_ne!(plain, altered);
-    let channel = |shift: u32| ((plain >> shift & 255) * 8 + (altered >> shift & 255)) / 9;
-    let blend = channel(16) << 16 | channel(8) << 8 | channel(0);
+    // One altered sample and eight plain samples, averaged per RGB channel.
+    let blend = 0x33_4C65;
     let zoom = BiomeZoom::new(0);
 
     let mut region = [[None; 3]; 3];

@@ -506,8 +506,8 @@ impl Game<'_> {
         // Clamp before conversion to preserve signed block-coordinate extremes.
         let min_qy = world.shape.min_y >> 2;
         let max_qy = (world.shape.max_y() - 1) >> 2;
-        let qy = qy.clamp(min_qy, max_qy);
-        Some(chunk.quart_source_biome(qx, qy, qz))
+        let y = qy.clamp(min_qy, max_qy) << 2;
+        Some(chunk.biome(qx << 2, y, qz << 2))
     }
 
     /// The authoritative server's `LevelReader.getBiome`, including parked levels.

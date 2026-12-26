@@ -4,6 +4,7 @@
 use horizon_client_core::block_entity_nbt::WAITING_LOOT;
 use horizon_core::nbt::{Compound, Tag};
 use horizon_core::paletted::{Kind, PalettedContainer, Strategy};
+use horizon_simd::prefetch::prefetch_read;
 use horizon_world::registry::BlockStateId;
 use std::sync::atomic::{AtomicI16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -1029,6 +1030,26 @@ impl ColumnCensus {
             + self.column_bytes
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EntityRead {
+    Ready,
+    Unreadable,
+    Damaged,
+}
+
+/// The steps of [`Chunk::prefetch_blocks`], in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockPrefetch {
+    /// The chunk's own fields.
+    Record,
+    /// The section list and the surface heights.
+    Lists,
+    /// The block storage of the sections up to the surface.
+    Sections,
+    /// Those sections' palettes.
+    Palettes,
+}
+
 #[derive(Clone)]
 pub struct Chunk {
     pub x: i32,
@@ -1036,8 +1057,6 @@ pub struct Chunk {
     /// The minimum block Y of `sections[0]` (the layout's when it was made).
     min_y: i32,
     pub sections: Vec<Arc<Section>>,
-    /// Noise cells still read by neighbouring legacy sections after a block edit.
-    legacy_quart_biomes: Option<Arc<std::collections::BTreeMap<usize, PalettedContainer>>>,
     /// `Heightmap.Types.WORLD_SURFACE` per column (`z << 4 | x`): one above
     /// the highest non-air block, or the column's minimum Y. Built on the first read; a
     /// `set` that can move a column's surface marks that column, found again on its next read.
@@ -1071,6 +1090,9 @@ pub struct Chunk {
     pub saved: Option<Arc<ChunkExtras>>,
     /// Validated container limits, rebuilt on chunk admission and extras writes.
     pub container_stack_limits: std::collections::HashMap<(i32, i32, i32), u32>,
+    /// The entity record read with this column. A speculative read belongs
+    /// only to its result until the streamer accepts it.
+    pub entity_read: EntityRead,
     /// Entities read from a save (vanilla entity NBT), spawned on arrival.
     pub entities: Vec<horizon_core::nbt::Tag>,
     /// Structure starts reaching into this chunk (`structures.References`):
@@ -1194,7 +1216,6 @@ impl Chunk {
             z,
             min_y: layout.min_y(),
             sections,
-            legacy_quart_biomes: None,
             surface: Heights::default(),
             motion_blocking: Heights::default(),
             lit: false,
@@ -1202,6 +1223,7 @@ impl Chunk {
             fresh: false,
             generated: false,
             generated_entities: 0,
+            entity_read: EntityRead::Ready,
             block_entities: Vec::new(),
             block_entity_revisions: Vec::new(),
             block_names: Vec::new(),
@@ -1259,6 +1281,50 @@ impl Chunk {
             Some(section) => section.get(index(x, y, z)),
             None => 0,
         }
+    }
+    /// Starts loading what a block read at a random height below the surface goes through. Each
+    /// stage reads what the one before it loads, so call them in order, some work apart.
+    #[inline]
+    pub fn prefetch_blocks(&self, stage: BlockPrefetch) {
+        match stage {
+            BlockPrefetch::Record => {
+                prefetch_read(&self.min_y);
+                prefetch_read(&self.sections);
+                prefetch_read(&self.surface);
+            }
+            BlockPrefetch::Lists => {
+                prefetch_read(self.sections.as_slice());
+                if self.surface.uniform.load(Ordering::Relaxed) == 0
+                    && let Some(heights) = self.surface.heights.get()
+                {
+                    prefetch_read(&**heights);
+                }
+            }
+            BlockPrefetch::Sections => {
+                for section in self.sections_below_surface() {
+                    prefetch_read(&section.blocks);
+                }
+            }
+            BlockPrefetch::Palettes => {
+                for section in self.sections_below_surface() {
+                    section.blocks.prefetch_palette();
+                }
+            }
+        }
+    }
+    /// The sections up to about the surface: one column's height stands for the chunk's, and
+    /// a map not built yet for none. Only a guess at what to prefetch.
+    fn sections_below_surface(&self) -> &[Arc<Section>] {
+        let uniform = self.surface.uniform.load(Ordering::Relaxed);
+        let top = if uniform != 0 {
+            i32::from(uniform as u16 as i16)
+        } else if let Some(heights) = self.surface.heights.get() {
+            i32::from(heights[0].load(Ordering::Relaxed))
+        } else {
+            return &[];
+        };
+        let count = (top.saturating_sub(self.min_y).max(0) >> 4) as usize + 1;
+        &self.sections[..count.min(self.sections.len())]
     }
     /// The block storage of the section holding `y`, with its section number.
     #[inline]
@@ -1593,13 +1659,9 @@ impl Chunk {
         self.sections.iter().map(|s| s.heap_bytes()).sum::<usize>()
     }
     /// Adds this column's heap bytes to `census` by what holds them. A
-    /// section or retained biome map shared with another column counts once:
-    /// `seen` holds their allocation addresses, used only for identity.
-    pub fn census(
-        &self,
-        census: &mut ColumnCensus,
-        seen: &mut crate::fast_hash::FxHashSet<*const Section>,
-    ) {
+    /// section shared with another column (`share_uniform`, or a copy not yet
+    /// written to) counts once: `seen` holds the sections counted so far.
+    pub fn census(&self, census: &mut ColumnCensus, seen: &mut crate::fast_hash::FxHashSet<usize>) {
         census.columns += 1;
         census.sections += self.sections.len();
         census.column_bytes += std::mem::size_of::<Self>()
@@ -1609,20 +1671,8 @@ impl Chunk {
             .filter(|map| map.heights.get().is_some())
             .count()
             * std::mem::size_of::<[i16; 256]>();
-        if let Some(palettes) = &self.legacy_quart_biomes
-            && seen.insert(Arc::as_ptr(palettes).cast())
-        {
-            // Count the Arc header, the map record and its live entries and palette storage.
-            census.biome_bytes += 2 * std::mem::size_of::<usize>()
-                + std::mem::size_of_val(palettes.as_ref())
-                + palettes.len() * std::mem::size_of::<(usize, PalettedContainer)>()
-                + palettes
-                    .values()
-                    .map(PalettedContainer::heap_bytes)
-                    .sum::<usize>();
-        }
         for section in &self.sections {
-            if !seen.insert(Arc::as_ptr(section)) {
+            if !seen.insert(Arc::as_ptr(section) as usize) {
                 continue;
             }
             census.unique_sections += 1;
@@ -1678,9 +1728,9 @@ impl Chunk {
         let y0 = (qy0 << 2).clamp(min_y, max_y);
         let y1 = (qy1 << 2).clamp(min_y, max_y);
         let s0 = (y0.wrapping_sub(self.min_y).clamp(0, max_rel) >> 4) as usize;
-        let b0 = self.quart_source_palette(s0).single_value()?;
+        let b0 = self.sections[s0].biomes.single_value()?;
         let s1 = (y1.wrapping_sub(self.min_y).clamp(0, max_rel) >> 4) as usize;
-        if s0 != s1 && self.quart_source_palette(s1).single_value() != Some(b0) {
+        if s0 != s1 && self.sections[s1].biomes.single_value() != Some(b0) {
             return None;
         }
         Some(b0 as u16)
@@ -1698,90 +1748,27 @@ impl Chunk {
             .or_else(|| self.sections.last())
             .is_some_and(|s| s.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes)
     }
-    /// The original quart palette of a section converted to block biomes in place.
-    pub fn legacy_quart_palette(&self, section: usize) -> Option<&PalettedContainer> {
-        self.legacy_quart_biomes
-            .as_ref()
-            .and_then(|sources| sources.get(&section))
-    }
-    /// Keep a section's original quart palette for adjacent legacy lookups.
-    pub fn restore_legacy_quart_palette(&mut self, section: usize, palette: PalettedContainer) {
-        debug_assert!(section < self.sections.len());
-        debug_assert_eq!(palette.strategy().kind, Kind::Biomes);
-        Arc::make_mut(
-            self.legacy_quart_biomes
-                .get_or_insert_with(Default::default),
-        )
-        .insert(section, palette);
-    }
-    fn quart_source_palette(&self, section: usize) -> &PalettedContainer {
-        self.legacy_quart_palette(section)
-            .unwrap_or(&self.sections[section].biomes)
-    }
-    /// The noise cell sampled by a legacy Voronoi lookup. Block palettes without
-    /// a legacy source use the biome at the centre of the requested quart cell.
-    pub fn quart_source_biome(&self, qx: i32, qy: i32, qz: i32) -> u16 {
-        let quart_y = qy
-            .saturating_sub(self.min_y >> 2)
-            .clamp(0, self.sections.len() as i32 * 4 - 1);
-        let palette = self.quart_source_palette((quart_y >> 2) as usize);
-        let [x, y, z] = [qx & 3, quart_y & 3, qz & 3];
-        let index = if palette.strategy().kind == Kind::BlockBiomes {
-            (4 * y + 2) << 8 | (4 * z + 2) << 4 | (4 * x + 2)
-        } else {
-            y << 4 | z << 2 | x
-        };
-        palette.get(index as usize) as u16
-    }
-    /// Replace the section's block biomes, retaining the source for legacy neighbours.
-    pub fn install_block_biomes(&mut self, y: i32, palette: PalettedContainer) {
-        let index = (y - self.min_y) as usize >> 4;
-        let section = Arc::make_mut(&mut self.sections[index]);
-        debug_assert_eq!(palette.strategy().kind, Kind::BlockBiomes);
-        let source = std::mem::replace(&mut section.biomes, palette);
-        if source.strategy().kind == Kind::Biomes {
-            self.restore_legacy_quart_palette(index, source);
+    /// Sets one block's biome. Expand an older quart palette before the first block edit.
+    pub fn set_biome_block(&mut self, x: i32, y: i32, z: i32, biome: u16) {
+        let y = y - self.min_y;
+        let section = Arc::make_mut(&mut self.sections[(y >> 4) as usize]);
+        if section.biomes.strategy().kind != horizon_core::paletted::Kind::BlockBiomes {
+            let values: [u32; 4096] = std::array::from_fn(|i| section.biome_at_block(i));
+            section.biomes = PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &values);
         }
-    }
-    /// The retained noise value of a column-relative quart cell, when it has one.
-    pub fn legacy_quart_cell(&self, qx: i32, qy: i32, qz: i32) -> Option<u16> {
-        let palette = self.legacy_quart_palette((qy >> 2) as usize)?;
-        let index = (qy & 3) << 4 | (qz & 3) << 2 | (qx & 3);
-        Some(palette.get(index as usize) as u16)
-    }
-    /// Restore the noise value separately from a converted section's block values.
-    pub fn set_legacy_quart_cell(&mut self, qx: i32, qy: i32, qz: i32, biome: u16) {
-        if let Some(palettes) = &mut self.legacy_quart_biomes
-            && let Some(palette) = Arc::make_mut(palettes).get_mut(&((qy >> 2) as usize))
-        {
-            let index = (qy & 3) << 4 | (qz & 3) << 2 | (qx & 3);
-            palette.set(index as usize, u32::from(biome));
-        }
-    }
-    /// The block biomes in a quart cell, when the section stores one biome per block.
-    pub fn biome_cell_blocks(&self, qx: i32, qy: i32, qz: i32) -> Option<[u16; 64]> {
-        let biomes = &self.sections.get((qy >> 2) as usize)?.biomes;
-        (biomes.strategy().kind == Kind::BlockBiomes)
-            .then(|| std::array::from_fn(|i| biomes.get(quart_block_index(qx, qy, qz, i)) as u16))
-    }
-    /// Restore a block-resolution cell without modifying its retained noise biome.
-    pub fn restore_biome_cell_blocks(&mut self, qx: i32, qy: i32, qz: i32, blocks: [u16; 64]) {
-        let biomes = &mut Arc::make_mut(&mut self.sections[(qy >> 2) as usize]).biomes;
-        debug_assert_eq!(biomes.strategy().kind, Kind::BlockBiomes);
-        for (i, biome) in blocks.into_iter().enumerate() {
-            biomes.set(quart_block_index(qx, qy, qz, i), u32::from(biome));
-        }
+        let index = (y & 15) << 8 | (z & 15) << 4 | (x & 15);
+        section.biomes.set(index as usize, u32::from(biome));
     }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     /// A column holding a biome per block takes it in each of the cell's 64 blocks.
     pub fn set_biome_cell(&mut self, qx: i32, qy: i32, qz: i32, biome: u16) {
-        self.set_legacy_quart_cell(qx, qy, qz, biome);
         let section = Arc::make_mut(&mut self.sections[(qy >> 2) as usize]);
         if section.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes {
+            let [x, y, z] = [qx & 3, qy & 3, qz & 3].map(|q| q * 4);
             for i in 0..64 {
-                section
-                    .biomes
-                    .set(quart_block_index(qx, qy, qz, i), u32::from(biome));
+                let (dx, dy, dz) = (i & 3, i >> 4, i >> 2 & 3);
+                let at = (y + dy) << 8 | (z + dz) << 4 | (x + dx);
+                section.biomes.set(at as usize, u32::from(biome));
             }
             return;
         }
@@ -1790,11 +1777,6 @@ impl Chunk {
             u32::from(biome),
         );
     }
-}
-
-fn quart_block_index(qx: i32, qy: i32, qz: i32, i: usize) -> usize {
-    let [x, y, z] = [qx, qy, qz].map(|q| ((q & 3) * 4) as usize);
-    (y + (i >> 4)) << 8 | (z + (i >> 2 & 3)) << 4 | (x + (i & 3))
 }
 
 /// [`Chunk::biome`] over a detached column snapshot.
@@ -2498,26 +2480,16 @@ mod tests {
     }
 
     #[test]
-    fn block_biome_edits_preserve_noise_for_neighbouring_legacy_sections() {
+    fn editing_one_block_preserves_neighbouring_legacy_biomes() {
         let mut chunk = Chunk::with_layout(-1, 0, ColumnLayout::new(-16, 32).unwrap());
         chunk.set_biome_cell(3, 4, 0, 7);
 
-        // A resolved section can disagree with the original quart at both an
-        // edited block and a block near a Voronoi boundary.
-        let mut biomes = PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0);
-        biomes.set(1 << 8 | 2 << 4 | 13, 9);
-        biomes.set(1 << 8 | 2 << 4 | 11, 7);
-        chunk.install_block_biomes(0, biomes);
+        chunk.set_biome_block(-3, 1, 2, 9);
 
         assert_eq!(chunk.biome(-3, 1, 2), 9);
-        assert_eq!(chunk.biome(-5, 1, 2), 7);
+        assert_eq!(chunk.biome(-2, 1, 2), 7);
+        assert_eq!(chunk.biome(-5, 1, 2), 0);
         assert_eq!(chunk.biome(-3, -1, 2), 0);
-        assert_eq!(chunk.quart_source_biome(-1, 0, 0), 7);
-        assert_eq!(chunk.quart_source_biome(-2, 0, 0), 0);
-
-        chunk.set_biome_cell(3, 4, 0, 11);
-        assert_eq!(chunk.quart_source_biome(-1, 0, 0), 11);
-        assert_eq!(chunk.biome(-3, 1, 2), 11);
     }
 
     #[cfg(test)]
