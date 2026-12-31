@@ -434,6 +434,7 @@ pub fn install_reviewed_resource_pack(
         home,
         &|kind| kind.folder().expect("plan keeps folder kinds"),
         progress,
+        false,
     )
 }
 
@@ -501,6 +502,7 @@ pub fn install(
         home,
         &|kind| kind.folder().expect("plan keeps folder kinds"),
         progress,
+        false,
     )
 }
 
@@ -541,10 +543,12 @@ pub(super) fn put(
     home: &Path,
     folder: &dyn Fn(Kind) -> &'static str,
     progress: &dyn Fn(&str, f32),
+    check_fabric: bool,
 ) -> Result<Vec<Entry>, String> {
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let mut installed = Installed::load(home)?;
     let mut done = Vec::new();
+    let mut staged = Vec::new();
     for step in steps {
         let p = &step.project;
         let old = installed.find(p.source, &p.id).cloned();
@@ -628,14 +632,32 @@ pub(super) fn put(
             .entries
             .retain(|e| !(e.source == p.source && e.project == p.id));
         installed.entries.push(entry.clone());
-        installed.publish(
-            home,
-            previous.as_deref(),
-            Some((&target, &path)),
-            None,
-            false,
-        )?;
+        if check_fabric {
+            // Keep every download alive until we can check the final set of
+            // jars. A rejected add-on must not leave a dependency downgraded.
+            staged.push((stage, previous, target, path));
+        } else {
+            installed.publish(
+                home,
+                previous.as_deref(),
+                Some((&target, &path)),
+                None,
+                false,
+            )?;
+        }
         done.push(entry);
+    }
+    if !staged.is_empty() {
+        let changes: Vec<_> = staged
+            .iter()
+            .map(|(_, old, target, path)| FileChange {
+                old: old.as_deref(),
+                new: Some((target.as_str(), path.as_path())),
+                directory: false,
+            })
+            .collect();
+        super::java_instance::check_dependencies(home, &changes)?;
+        installed.publish_batch(home, &changes, None)?;
     }
     Ok(done)
 }

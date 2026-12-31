@@ -123,6 +123,103 @@ fn home(name: &str) -> PathBuf {
 
 const NONE: &dyn Fn(&str, f32) = &|_, _| {};
 
+fn fabric_jar(metadata: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(metadata.as_bytes()).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+impl Fake {
+    fn fabric(&mut self, project: &str, number: &str, needs: &[&str], metadata: &str) {
+        self.release(project, Kind::Mod, number, &["1.21.1"], &["fabric"], needs);
+        let body = fabric_jar(metadata);
+        let file = &mut self.versions.get_mut(project).unwrap()[0].files[0];
+        file.size = body.len() as u64;
+        file.sha512 = Some(format!("{:x}", sha2::Sha512::digest(&body)));
+        self.bytes.insert(file.url.clone(), body);
+    }
+}
+
+#[test]
+fn a_fabric_pin_conflict_rejects_the_whole_install_before_replacing_jars() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.fabric(
+        "base",
+        "13",
+        &[],
+        r#"{"id":"sodium","version":"0.8.13+mc1.21.1"}"#,
+    );
+    fake.fabric("iris", "1", &[], r#"{"id":"iris","version":"1"}"#);
+    fake.versions.get_mut("iris").unwrap()[0].pinned = vec![("base".into(), "base@13".into())];
+    install(&fake, &t, &fake.project("iris").unwrap(), home, NONE).unwrap();
+    let before = fs::read(home.join(installed::MANIFEST)).unwrap();
+    fake.fabric("other", "1", &[], r#"{"id":"other","version":"1"}"#);
+    fake.fabric(
+        "base",
+        "15",
+        &[],
+        r#"{"id":"sodium","version":"0.8.15+mc1.21.1"}"#,
+    );
+    fake.fabric(
+        "extra",
+        "1",
+        &["other", "base"],
+        r#"{
+        "id":"sodium-extra","version":"0.9.7","depends":{"sodium":"0.8.15+mc1.21.1"}
+    }"#,
+    );
+    let addon = fake.project("extra").unwrap();
+    let error = install(&fake, &t, &addon, home, NONE).unwrap_err();
+    for part in ["sodium-extra", "sodium 0.8.15", "0.8.13"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(fs::read(home.join(installed::MANIFEST)).unwrap(), before);
+    assert!(!home.join("mods/other-1.jar").exists());
+    assert!(!home.join("mods/extra-1.jar").exists());
+    assert!(home.join("mods/base-13.jar").is_file());
+
+    remove(home, "iris").unwrap();
+    install(&fake, &t, &addon, home, NONE).unwrap();
+    assert!(!home.join("mods/base-13.jar").exists());
+    assert!(home.join("mods/base-15.jar").is_file());
+    assert!(home.join("mods/extra-1.jar").is_file());
+}
+
+#[test]
+fn fabric_updates_respect_enabled_manual_mods_and_alternative_ranges() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    fs::create_dir(home.join("mods")).unwrap();
+    let jar = home.join("mods/manual.jar");
+    fs::write(
+        &jar,
+        fabric_jar(
+            r#"{
+        "id":"manual","version":"1","depends":{"lib":["1.x",">=2.1 <3"]}
+    }"#,
+        ),
+    )
+    .unwrap();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.fabric("lib", "2", &[], r#"{"id":"lib","version":"2.2.0"}"#);
+    let lib = fake.project("lib").unwrap();
+    install(&fake, &t, &lib, home, NONE).unwrap();
+    fake.fabric("lib", "3", &[], r#"{"id":"lib","version":"3.0.0"}"#);
+    let error = install(&fake, &t, &lib, home, NONE).unwrap_err();
+    assert!(error.contains("manual"), "{error}");
+    assert!(home.join("mods/lib-2.jar").exists());
+    fs::rename(jar, home.join("mods/manual.jar.disabled")).unwrap();
+    install(&fake, &t, &lib, home, NONE).unwrap();
+    assert!(home.join("mods/lib-3.jar").exists());
+}
+
 #[test]
 fn picks_the_newest_file_for_the_version_and_loader() {
     let mut fake = Fake::default();

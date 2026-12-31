@@ -7,6 +7,9 @@ use crate::i18n::trf;
 use std::collections::HashMap;
 use std::path::Path;
 
+mod fabric;
+pub(super) use fabric::check_dependencies;
+
 /// How deep required dependencies are followed.
 const MAX_DEPTH: usize = 4;
 
@@ -340,7 +343,8 @@ pub fn install(
     let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
     let steps = plan_with(source, target, project, held(home, &project.id)?)?;
     let folder = |kind| target.folder(kind).expect("plan checks every kind");
-    installed::put(source, steps, home, &folder, progress)
+    let check_fabric = target.loader.as_deref() == Some("fabric") && project.kind == Kind::Mod;
+    installed::put(source, steps, home, &folder, progress, check_fabric)
 }
 
 /// Both names at once are ambiguous. Neither can safely be discarded.
