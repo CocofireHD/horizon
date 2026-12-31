@@ -18,7 +18,8 @@ fn loot_binds_world_pack_tags_to_unfiltered_biomes_and_structures() {
     write(
         "packs/upper/pack.mcmeta",
         r#"{"pack":{"description":"upper"},"filter":{"block":[
-            {"namespace":"demo","path":"^worldgen/(biome|structure)/nested/hidden[.]json$"}
+            {"namespace":"demo","path":"^worldgen/biome/nested/hidden[.]json$"},
+            {"namespace":"demo","path":"^worldgen/structure/nested/hidden[.]json$"}
         ]}}"#,
     );
     for kind in ["worldgen/biome", "worldgen/structure"] {
