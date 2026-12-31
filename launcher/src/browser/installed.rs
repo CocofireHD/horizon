@@ -549,6 +549,7 @@ pub(super) fn put(
     let mut installed = Installed::load(home)?;
     let mut done = Vec::new();
     let mut staged = Vec::new();
+    let mut released = std::collections::HashSet::new();
     for step in steps {
         let p = &step.project;
         let old = installed.find(p.source, &p.id).cloned();
@@ -570,7 +571,9 @@ pub(super) fn put(
         let relative = format!("{folder_name}/{name}");
         let owner = installed.entries.iter().find(|e| e.file == relative);
         let ours = owner.is_some_and(|e| e.source == p.source && e.project == p.id);
-        if (owner.is_some() || home.join(&relative).exists()) && !ours {
+        if !ours
+            && (owner.is_some() || (!released.contains(&relative) && home.join(&relative).exists()))
+        {
             return Err(match owner {
                 Some(e) => format!(
                     "{relative} belongs to {}, installed from the browser.",
@@ -598,6 +601,7 @@ pub(super) fn put(
                 .try_exists()
                 .map_err(|e| e.to_string())?
                 && previous.as_ref() != Some(&disabled)
+                && !released.contains(&disabled)
             {
                 return Err(format!("{disabled}: {}", std::io::ErrorKind::AlreadyExists));
             }
@@ -635,6 +639,7 @@ pub(super) fn put(
         if check_fabric {
             // Keep every download alive until we can check the final set of
             // jars. A rejected add-on must not leave a dependency downgraded.
+            released.extend(previous.clone());
             staged.push((stage, previous, target, path));
         } else {
             installed.publish(

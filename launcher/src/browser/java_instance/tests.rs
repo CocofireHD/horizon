@@ -124,11 +124,20 @@ fn home(name: &str) -> PathBuf {
 const NONE: &dyn Fn(&str, f32) = &|_, _| {};
 
 fn fabric_jar(metadata: &str) -> Vec<u8> {
+    fabric_bundle(metadata, None)
+}
+
+fn fabric_bundle(metadata: &str, nested: Option<&[u8]>) -> Vec<u8> {
     use std::io::{Cursor, Write};
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
         .unwrap();
     zip.write_all(metadata.as_bytes()).unwrap();
+    if let Some(bytes) = nested {
+        zip.start_file("nested.jar", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
     zip.finish().unwrap().into_inner()
 }
 
@@ -141,6 +150,61 @@ impl Fake {
         file.sha512 = Some(format!("{:x}", sha2::Sha512::digest(&body)));
         self.bytes.insert(file.url.clone(), body);
     }
+}
+
+#[test]
+fn fabric_batch_can_reuse_a_filename_released_by_a_dependency_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.release("lib", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    install(&fake, &t, &fake.project("lib").unwrap(), home, NONE).unwrap();
+    fake.release("lib", Kind::Mod, "2", &["1.21.1"], &["fabric"], &[]);
+    fake.release("addon", Kind::Mod, "1", &["1.21.1"], &["fabric"], &["lib"]);
+    fake.versions.get_mut("addon").unwrap()[0].files[0].name = "lib-1.jar".into();
+    install(&fake, &t, &fake.project("addon").unwrap(), home, NONE).unwrap();
+    assert_eq!(fs::read(home.join("mods/lib-1.jar")).unwrap(), b"addon 1");
+    assert_eq!(fs::read(home.join("mods/lib-2.jar")).unwrap(), b"lib 2");
+}
+
+#[test]
+fn fabric_defers_to_loader_for_alternative_providers_and_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join("mods")).unwrap();
+    fs::write(
+        home.join("mods/lib.jar"),
+        fabric_jar(r#"{"id":"lib","version":"1"}"#),
+    )
+    .unwrap();
+    let addon = home.join("download");
+    let changes = [installed::FileChange {
+        old: None,
+        new: Some(("mods/addon.jar", &addon)),
+        directory: false,
+    }];
+    let metadata =
+        r#"{"id":"addon","version":"1","depends":{"lib":">=2"},"jars":[{"file":"nested.jar"}]}"#;
+    for bundled in [
+        r#"{"id":"lib","version":"2"}"#,
+        r#"{"id":"compat","version":"2","provides":["lib"]}"#,
+    ] {
+        fs::write(&addon, fabric_bundle(metadata, Some(&fabric_jar(bundled)))).unwrap();
+        check_dependencies(home, &changes).unwrap();
+    }
+    let unrelated = fabric_jar(r#"{"id":"other","version":"2"}"#);
+    fs::write(&addon, fabric_bundle(metadata, Some(&unrelated))).unwrap();
+    assert!(check_dependencies(home, &changes)
+        .unwrap_err()
+        .contains("lib >=2"));
+    fs::create_dir(home.join("config")).unwrap();
+    fs::write(
+        home.join("config/fabric_loader_dependencies.json"),
+        r#"{"version":1,"overrides":{"addon":{"depends":{}}}}"#,
+    )
+    .unwrap();
+    check_dependencies(home, &changes).unwrap();
 }
 
 #[test]

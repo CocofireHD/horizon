@@ -3,11 +3,13 @@
 //! and versions we cannot compare to Fabric Loader.
 use super::installed::{checked, FileChange};
 use crate::i18n::trf;
+use horizon_port_pack::{entry::Budget, zip_intake};
 use semver::Version;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::io::{Cursor, Read, Seek};
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
 struct Metadata {
@@ -15,7 +17,16 @@ struct Metadata {
     version: String,
     #[serde(default)]
     depends: BTreeMap<String, Requirement>,
+    #[serde(default)]
+    provides: Vec<String>,
+    #[serde(default)]
+    jars: Vec<Nested>,
     environment: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Nested {
+    file: String,
 }
 
 #[derive(Deserialize)]
@@ -26,12 +37,59 @@ enum Requirement {
 }
 
 fn metadata(path: &Path) -> Option<Metadata> {
-    let mut jar = horizon_port_pack::zip_intake::open(fs::File::open(path).ok()?).ok()?;
+    let mut jar = zip_intake::open(fs::File::open(path).ok()?).ok()?;
+    let info = read_metadata(&mut jar, &mut Budget::new(1 << 20))?;
+    (info.environment.as_deref() != Some("server")).then_some(info)
+}
+
+fn read_metadata(
+    jar: &mut zip_intake::Archive<impl Read + Seek>,
+    budget: &mut Budget,
+) -> Option<Metadata> {
     let entry = jar.by_name("fabric.mod.json").ok()?;
     let size = entry.size();
-    let text = horizon_port_pack::entry::read_text(entry, size, 1 << 20).ok()?;
-    let info: Metadata = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    (info.environment.as_deref() != Some("server")).then_some(info)
+    let text = budget.read_text(entry, size, 1 << 20).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+// Only inflate bundled jars on a potential rejection. If discovery is incomplete
+// or exceeds the shared budget, let Loader choose the providers itself.
+fn alternatives(jars: &[(PathBuf, Metadata)]) -> Option<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    let mut budget = Budget::new(64 << 20);
+    for (path, info) in jars {
+        ids.extend(info.provides.iter().cloned());
+        if !info.jars.is_empty() {
+            let mut jar = zip_intake::open(fs::File::open(path).ok()?).ok()?;
+            nested_ids(&mut jar, &info.jars, &mut ids, &mut budget, 8)?;
+        }
+    }
+    Some(ids)
+}
+
+fn nested_ids(
+    jar: &mut zip_intake::Archive<impl Read + Seek>,
+    nested: &[Nested],
+    ids: &mut BTreeSet<String>,
+    budget: &mut Budget,
+    depth: usize,
+) -> Option<()> {
+    for child in nested {
+        let remaining = depth.checked_sub(1)?;
+        let entry = jar.by_name(&child.file).ok()?;
+        let size = entry.size();
+        let bytes = budget
+            .read(entry, size, horizon_port_pack::entry::MAX_FILE)
+            .ok()?;
+        let mut archive = zip_intake::open(Cursor::new(bytes)).ok()?;
+        let info = read_metadata(&mut archive, budget)?;
+        if info.environment.as_deref() != Some("server") {
+            ids.insert(info.id);
+            ids.extend(info.provides);
+            nested_ids(&mut archive, &info.jars, ids, budget, remaining)?;
+        }
+    }
+    Some(())
 }
 
 // Fabric fills missing numeric components with zero. Its comparison ignores
@@ -98,13 +156,16 @@ pub(in crate::browser) fn check_dependencies(
     home: &Path,
     changes: &[FileChange<'_>],
 ) -> Result<(), String> {
+    if home.join("config/fabric_loader_dependencies.json").exists() {
+        return Ok(());
+    }
     let mut jars = Vec::new();
     for change in changes {
         if let Some((name, path)) = change.new {
             if name.starts_with("mods/") && name.ends_with(".jar") {
                 checked(home, name).map_err(|e| e.to_string())?;
                 if let Some(info) = metadata(path) {
-                    jars.push(info);
+                    jars.push((path.to_owned(), info));
                 }
             }
         }
@@ -124,20 +185,24 @@ pub(in crate::browser) fn check_dependencies(
                     .any(|change| change.old.is_some_and(|old| home.join(old) == path))
             {
                 if let Some(info) = metadata(&path) {
-                    jars.push(info);
+                    jars.push((path, info));
                 }
             }
         }
     }
     // Fabric chooses among duplicate providers. Only compare unique IDs.
     let mut providers = BTreeMap::new();
-    for (index, jar) in jars.iter().enumerate() {
+    for (index, (_, jar)) in jars.iter().enumerate() {
         providers
             .entry(&jar.id)
             .and_modify(|slot| *slot = None)
             .or_insert(Some(index));
     }
-    for (index, jar) in jars.iter().enumerate() {
+    let mut alternatives_cache = None;
+    for (index, (_, jar)) in jars.iter().enumerate() {
+        if providers[&jar.id] != Some(index) {
+            continue;
+        }
         for (id, requirement) in &jar.depends {
             let Some(&Some(other_index)) = providers.get(id) else {
                 continue;
@@ -145,8 +210,15 @@ pub(in crate::browser) fn check_dependencies(
             if index >= incoming && other_index >= incoming {
                 continue;
             }
-            let other = &jars[other_index];
+            let other = &jars[other_index].1;
             if let Some(required) = requirement.conflict(&other.version) {
+                let Some(ids) = alternatives_cache.get_or_insert_with(|| alternatives(&jars))
+                else {
+                    return Ok(());
+                };
+                if ids.contains(id) || ids.contains(&jar.id) {
+                    continue;
+                }
                 return Err(trf(
                     "{addon} requires {dependency} {required}, but this install would use {actual}.",
                     &[("addon", &jar.id), ("dependency", id), ("required", &required), ("actual", &other.version)],
