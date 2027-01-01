@@ -183,6 +183,12 @@ struct GuestFeedback {
 
 /// The game's own state while a guest's is swapped in (`enter_guest`), and
 /// the guest's records that live outside `Guest`.
+pub(super) struct CommandGuestTurn {
+    swap: GuestSwap,
+    outer: Dim,
+    conn: u32,
+    renewed: bool,
+}
 pub(super) struct GuestSwap {
     /// Where this turn's [`OuterPlayer`] is in `lan_outer_players`.
     outer: usize,
