@@ -411,7 +411,11 @@ impl Game<'_> {
             return;
         };
         let place = self.dim;
-        if self.enter_level(source).is_err() {
+        if let Err(error) = self.enter_level(source) {
+            log::error!(
+                "could not open command guest {conn}'s source level {}: {error}",
+                source.id()
+            );
             return;
         }
         let turn = self
@@ -428,8 +432,21 @@ impl Game<'_> {
                 .as_ref()
                 .and_then(|host| host.hub.guest(conn))
                 .map(|guest| Dim::from_name(guest.dimension))?;
-            game.enter_level(destination).ok()?;
-            game.enter_guest_in_dimension(conn, outer)
+            if let Err(error) = game.enter_level(destination) {
+                log::error!(
+                    "could not reopen command guest {conn}'s level {}: {error}",
+                    destination.id()
+                );
+                return None;
+            }
+            let index = game.guest_index(conn)?;
+            match game.enter_guest_at(index, conn, outer) {
+                Ok(swap) => Some(swap),
+                Err(reason) => {
+                    log::error!("could not renew command guest {conn}'s turn: {reason:?}");
+                    None
+                }
+            }
         });
         if let Some(swap) = swap {
             self.command_guest_turn = Some(Box::new(CommandGuestTurn {
@@ -439,8 +456,12 @@ impl Game<'_> {
                 renewed: true,
             }));
             self.ui.registries.permission = permission;
-            if self.enter_level(place).is_ok() {
-                return;
+            match self.enter_level(place) {
+                Ok(()) => return,
+                Err(error) => log::error!(
+                    "could not restore command guest {conn}'s function level {}: {error}",
+                    place.id()
+                ),
             }
         }
         // Do not continue another player's function in the unborrowed server.

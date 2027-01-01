@@ -214,7 +214,9 @@ impl Game<'_> {
         }
         // Unlike in_guest_level, no other player's turn starts here. The
         // current body's open chest belongs to target, not back, so leave it
-        // alone while temporarily putting that level in place.
+        // alone while temporarily putting that level in place. If opening
+        // it fails, enter_command_level logs the error; refuse the write
+        // instead of applying it in the command's unrelated level.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.enter_command_level(target)?;
             Some(f(self))
