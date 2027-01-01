@@ -4,7 +4,7 @@
 The immutable source of the function still supplies its original position and
 dimension, while execute at @s follows the actual transferred player. Use
 Vanilla's packet client and the pinned server as the oracle, with real
-markers, inventory, experience and function return values.
+markers, inventory, overflow drops, experience and function return values.
 """
 import argparse
 import json
@@ -27,7 +27,7 @@ except ImportError:
 
 NAME = 'server-dimension-function-parity'
 DIMENSIONS = ('minecraft:overworld', 'minecraft:the_nether')
-KINDS = ('position', 'relative', 'roundtrip', 'nested', 'inventory', 'result', 'console', 'other', 'all')
+KINDS = ('position', 'relative', 'roundtrip', 'nested', 'inventory', 'result', 'console', 'other', 'all', 'full')
 PLACES = {'origin': '0.5 120 0.5', 'destination': '8.5 121 8.5',
           'relative': '9.5 121 8.5', 'returned': '2.5 122 2.5',
           'stale_relative': '1.5 120 0.5', 'other_origin': '4.5 120 0.5'}
@@ -70,6 +70,19 @@ def pack(directory, jar):
         elif kind == 'inventory':
             lines = ['clear @s', 'give @s minecraft:diamond 3', 'experience set @s 3 levels',
                      tp, 'give @s minecraft:emerald 2', 'experience add @s 2 levels']
+        elif kind == 'full':
+            lines = ['clear @s', 'give @s minecraft:stone 2304', tp,
+                     'gamemode survival @s', 'give @s minecraft:emerald 2',
+                     'gamemode creative @s']
+            # Count the actual overflow entities in both levels while the
+            # function is still executing. The drop has not had a tick to move.
+            for key, dim in (('src', source), ('dst', destination)):
+                selector = '@e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald"}},distance=..8]'
+                lines.append(f'execute in {dim} positioned {PLACES["destination"]} '
+                             f'store result score {key} probe if entity {selector}')
+                selector = '@e[type=minecraft:item,nbt={Item:{id:"minecraft:emerald",count:2}},distance=..8]'
+                lines.append(f'execute in {dim} positioned {PLACES["destination"]} '
+                             f'store result score {key}_2 probe if entity {selector}')
         elif kind == 'result':
             (functions / f'{tag}_inner.mcfunction').write_text(tp + '\nreturn 7\n', encoding='utf-8')
             lines = [f'execute store result score res probe run function probe:{tag}_inner']
@@ -113,13 +126,23 @@ def run_side(command, client_command, out, label, jar):
                 'execute if score eme probe matches 2 run say state_emerald',
                 'execute if score xp probe matches 5 run say state_xp',
             ]
+        elif kind == 'full':
+            commands += [
+                'execute store result score stone probe run clear Alice minecraft:stone 0',
+                'execute store result score eme probe run clear Alice minecraft:emerald 0',
+                'execute if score stone probe matches 2304 run say state_full',
+                'execute if score eme probe matches 0 run say state_no_emerald',
+                'execute if score src probe matches 0 if score src_2 probe matches 0 run say state_source_clear',
+                'execute if score dst probe matches 1 if score dst_2 probe matches 1 run say state_destination_drop',
+                'execute if score src probe matches 1 if score src_2 probe matches 1 if score dst probe matches 0 if score dst_2 probe matches 0 run say state_wrong_drop',
+            ]
         elif kind == 'result':
             commands.append('execute if score res probe matches 7 run say state_result')
         lines = console(tag + '_observe', commands)
         hits = {role: [[dim, name] for dim in DIMENSIONS for name in PLACES
                        if any(line.endswith(f'[Server] hit_{tag}_{role}_{dim}_{name}') for line in lines)]
                 for role in ('at', 'plain', 'player', 'other')}
-        hits['state'] = [name for name in ('diamond', 'emerald', 'xp', 'result')
+        hits['state'] = [name for name in ('diamond', 'emerald', 'xp', 'result', 'full', 'no_emerald', 'source_clear', 'destination_drop', 'wrong_drop')
                          if any(line.endswith(f'[Server] state_{name}') for line in lines)]
         return hits
 
@@ -153,12 +176,21 @@ def run_side(command, client_command, out, label, jar):
                     initial = console(tag + '_initial', [
                         f'execute in {source} positioned {PLACES["origin"]} if entity @a[name=Alice,distance=..0.1] run say initial_{tag}'])
                     assert any(line.endswith(f'[Server] initial_{tag}') for line in initial), tag
+                    if kind == 'full':
+                        # Each direction starts with no earlier overflow item.
+                        console(tag + '_clear', [
+                            *(f'execute in {d} run kill @e[type=minecraft:item,nbt={{Item:{{id:"minecraft:emerald"}}}},distance=0..]' for d in DIMENSIONS),
+                            *(f'execute in {d} run fill 6 120 6 10 120 10 stone' for d in DIMENSIONS),
+                            *(f'execute in {d} run fill 6 121 6 10 124 10 air' for d in DIMENSIONS),
+                        ])
                     start = len(server.lines)
                     if kind == 'console':
                         server.console(f'execute as Alice at @s run function probe:{tag}')
                     else:
                         client.tell(f'cmd Alice function probe:{tag}')
                     server.wait_for(re.escape('function_end_' + tag), start=start, timeout=90)
+                    if kind == 'full':
+                        client.tell('fly Alice on')
                     client.wait(server, ['Alice', 'Bob'], 20)
                     records[tag] = observe(tag, kind)
                 client.end()
@@ -183,7 +215,9 @@ def expected():
         records[tag] = {'at': [place], 'player': [player], 'other': [other],
                         'plain': [[source, 'origin']] if kind == 'position' else [],
                         'state': ['diamond', 'emerald', 'xp'] if kind == 'inventory'
-                        else ['result'] if kind == 'result' else []}
+                        else ['result'] if kind == 'result'
+                        else ['full', 'no_emerald', 'source_clear', 'destination_drop']
+                        if kind == 'full' else []}
     return records
 
 

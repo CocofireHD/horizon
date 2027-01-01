@@ -181,14 +181,15 @@ struct GuestFeedback {
     level_sounds: Vec<(String, [f64; 3], f32, f32, mod_api::SoundSource)>,
 }
 
-/// The game's own state while a guest's is swapped in (`enter_guest`), and
-/// the guest's records that live outside `Guest`.
+/// A dedicated command's active guest loan, which a function can renew.
 pub(super) struct CommandGuestTurn {
     swap: GuestSwap,
     outer: Dim,
     conn: u32,
     renewed: bool,
 }
+/// The game's own state while a guest's is swapped in (`enter_guest`), and
+/// the guest's records that live outside `Guest`.
 pub(super) struct GuestSwap {
     /// Where this turn's [`OuterPlayer`] is in `lan_outer_players`.
     outer: usize,

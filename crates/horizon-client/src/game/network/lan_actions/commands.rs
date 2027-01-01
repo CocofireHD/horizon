@@ -451,12 +451,11 @@ impl Game<'_> {
     fn with_function_travel_frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let command = self.command_source.take();
         let eyes = self.command_source_eyes.take();
-        let exec = std::mem::take(&mut self.exec);
         let capture = self.chat_capture.take();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.with_command_frame(f)));
         self.command_source = command;
         self.command_source_eyes = eyes;
-        self.exec = exec;
         self.chat_capture = capture;
         result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
     }
@@ -966,3 +965,43 @@ mod merge_tests {
 #[cfg(test)]
 #[path = "tests/kill_order_tests.rs"]
 mod kill_order_tests;
+
+#[cfg(test)]
+mod travel_frame_tests {
+    use super::*;
+    use crate::game::{commands::Target, native_entity_refs::tests::with_game};
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_nested_travel_command_keeps_the_suspended_mob_source() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.build_registries();
+            assert!(game.as_console(|g| g.run_command(
+                "summon pig 2.5 122 2.5 {UUID:[I;31445,0,0,1],NoAI:1b,NoGravity:1b}"
+            )));
+            let id = *game
+                .persist
+                .uuids
+                .iter()
+                .find(|(_, words)| **words == [31445, 0, 0, 1])
+                .unwrap()
+                .0;
+            let target = Target::Mob(id);
+            let held = game.hold_sources();
+            // A travel hook runs its own command, moving the entity that the
+            // suspended function's source refers to. The old body is retained
+            // even after that independent execute chain releases its sources.
+            game.with_function_travel_frame(|g| {
+                assert!(g.as_console(|g| g.run_command(
+                    "execute as @e[type=pig,limit=1] run execute in minecraft:the_nether run tp @s 11.5 122 11.5"
+                )));
+            });
+            assert_eq!(game.target_level(target), Dim::Overworld);
+            assert_eq!(game.target_position(target), Some([2.5, 122.0, 2.5]));
+            assert!(game.left_entity(target).is_some());
+            game.release_sources(held);
+            assert!(game.left_entity(target).is_none());
+        });
+    }
+}
